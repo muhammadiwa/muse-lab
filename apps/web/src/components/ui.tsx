@@ -19,10 +19,10 @@ export function Button({
   className?: string;
 }) {
   const base =
-    "inline-flex items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed";
+    "inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed";
   const variants = {
     primary:
-      "bg-brand-700 text-white shadow-sm hover:bg-brand-800 hover:shadow-md active:scale-[0.98]",
+      "bg-gradient-to-r from-brand-800 to-brand-700 text-white shadow-md shadow-brand-700/20 hover:from-brand-900 hover:to-brand-800 hover:shadow-lg active:scale-[0.98]",
     secondary:
       "bg-surface text-text border border-border hover:bg-surface-muted active:scale-[0.98]",
     ghost: "text-brand-700 hover:bg-brand-50",
@@ -50,6 +50,7 @@ export function Input({
   required,
   autoComplete,
   error,
+  icon,
   endAdornment,
 }: {
   id: string;
@@ -61,17 +62,20 @@ export function Input({
   required?: boolean;
   autoComplete?: string;
   error?: string;
+  icon?: ReactNode;
   endAdornment?: ReactNode;
 }) {
   return (
     <div>
-      <label
-        htmlFor={id}
-        className="mb-1.5 block text-sm font-medium text-text"
-      >
+      <label htmlFor={id} className="mb-1.5 block text-sm font-semibold text-text">
         {label}
       </label>
       <div className="relative">
+        {icon && (
+          <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-text-muted">
+            {icon}
+          </span>
+        )}
         <input
           id={id}
           type={type}
@@ -82,11 +86,11 @@ export function Input({
           autoComplete={autoComplete}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${id}-error` : undefined}
-          className={`w-full rounded-md border bg-surface px-3 py-2.5 text-sm text-text placeholder:text-text-muted transition-colors focus:outline-none focus:ring-2 ${
+          className={`w-full rounded-xl border bg-surface py-2.5 text-sm text-text placeholder:text-text-muted/80 transition-colors focus:outline-none focus:ring-2 ${
             error
               ? "border-danger focus:ring-danger/40"
-              : "border-border focus:border-brand-700 focus:ring-brand-700/30"
-          } ${endAdornment ? "pr-10" : ""}`}
+              : "border-border hover:border-brand-700/40 focus:border-brand-700 focus:ring-brand-700/25"
+          } ${icon ? "pl-10" : "pl-3.5"} ${endAdornment ? "pr-10" : "pr-3.5"}`}
         />
         {endAdornment && (
           <div className="absolute inset-y-0 right-0 flex items-center pr-3">
@@ -100,6 +104,31 @@ export function Input({
         </p>
       )}
     </div>
+  );
+}
+
+export function Checkbox({
+  id,
+  checked,
+  onChange,
+  children,
+}: {
+  id: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label htmlFor={id} className="flex cursor-pointer items-start gap-2.5 text-sm text-text">
+      <input
+        id={id}
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-0.5 h-[18px] w-[18px] cursor-pointer rounded accent-brand-700"
+      />
+      <span>{children}</span>
+    </label>
   );
 }
 
