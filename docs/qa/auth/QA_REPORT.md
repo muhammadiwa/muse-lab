@@ -42,6 +42,8 @@ Screenshot diambil setelah animasi entrance selesai (wait 650ms) agar tidak mena
 1. **Register overflow 34px @1366×768** → dikompresi: maskot 112→100px, margin header/slot/form/footer diperketat, padding kartu `sm:py-7`. Hasil: muat (slack ±6px).
 2. **Screenshot tampak "pudar"** → penyebab: capture mid-animasi `fade-up`; ditambahkan wait sebelum screenshot (bukan cacat desain).
 3. **Wave kiri ber-tepi lurus** (terlihat seperti blok persegi) → dihapus; komposisi wave kini bottom-layered + corner top-right saja (organik, tanpa tepi keras).
+4. **Gap komposisi vs referensi** (maskot/chip/logo terlalu kecil, tanpa pita wave internal, tanpa social row, wave sisi tidak ada) → diperbesar & ditambah: pita wave mint di dalam kartu belakang maskot, wave internal dasar kartu, swell kiri/kanan, divider + Google/GitHub (route info jujur), CTA gradien halus, kartu `min(860px, 100svh-32px)`.
+5. **Overflow horizontal mobile** akibat pita wave internal melebar keluar kartu → kartu diberi `overflow-hidden` (slot tetap scroll internal terkontrol).
 
 ## 4. Acceptance criteria (master prompt §15)
 

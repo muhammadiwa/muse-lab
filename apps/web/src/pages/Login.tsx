@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { Eye, EyeOff, Lock, LogIn, Mail } from "lucide-react";
+import { Eye, EyeOff, Github, Lock, LogIn, Mail } from "lucide-react";
 import { api, type AuthResponse } from "../lib/api";
 import { setAccessToken } from "../lib/auth";
 import { Button, Input, Checkbox } from "../components/ui";
@@ -115,6 +115,47 @@ export function Login() {
           {loading ? "Memverifikasi…" : "Masuk"}
         </Button>
       </form>
+
+      <div className="mt-4">
+        <div className="flex items-center gap-3 text-xs text-text-muted">
+          <span className="h-px flex-1 bg-border" />
+          atau masuk dengan
+          <span className="h-px flex-1 bg-border" />
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <Link
+            to="/oauth-info"
+            className="flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface text-sm font-semibold text-text transition-colors hover:bg-surface-muted"
+          >
+            <svg viewBox="0 0 24 24" className="h-4 w-4" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.1h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.3-2.1 3.7-5.2 3.7-8.6Z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.9-5L1.3 17.3C3.3 21.2 7.3 24 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.1 14.4c-.2-.7-.4-1.5-.4-2.4s.1-1.7.4-2.4L1.3 6.7C.5 8.3 0 10.1 0 12s.5 3.7 1.3 5.3l3.8-2.9Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.7c1.8 0 3 .8 3.7 1.4l2.7-2.6C16.9 1.9 14.2 0 12 0 7.3 0 3.3 2.8 1.3 6.7l3.8 2.9c1-2.9 3.7-4.9 6.9-4.9Z"
+              />
+            </svg>
+            Google
+          </Link>
+          <Link
+            to="/oauth-info"
+            className="flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface text-sm font-semibold text-text transition-colors hover:bg-surface-muted"
+          >
+            <Github className="h-4 w-4" />
+            GitHub
+          </Link>
+        </div>
+      </div>
 
       <p className="mt-auto pt-2 text-center text-[13px] text-text-muted">
         Belum punya akun?{" "}

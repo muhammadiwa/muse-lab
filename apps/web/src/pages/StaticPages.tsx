@@ -22,6 +22,26 @@ export function ForgotPassword() {
   );
 }
 
+export function OAuthInfo() {
+  return (
+    <AuthLayout mascotSrc="/mascot-login.png">
+      <h1 className="text-center text-[26px] font-bold leading-tight tracking-tight text-text">
+        Login Sosial Belum Tersedia
+      </h1>
+      <p className="mx-auto mt-1 max-w-[340px] text-center text-sm leading-snug text-text-muted">
+        Masuk dengan Google atau GitHub belum didukung pada versi ini. Silakan
+        gunakan email dan password Anda.
+      </p>
+      <p className="mt-auto pt-2 text-center text-[13px] text-text-muted">
+        Kembali ke{" "}
+        <Link to="/login" className="font-semibold text-brand-700 hover:underline">
+          halaman masuk
+        </Link>
+      </p>
+    </AuthLayout>
+  );
+}
+
 function StaticPage({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-bg px-4 py-12">

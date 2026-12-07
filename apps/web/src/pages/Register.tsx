@@ -57,7 +57,7 @@ export function Register() {
         orkestrasi AI dalam satu platform.
       </p>
 
-      <form onSubmit={submit} className="mt-2 space-y-2.5">
+      <form onSubmit={submit} className="mt-2 space-y-2">
         <Input
           id="register-name"
           label="Nama Lengkap"
