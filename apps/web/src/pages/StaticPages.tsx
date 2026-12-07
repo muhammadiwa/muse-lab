@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+﻿import { Link } from "react-router-dom";
 import { AuthLayout } from "../components/AuthLayout";
 import { Card } from "../components/ui";
 
@@ -32,7 +32,7 @@ export function OAuthInfo() {
         Masuk dengan Google atau GitHub belum didukung pada versi ini. Silakan
         gunakan email dan password Anda.
       </p>
-      <p className="mt-auto pt-2 text-center text-[13px] text-text-muted">
+      <p className="mt-4 text-center text-[13px] text-text-muted">
         Kembali ke{" "}
         <Link to="/login" className="font-semibold text-brand-700 hover:underline">
           halaman masuk

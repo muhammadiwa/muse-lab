@@ -54,29 +54,35 @@ export function OrganicWaveBackground() {
         preserveAspectRatio="none"
         fill="none"
       >
-        <path
-          d="M0 180C240 120 420 260 720 220C1020 180 1200 80 1440 140V420H0Z"
-          fill="#DDF5E6"
-          opacity="0.85"
-        />
-        <g className="wave-drift">
+        <g className="wave-a">
           <path
-            d="M-40 260C260 200 520 320 820 280C1120 240 1280 180 1480 220V420H-40Z"
+            d="M-80 180C240 120 420 260 720 220C1020 180 1200 80 1520 140V420H-80Z"
+            fill="#DDF5E6"
+            opacity="0.85"
+          />
+        </g>
+        <g className="wave-b">
+          <path
+            d="M-80 260C260 200 520 320 820 280C1120 240 1280 180 1520 220V420H-80Z"
             fill="#B9EBCB"
             opacity="0.5"
           />
         </g>
         {/* saturated emerald swell, bottom-left */}
-        <path
-          d="M0 300C160 260 320 340 520 330C700 322 820 300 960 320V420H0Z"
-          fill="#35B36A"
-          opacity="0.35"
-        />
-        <path
-          d="M0 360C220 330 460 392 760 368C1040 346 1240 330 1440 350V420H0Z"
-          fill="#078443"
-          opacity="0.12"
-        />
+        <g className="wave-c">
+          <path
+            d="M-80 300C160 260 320 340 520 330C700 322 820 300 960 320V420H-80Z"
+            fill="#35B36A"
+            opacity="0.35"
+          />
+        </g>
+        <g className="wave-b">
+          <path
+            d="M-80 360C220 330 460 392 760 368C1040 346 1240 330 1520 350V420H-80Z"
+            fill="#078443"
+            opacity="0.12"
+          />
+        </g>
       </svg>
     </div>
   );

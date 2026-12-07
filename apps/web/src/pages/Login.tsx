@@ -157,7 +157,7 @@ export function Login() {
         </div>
       </div>
 
-      <p className="mt-auto pt-2 text-center text-[13px] text-text-muted">
+      <p className="mt-4 text-center text-[13px] text-text-muted">
         Belum punya akun?{" "}
         <Link to="/register" className="font-semibold text-brand-700 hover:underline">
           Daftar sekarang

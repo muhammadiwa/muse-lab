@@ -29,17 +29,47 @@ body {
   }
 }
 
-@keyframes wave-drift {
-  from {
-    transform: translateX(-1.5%);
+@keyframes wave-sway {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
   }
-  to {
-    transform: translateX(1.5%);
+  50% {
+    transform: translate3d(-2%, 6px, 0);
   }
 }
 
-.wave-drift {
-  animation: wave-drift 26s ease-in-out infinite alternate;
+.wave-a {
+  animation: wave-sway 11s ease-in-out infinite;
+}
+
+.wave-b {
+  animation: wave-sway 8s ease-in-out infinite reverse;
+}
+
+.wave-c {
+  animation: wave-sway 14s ease-in-out infinite;
+}
+
+@keyframes chip-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(var(--tilt, 0deg)) rotateX(0deg) rotateY(0deg);
+  }
+  50% {
+    transform: translateY(-7px) rotate(calc(var(--tilt, 0deg) + 4deg)) rotateX(10deg)
+      rotateY(-10deg);
+  }
+}
+
+.chip-3d {
+  animation: chip-float 6s ease-in-out infinite;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.perspective-600 {
+  perspective: 600px;
 }
 
 @media (prefers-reduced-motion: reduce) {
