@@ -1,7 +1,14 @@
 import { type ReactNode } from "react";
 import { Bot, Layers, Share2 } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
+import { OrganicWaveBackground } from "./OrganicWaveBackground";
 
+/**
+ * Single authentication shell shared by Login and Register.
+ * Outer card dimensions are fixed and identical for both pages; only the
+ * inner content slot varies. On exceptionally short viewports the content
+ * slot scrolls internally instead of clipping or hiding fields.
+ */
 export function AuthLayout({
   children,
   mascotSrc,
@@ -10,54 +17,38 @@ export function AuthLayout({
   mascotSrc: string;
 }) {
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-b from-[#F5FBF7] via-[#EDF8F0] to-[#E3F4E9] px-4 py-10">
-      {/* ambient blobs */}
-      <div className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 rounded-full bg-brand-100/60 blur-3xl" />
-      <div className="pointer-events-none absolute -left-24 bottom-0 h-80 w-80 rounded-full bg-brand-100/50 blur-3xl" />
+    <div className="relative flex min-h-[100svh] items-center justify-center bg-bg px-4 py-6">
+      <OrganicWaveBackground />
 
-      {/* waves */}
-      <svg
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-56 w-full"
-        viewBox="0 0 1440 320"
-        preserveAspectRatio="none"
-        aria-hidden="true"
+      <div
+        className="relative z-10 flex w-full max-w-[480px] flex-col rounded-card border border-border/60 bg-surface p-6 shadow-auth sm:px-8 sm:py-7"
+        style={{ height: "min(780px, calc(100svh - 48px))" }}
       >
-        <path
-          d="M0,224 C240,160 480,288 720,256 C960,224 1200,96 1440,160 L1440,320 L0,320 Z"
-          fill="#DFF2E5"
-          opacity="0.7"
-        />
-        <path
-          d="M0,288 C320,224 640,320 960,288 C1200,264 1320,224 1440,240 L1440,320 L0,320 Z"
-          fill="#CFEBD8"
-          opacity="0.9"
-        />
-      </svg>
+        <BrandLogo />
 
-      <div className="relative z-10 w-full max-w-md motion-safe:animate-[fade-up_0.45s_ease-out]">
-        <div className="rounded-3xl bg-white/95 px-8 py-10 shadow-popover backdrop-blur-sm sm:px-10">
-          <BrandLogo />
+        <div className="relative mx-auto mt-3 h-[96px] w-full max-w-[240px] sm:h-[100px]">
+          <img
+            src={mascotSrc}
+            alt=""
+            aria-hidden="true"
+            className="h-full w-full object-contain motion-safe:animate-[fade-up_0.5s_ease-out]"
+          />
+          <span className="absolute -left-3 top-2 rounded-lg bg-brand-100/80 p-2">
+            <Bot className="h-4 w-4 text-brand-700" />
+          </span>
+          <span className="absolute -right-3 top-0 rounded-lg bg-brand-100/80 p-2">
+            <Layers className="h-4 w-4 text-brand-700" />
+          </span>
+          <span className="absolute -right-5 bottom-2 rounded-lg bg-brand-100/80 p-2">
+            <Share2 className="h-4 w-4 text-brand-700" />
+          </span>
+        </div>
 
-          {/* mascot + floating chips */}
-          <div className="relative mx-auto mt-6 h-44 w-56">
-            <img
-              src={mascotSrc}
-              alt=""
-              aria-hidden="true"
-              className="h-full w-full object-contain drop-shadow-sm"
-            />
-            <span className="absolute -left-6 top-4 animate-float rounded-xl bg-brand-50 p-2.5 shadow-card">
-              <Bot className="h-5 w-5 text-brand-700" />
-            </span>
-            <span className="absolute -right-7 top-0 animate-float-slow rounded-xl bg-brand-50 p-2.5 shadow-card">
-              <Layers className="h-5 w-5 text-brand-700" />
-            </span>
-            <span className="absolute -right-4 bottom-6 animate-float rounded-xl bg-brand-50 p-2.5 shadow-card">
-              <Share2 className="h-5 w-5 text-brand-700" />
-            </span>
-          </div>
-
-          <div className="mt-6">{children}</div>
+        <div
+          key={mascotSrc}
+          className="mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto motion-safe:animate-[fade-up_0.35s_ease-out]"
+        >
+          {children}
         </div>
       </div>
     </div>

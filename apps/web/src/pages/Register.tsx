@@ -49,15 +49,15 @@ export function Register() {
 
   return (
     <AuthLayout mascotSrc="/mascot-register.png">
-      <h1 className="text-center text-2xl font-extrabold tracking-tight text-text">
+      <h1 className="text-center text-[26px] font-bold leading-tight tracking-tight text-text">
         Buat Akun Baru
       </h1>
-      <p className="mx-auto mt-2 max-w-xs text-center text-sm text-text-muted">
+      <p className="mx-auto mt-1 max-w-[360px] text-center text-sm leading-snug text-text-muted">
         Mulai kelola multi-akun Muse, buat agent, hubungkan MCP, dan jalankan
         orkestrasi AI dalam satu platform.
       </p>
 
-      <form onSubmit={submit} className="mt-8 space-y-4">
+      <form onSubmit={submit} className="mt-2 space-y-2.5">
         <Input
           id="register-name"
           label="Nama Lengkap"
@@ -136,7 +136,7 @@ export function Register() {
         {error && (
           <p
             role="alert"
-            className="rounded-xl border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger"
+            className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-[13px] text-danger"
           >
             {error}
           </p>
@@ -148,7 +148,7 @@ export function Register() {
         </Button>
       </form>
 
-      <p className="mt-7 text-center text-sm text-text-muted">
+      <p className="mt-auto pt-2 text-center text-[13px] text-text-muted">
         Sudah punya akun?{" "}
         <Link to="/login" className="font-semibold text-brand-700 hover:underline">
           Masuk di sini

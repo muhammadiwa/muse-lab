@@ -29,26 +29,23 @@ body {
   }
 }
 
-@keyframes float {
-  0%,
-  100% {
-    transform: translateY(0);
+@keyframes wave-drift {
+  from {
+    transform: translateX(-1.5%);
   }
-  50% {
-    transform: translateY(-8px);
+  to {
+    transform: translateX(1.5%);
   }
 }
 
-.animate-float {
-  animation: float 5s ease-in-out infinite;
-}
-
-.animate-float-slow {
-  animation: float 7s ease-in-out infinite;
+.wave-drift {
+  animation: wave-drift 26s ease-in-out infinite alternate;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

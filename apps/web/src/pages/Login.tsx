@@ -47,15 +47,15 @@ export function Login() {
 
   return (
     <AuthLayout mascotSrc="/mascot-login.png">
-      <h1 className="text-center text-2xl font-extrabold tracking-tight text-text">
+      <h1 className="text-center text-[26px] font-bold leading-tight tracking-tight text-text">
         Selamat Datang Kembali
       </h1>
-      <p className="mx-auto mt-2 max-w-xs text-center text-sm text-text-muted">
+      <p className="mx-auto mt-1 max-w-[340px] text-center text-sm leading-snug text-text-muted">
         Masuk ke Muse Creative Lab untuk mengelola akun, agen, dan orkestrasi
-        multi-agen Anda.
+        multi-agent Anda.
       </p>
 
-      <form onSubmit={submit} className="mt-8 space-y-5">
+      <form onSubmit={submit} className="mt-4 space-y-2.5">
         <Input
           id="login-email"
           label="Email"
@@ -89,13 +89,13 @@ export function Login() {
           }
         />
 
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between pt-0.5">
           <Checkbox id="remember" checked={remember} onChange={setRemember}>
             Ingat saya
           </Checkbox>
           <Link
             to="/forgot-password"
-            className="text-sm font-semibold text-brand-700 hover:underline"
+            className="text-[13px] font-semibold text-brand-700 hover:underline"
           >
             Lupa password?
           </Link>
@@ -104,7 +104,7 @@ export function Login() {
         {error && (
           <p
             role="alert"
-            className="rounded-xl border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger"
+            className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-[13px] text-danger"
           >
             {error}
           </p>
@@ -116,7 +116,7 @@ export function Login() {
         </Button>
       </form>
 
-      <p className="mt-7 text-center text-sm text-text-muted">
+      <p className="mt-auto pt-2 text-center text-[13px] text-text-muted">
         Belum punya akun?{" "}
         <Link to="/register" className="font-semibold text-brand-700 hover:underline">
           Daftar sekarang

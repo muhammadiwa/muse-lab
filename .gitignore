@@ -42,3 +42,5 @@ minio-data/
 # --- Test / coverage ---
 .nyc_output/
 coverage/
+test-results/
+playwright-report/

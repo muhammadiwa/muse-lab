@@ -19,12 +19,12 @@ export function Button({
   className?: string;
 }) {
   const base =
-    "inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed";
+    "inline-flex h-[46px] cursor-pointer items-center justify-center gap-2 rounded-md px-4 text-[15px] font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
   const variants = {
     primary:
-      "bg-gradient-to-r from-brand-800 to-brand-700 text-white shadow-md shadow-brand-700/20 hover:from-brand-900 hover:to-brand-800 hover:shadow-lg active:scale-[0.98]",
+      "bg-brand-700 text-white shadow-sm hover:bg-brand-800 active:scale-[0.99]",
     secondary:
-      "bg-surface text-text border border-border hover:bg-surface-muted active:scale-[0.98]",
+      "border border-border bg-surface text-text hover:bg-surface-muted active:scale-[0.99]",
     ghost: "text-brand-700 hover:bg-brand-50",
   };
   return (
@@ -67,7 +67,7 @@ export function Input({
 }) {
   return (
     <div>
-      <label htmlFor={id} className="mb-1.5 block text-sm font-semibold text-text">
+      <label htmlFor={id} className="mb-1 block text-[13px] font-semibold text-text">
         {label}
       </label>
       <div className="relative">
@@ -86,10 +86,10 @@ export function Input({
           autoComplete={autoComplete}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${id}-error` : undefined}
-          className={`w-full rounded-xl border bg-surface py-2.5 text-sm text-text placeholder:text-text-muted/80 transition-colors focus:outline-none focus:ring-2 ${
+          className={`h-11 w-full rounded-md border bg-surface text-sm text-text placeholder:text-text-muted/70 transition-colors duration-150 focus:outline-none focus:ring-2 ${
             error
-              ? "border-danger focus:ring-danger/40"
-              : "border-border hover:border-brand-700/40 focus:border-brand-700 focus:ring-brand-700/25"
+              ? "border-danger focus:ring-danger/30"
+              : "border-border hover:border-brand-700/40 focus:border-brand-700 focus:ring-brand-700/20"
           } ${icon ? "pl-10" : "pl-3.5"} ${endAdornment ? "pr-10" : "pr-3.5"}`}
         />
         {endAdornment && (
@@ -99,7 +99,7 @@ export function Input({
         )}
       </div>
       {error && (
-        <p id={`${id}-error`} className="mt-1.5 text-xs text-danger">
+        <p id={`${id}-error`} className="mt-1 text-xs text-danger">
           {error}
         </p>
       )}
@@ -119,13 +119,16 @@ export function Checkbox({
   children: ReactNode;
 }) {
   return (
-    <label htmlFor={id} className="flex cursor-pointer items-start gap-2.5 text-sm text-text">
+    <label
+      htmlFor={id}
+      className="flex cursor-pointer items-start gap-2.5 text-[13px] leading-snug text-text"
+    >
       <input
         id={id}
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 h-[18px] w-[18px] cursor-pointer rounded accent-brand-700"
+        className="mt-0.5 h-[18px] w-[18px] shrink-0 cursor-pointer rounded accent-brand-700"
       />
       <span>{children}</span>
     </label>
