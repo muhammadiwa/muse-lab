@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/postgres"
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/mock"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/security"
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/vault"
 	"github.com/muse-lab/muse-creative-lab/internal/application"
 	"github.com/muse-lab/muse-creative-lab/internal/config"
 	"github.com/muse-lab/muse-creative-lab/internal/observability"
@@ -51,12 +53,29 @@ func run() error {
 	tokens := security.NewHMACTokenManager(cfg.AuthSecret, cfg.AuthIssuer, cfg.AccessTokenTTL, cfg.RefreshTokenTTL)
 	audit := application.NewAuditService(store, log)
 
+	masterKey, err := cfg.MasterKey()
+	if err != nil {
+		return err
+	}
+	vaultAdapter, err := vault.NewEnvelope(masterKey)
+	if err != nil {
+		return err
+	}
+
+	mockAdapter := mock.New()
+
 	authSvc := application.NewAuthService(store, hasher, tokens, audit)
 	wsSvc := application.NewWorkspaceService(store, audit)
+	accountsSvc := application.NewAccountsService(store, vaultAdapter, mockAdapter, audit)
+	agentsSvc := application.NewAgentsService(store, audit)
+	dashSvc := application.NewDashboardService(store)
 
 	server := httpapi.NewServer(
 		authSvc,
 		wsSvc,
+		accountsSvc,
+		agentsSvc,
+		dashSvc,
 		tokens,
 		log,
 		func(ctx context.Context) error {

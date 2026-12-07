@@ -19,6 +19,9 @@ import (
 type Server struct {
 	auth      *application.AuthService
 	workspace *application.WorkspaceService
+	accounts  *application.AccountsService
+	agents    *application.AgentsService
+	dashboard *application.DashboardService
 	tokens    ports.TokenManager
 	ready     func(ctx context.Context) error
 	log       *slog.Logger
@@ -29,11 +32,17 @@ type Server struct {
 func NewServer(
 	auth *application.AuthService,
 	workspace *application.WorkspaceService,
+	accounts *application.AccountsService,
+	agents *application.AgentsService,
+	dashboard *application.DashboardService,
 	tokens ports.TokenManager,
 	log *slog.Logger,
 	ready func(ctx context.Context) error,
 ) *Server {
-	return &Server{auth: auth, workspace: workspace, tokens: tokens, log: log, ready: ready}
+	return &Server{
+		auth: auth, workspace: workspace, accounts: accounts,
+		agents: agents, dashboard: dashboard, tokens: tokens, log: log, ready: ready,
+	}
 }
 
 // Handler returns the fully wired router with middleware.
@@ -59,6 +68,22 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Get("/workspaces", s.handleListWorkspaces)
 			protected.Post("/workspaces", s.handleCreateWorkspace)
 			protected.Get("/workspaces/{workspaceId}", s.handleGetWorkspace)
+
+			protected.Get("/accounts", s.handleListAccounts)
+			protected.Post("/accounts/connect", s.handleConnectAccount)
+			protected.Get("/accounts/{accountId}", s.handleGetAccount)
+			protected.Post("/accounts/{accountId}/health-check", s.handleAccountHealthCheck)
+			protected.Post("/accounts/{accountId}/disable", s.handleAccountDisable)
+
+			protected.Get("/agents", s.handleListAgents)
+			protected.Post("/agents", s.handleCreateAgent)
+			protected.Get("/agents/{agentId}", s.handleGetAgent)
+			protected.Post("/agents/{agentId}/versions", s.handleCreateAgentVersion)
+			protected.Get("/agents/{agentId}/versions", s.handleListAgentVersions)
+			protected.Post("/agents/{agentId}/publish", s.handlePublishAgent)
+			protected.Put("/agents/{agentId}/accounts", s.handleSetBindings)
+
+			protected.Get("/dashboard/summary", s.handleDashboardSummary)
 		})
 	})
 

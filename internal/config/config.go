@@ -1,8 +1,11 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -19,6 +22,9 @@ type Config struct {
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
 
+	SecretMasterKeyB64  string
+	SecretMasterKeyFile string
+
 	CORSAllowedOrigins []string
 }
 
@@ -26,14 +32,16 @@ type Config struct {
 // production-critical settings to avoid a misconfigured boot.
 func Load() (Config, error) {
 	c := Config{
-		AppEnv:          getEnv("APP_ENV", "local"),
-		LogLevel:        getEnv("LOG_LEVEL", "info"),
-		HTTPAddr:        getEnv("HTTP_ADDR", ":8080"),
-		DatabaseURL:     getEnv("DATABASE_URL", ""),
-		AuthIssuer:      getEnv("AUTH_ISSUER", "muse-creative-lab"),
-		AuthSecret:      os.Getenv("AUTH_SECRET"),
-		AccessTokenTTL:  parseDurationEnv("AUTH_ACCESS_TOKEN_TTL", 15*time.Minute),
-		RefreshTokenTTL: parseDurationEnv("AUTH_REFRESH_TOKEN_TTL", 168*time.Hour),
+		AppEnv:              getEnv("APP_ENV", "local"),
+		LogLevel:            getEnv("LOG_LEVEL", "info"),
+		HTTPAddr:            getEnv("HTTP_ADDR", ":8080"),
+		DatabaseURL:         getEnv("DATABASE_URL", ""),
+		AuthIssuer:          getEnv("AUTH_ISSUER", "muse-creative-lab"),
+		AuthSecret:          os.Getenv("AUTH_SECRET"),
+		AccessTokenTTL:      parseDurationEnv("AUTH_ACCESS_TOKEN_TTL", 15*time.Minute),
+		RefreshTokenTTL:     parseDurationEnv("AUTH_REFRESH_TOKEN_TTL", 168*time.Hour),
+		SecretMasterKeyB64:  os.Getenv("SECRET_MASTER_KEY"),
+		SecretMasterKeyFile: os.Getenv("SECRET_MASTER_KEY_FILE"),
 	}
 
 	if c.DatabaseURL == "" {
@@ -102,4 +110,31 @@ func trimSpace(s string) string {
 // Debug returns true when running in a non-production environment.
 func (c Config) IsLocal() bool {
 	return c.AppEnv == "local" || c.AppEnv == "test"
+}
+
+// MasterKey resolves the 32-byte key-encryption key for the secret vault.
+// Priority: SECRET_MASTER_KEY_FILE > SECRET_MASTER_KEY (base64) > local dev derive.
+func (c Config) MasterKey() ([]byte, error) {
+	raw := c.SecretMasterKeyB64
+	if c.SecretMasterKeyFile != "" {
+		b, err := os.ReadFile(c.SecretMasterKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read SECRET_MASTER_KEY_FILE: %w", err)
+		}
+		raw = strings.TrimSpace(string(b))
+	}
+	if raw == "" {
+		if c.IsLocal() {
+			sum := sha256.Sum256([]byte("muse-local-dev-only-kek"))
+			return sum[:], nil
+		}
+		return nil, fmt.Errorf("SECRET_MASTER_KEY or SECRET_MASTER_KEY_FILE is required in non-local environments")
+	}
+	if b, err := base64.StdEncoding.DecodeString(raw); err == nil && len(b) == 32 {
+		return b, nil
+	}
+	if len(raw) == 32 {
+		return []byte(raw), nil
+	}
+	return nil, fmt.Errorf("secret master key must be 32 bytes (raw or base64)")
 }
