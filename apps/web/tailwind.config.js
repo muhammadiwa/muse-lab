@@ -27,7 +27,7 @@ export default {
         sm: "8px",
         md: "12px",
         lg: "18px",
-        card: "32px",
+        card: "40px",
       },
       boxShadow: {
         card: "0 2px 8px rgba(23, 37, 29, .06)",

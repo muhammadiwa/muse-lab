@@ -29,26 +29,37 @@ body {
   }
 }
 
-@keyframes wave-sway {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0);
+/* Seamless traveling ocean waves: paths are periodic (160px crest period,
+   tiled -480..960) so translating exactly one tile (480 user units) loops
+   without a visible seam. */
+@keyframes wave-travel {
+  from {
+    transform: translateX(0);
   }
-  50% {
-    transform: translate3d(-2%, 6px, 0);
+  to {
+    transform: translateX(-480px);
   }
 }
 
-.wave-a {
-  animation: wave-sway 11s ease-in-out infinite;
+@keyframes wave-travel-rev {
+  from {
+    transform: translateX(-480px);
+  }
+  to {
+    transform: translateX(0);
+  }
 }
 
-.wave-b {
-  animation: wave-sway 8s ease-in-out infinite reverse;
+.wave-run {
+  animation: wave-travel 14s linear infinite;
 }
 
-.wave-c {
-  animation: wave-sway 14s ease-in-out infinite;
+.wave-run-rev {
+  animation: wave-travel-rev 10s linear infinite;
+}
+
+.wave-run-slow {
+  animation: wave-travel 22s linear infinite;
 }
 
 @keyframes chip-float {
