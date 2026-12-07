@@ -1,0 +1,44 @@
+# --- Secrets / env ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/**
+
+# --- Go ---
+bin/
+*.exe
+*.test
+*.out
+coverage.*
+vendor/
+
+# --- Node / frontend ---
+node_modules/
+dist/
+build/
+.next/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- IDE / OS ---
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Docker / runtime ---
+*.log
+postgres-data/
+redis-data/
+minio-data/
+
+# --- Test / coverage ---
+.nyc_output/
+coverage/
