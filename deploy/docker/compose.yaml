@@ -1,0 +1,56 @@
+name: muse-creative-lab
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: muse
+      POSTGRES_PASSWORD: muse_dev_only
+      POSTGRES_DB: muse_lab
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U muse -d muse_lab"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.api
+    environment:
+      APP_ENV: local
+      HTTP_ADDR: ":8080"
+      LOG_LEVEL: debug
+      DATABASE_URL: postgres://muse:muse_dev_only@postgres:5432/muse_lab?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      AUTH_ISSUER: muse-creative-lab
+      AUTH_SECRET: local-dev-only-change-me-0123456789abcdef
+      CORS_ALLOWED_ORIGINS: http://localhost:5173
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:
