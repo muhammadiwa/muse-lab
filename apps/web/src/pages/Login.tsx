@@ -46,7 +46,7 @@ export function Login() {
   }
 
   return (
-    <AuthLayout>
+    <AuthLayout mascotSrc="/mascot-login.png">
       <h1 className="text-center text-2xl font-extrabold tracking-tight text-text">
         Selamat Datang Kembali
       </h1>

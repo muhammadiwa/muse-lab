@@ -4,7 +4,7 @@ import { Card } from "../components/ui";
 
 export function ForgotPassword() {
   return (
-    <AuthLayout>
+    <AuthLayout mascotSrc="/mascot-login.png">
       <h1 className="text-center text-2xl font-extrabold tracking-tight text-text">
         Lupa Password
       </h1>

@@ -48,7 +48,7 @@ export function Register() {
   }
 
   return (
-    <AuthLayout>
+    <AuthLayout mascotSrc="/mascot-register.png">
       <h1 className="text-center text-2xl font-extrabold tracking-tight text-text">
         Buat Akun Baru
       </h1>

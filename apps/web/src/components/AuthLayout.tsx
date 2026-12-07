@@ -1,9 +1,14 @@
 import { type ReactNode } from "react";
 import { Bot, Layers, Share2 } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
-import { Mascot } from "./Mascot";
 
-export function AuthLayout({ children }: { children: ReactNode }) {
+export function AuthLayout({
+  children,
+  mascotSrc,
+}: {
+  children: ReactNode;
+  mascotSrc: string;
+}) {
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-b from-[#F5FBF7] via-[#EDF8F0] to-[#E3F4E9] px-4 py-10">
       {/* ambient blobs */}
@@ -34,8 +39,13 @@ export function AuthLayout({ children }: { children: ReactNode }) {
           <BrandLogo />
 
           {/* mascot + floating chips */}
-          <div className="relative mx-auto mt-6 h-40 w-56">
-            <Mascot className="h-full w-full" />
+          <div className="relative mx-auto mt-6 h-44 w-56">
+            <img
+              src={mascotSrc}
+              alt=""
+              aria-hidden="true"
+              className="h-full w-full object-contain drop-shadow-sm"
+            />
             <span className="absolute -left-6 top-4 animate-float rounded-xl bg-brand-50 p-2.5 shadow-card">
               <Bot className="h-5 w-5 text-brand-700" />
             </span>
