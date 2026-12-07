@@ -55,8 +55,8 @@ export function Workspaces() {
       {showCreate && (
         <Card className="mb-6">
           <form onSubmit={create} className="space-y-4">
-            <Input label="Nama" value={name} onChange={setName} required />
-            <Input label="Slug" value={slug} onChange={setSlug} placeholder="nama-workspace" required />
+            <Input id="workspace-name" label="Nama" value={name} onChange={setName} required />
+            <Input id="workspace-slug" label="Slug" value={slug} onChange={setSlug} placeholder="nama-workspace" required />
             {error && <p className="text-sm text-danger">{error}</p>}
             <Button type="submit">Simpan</Button>
           </form>

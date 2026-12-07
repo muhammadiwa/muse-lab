@@ -1,4 +1,5 @@
 import { type ReactNode } from "react";
+import { Loader2 } from "lucide-react";
 
 export function Button({
   children,
@@ -6,6 +7,7 @@ export function Button({
   type = "button",
   variant = "primary",
   disabled,
+  loading,
   className = "",
 }: {
   children: ReactNode;
@@ -13,55 +15,91 @@ export function Button({
   type?: "button" | "submit";
   variant?: "primary" | "secondary" | "ghost";
   disabled?: boolean;
+  loading?: boolean;
   className?: string;
 }) {
   const base =
-    "inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-brand-700/40 disabled:opacity-50 disabled:cursor-not-allowed";
+    "inline-flex items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed";
   const variants = {
-    primary: "bg-brand-700 text-white hover:bg-brand-800",
+    primary:
+      "bg-brand-700 text-white shadow-sm hover:bg-brand-800 hover:shadow-md active:scale-[0.98]",
     secondary:
-      "bg-surface text-text border border-border hover:bg-surface-muted",
+      "bg-surface text-text border border-border hover:bg-surface-muted active:scale-[0.98]",
     ghost: "text-brand-700 hover:bg-brand-50",
   };
   return (
     <button
       type={type}
       onClick={onClick}
-      disabled={disabled}
+      disabled={disabled || loading}
       className={`${base} ${variants[variant]} ${className}`}
     >
+      {loading && <Loader2 className="h-4 w-4 animate-spin" />}
       {children}
     </button>
   );
 }
 
 export function Input({
+  id,
   label,
   type = "text",
   value,
   onChange,
   placeholder,
   required,
+  autoComplete,
+  error,
+  endAdornment,
 }: {
+  id: string;
   label: string;
   type?: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   required?: boolean;
+  autoComplete?: string;
+  error?: string;
+  endAdornment?: ReactNode;
 }) {
   return (
-    <label className="block">
-      <span className="mb-1 block text-sm font-medium text-text">{label}</span>
-      <input
-        type={type}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        required={required}
-        className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-brand-700/40"
-      />
-    </label>
+    <div>
+      <label
+        htmlFor={id}
+        className="mb-1.5 block text-sm font-medium text-text"
+      >
+        {label}
+      </label>
+      <div className="relative">
+        <input
+          id={id}
+          type={type}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          required={required}
+          autoComplete={autoComplete}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
+          className={`w-full rounded-md border bg-surface px-3 py-2.5 text-sm text-text placeholder:text-text-muted transition-colors focus:outline-none focus:ring-2 ${
+            error
+              ? "border-danger focus:ring-danger/40"
+              : "border-border focus:border-brand-700 focus:ring-brand-700/30"
+          } ${endAdornment ? "pr-10" : ""}`}
+        />
+        {endAdornment && (
+          <div className="absolute inset-y-0 right-0 flex items-center pr-3">
+            {endAdornment}
+          </div>
+        )}
+      </div>
+      {error && (
+        <p id={`${id}-error`} className="mt-1.5 text-xs text-danger">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 
