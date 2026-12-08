@@ -13,14 +13,15 @@ import (
 
 var agentSlugRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
-// AgentsService manages agents, immutable versions, and account bindings.
-type AgentsService struct {
-	store ports.Store
-	audit *AuditService
+// AgentUseCase manages agents, immutable versions, and account bindings.
+type AgentUseCase struct {
+	agents   ports.AgentRepository
+	accounts ports.AccountRepository
+	audit    *AuditService
 }
 
-func NewAgentsService(store ports.Store, audit *AuditService) *AgentsService {
-	return &AgentsService{store: store, audit: audit}
+func NewAgentUseCase(agents ports.AgentRepository, accounts ports.AccountRepository, audit *AuditService) *AgentUseCase {
+	return &AgentUseCase{agents: agents, accounts: accounts, audit: audit}
 }
 
 type CreateAgentInput struct {
@@ -32,7 +33,7 @@ type CreateAgentInput struct {
 	RoleKey     string
 }
 
-func (s *AgentsService) Create(ctx context.Context, in CreateAgentInput) (*domain.Agent, error) {
+func (u *AgentUseCase) Create(ctx context.Context, in CreateAgentInput) (*domain.Agent, error) {
 	slug := strings.ToLower(strings.TrimSpace(in.Slug))
 	name := strings.TrimSpace(in.DisplayName)
 	if name == "" || slug == "" || len(slug) > 64 || !agentSlugRe.MatchString(slug) {
@@ -48,10 +49,10 @@ func (s *AgentsService) Create(ctx context.Context, in CreateAgentInput) (*domai
 		Status:      domain.AgentDraft,
 		CreatedBy:   &in.UserID,
 	}
-	if err := s.store.CreateAgent(ctx, a); err != nil {
+	if err := u.agents.CreateAgent(ctx, a); err != nil {
 		return nil, err
 	}
-	s.audit.Record(ctx, &ports.AuditEvent{
+	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &in.WorkspaceID,
 		ActorType:   "user", ActorID: in.UserID.String(), Action: "agent.created",
 		ResourceType: "agent", ResourceID: a.ID.String(), Result: "success",
@@ -60,12 +61,12 @@ func (s *AgentsService) Create(ctx context.Context, in CreateAgentInput) (*domai
 	return a, nil
 }
 
-func (s *AgentsService) List(ctx context.Context, workspaceID uuid.UUID) ([]domain.Agent, error) {
-	return s.store.ListAgents(ctx, workspaceID)
+func (u *AgentUseCase) List(ctx context.Context, workspaceID uuid.UUID) ([]domain.Agent, error) {
+	return u.agents.ListAgents(ctx, workspaceID)
 }
 
-func (s *AgentsService) Get(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Agent, error) {
-	return s.store.GetAgent(ctx, workspaceID, id)
+func (u *AgentUseCase) Get(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Agent, error) {
+	return u.agents.GetAgent(ctx, workspaceID, id)
 }
 
 type CreateVersionInput struct {
@@ -82,14 +83,14 @@ type CreateVersionInput struct {
 }
 
 // CreateVersion appends a new immutable version for the agent.
-func (s *AgentsService) CreateVersion(ctx context.Context, in CreateVersionInput) (*domain.AgentVersion, error) {
+func (u *AgentUseCase) CreateVersion(ctx context.Context, in CreateVersionInput) (*domain.AgentVersion, error) {
 	if strings.TrimSpace(in.PersonaName) == "" || strings.TrimSpace(in.SystemInstruction) == "" {
 		return nil, domain.ErrInvalidInput
 	}
-	if _, err := s.store.GetAgent(ctx, in.WorkspaceID, in.AgentID); err != nil {
+	if _, err := u.agents.GetAgent(ctx, in.WorkspaceID, in.AgentID); err != nil {
 		return nil, err
 	}
-	existing, err := s.store.ListAgentVersions(ctx, in.WorkspaceID, in.AgentID)
+	existing, err := u.agents.ListAgentVersions(ctx, in.WorkspaceID, in.AgentID)
 	if err != nil {
 		return nil, err
 	}
@@ -111,22 +112,22 @@ func (s *AgentsService) CreateVersion(ctx context.Context, in CreateVersionInput
 		CreatedBy:          &in.UserID,
 	}
 	v.ConfigHash = v.ComputeConfigHash()
-	if err := s.store.CreateAgentVersion(ctx, v); err != nil {
+	if err := u.agents.CreateAgentVersion(ctx, v); err != nil {
 		return nil, err
 	}
 	return v, nil
 }
 
-func (s *AgentsService) Versions(ctx context.Context, workspaceID, agentID uuid.UUID) ([]domain.AgentVersion, error) {
-	return s.store.ListAgentVersions(ctx, workspaceID, agentID)
+func (u *AgentUseCase) Versions(ctx context.Context, workspaceID, agentID uuid.UUID) ([]domain.AgentVersion, error) {
+	return u.agents.ListAgentVersions(ctx, workspaceID, agentID)
 }
 
 // Publish freezes a version as the agent's active configuration.
-func (s *AgentsService) Publish(ctx context.Context, workspaceID, userID, agentID, versionID uuid.UUID) error {
-	if err := s.store.PublishAgentVersion(ctx, workspaceID, agentID, versionID); err != nil {
+func (u *AgentUseCase) Publish(ctx context.Context, workspaceID, userID, agentID, versionID uuid.UUID) error {
+	if err := u.agents.PublishAgentVersion(ctx, workspaceID, agentID, versionID); err != nil {
 		return err
 	}
-	s.audit.Record(ctx, &ports.AuditEvent{
+	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &workspaceID,
 		ActorType:   "user", ActorID: userID.String(), Action: "agent.version_published",
 		ResourceType: "agent", ResourceID: agentID.String(), Result: "success",
@@ -143,11 +144,11 @@ type BindingInput struct {
 
 // SetBindings replaces an agent's account bindings, enforcing at most one
 // enabled primary binding and workspace-scoped accounts.
-func (s *AgentsService) SetBindings(ctx context.Context, workspaceID, agentID uuid.UUID, inputs []BindingInput) error {
+func (u *AgentUseCase) SetBindings(ctx context.Context, workspaceID, agentID uuid.UUID, inputs []BindingInput) error {
 	primaries := 0
 	bindings := make([]domain.AccountBinding, 0, len(inputs))
 	for _, in := range inputs {
-		if _, err := s.store.GetAccount(ctx, workspaceID, in.AccountID); err != nil {
+		if _, err := u.accounts.GetAccount(ctx, workspaceID, in.AccountID); err != nil {
 			return err
 		}
 		role := in.Role
@@ -158,20 +159,22 @@ func (s *AgentsService) SetBindings(ctx context.Context, workspaceID, agentID uu
 			primaries++
 		}
 		bindings = append(bindings, domain.AccountBinding{
-			AccountID: in.AccountID,
-			Role:      role,
-			Priority:  in.Priority,
-			Enabled:   true,
+			AccountID: in.AccountID, Role: role, Priority: in.Priority, Enabled: true,
 		})
 	}
 	if primaries > 1 {
 		return domain.ErrConflict
 	}
-	return s.store.ReplaceBindings(ctx, workspaceID, agentID, bindings)
+	return u.agents.ReplaceBindings(ctx, workspaceID, agentID, bindings)
 }
 
-func (s *AgentsService) Bindings(ctx context.Context, workspaceID, agentID uuid.UUID) ([]domain.AccountBinding, error) {
-	return s.store.ListBindings(ctx, workspaceID, agentID)
+func (u *AgentUseCase) Bindings(ctx context.Context, workspaceID, agentID uuid.UUID) ([]domain.AccountBinding, error) {
+	return u.agents.ListBindings(ctx, workspaceID, agentID)
+}
+
+// AllBindings returns every binding in the workspace (for list enrichment).
+func (u *AgentUseCase) AllBindings(ctx context.Context, workspaceID uuid.UUID) ([]domain.AccountBinding, error) {
+	return u.agents.ListBindingsForWorkspace(ctx, workspaceID)
 }
 
 func nilIfEmpty(s string) *string {

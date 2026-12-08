@@ -64,11 +64,11 @@ func run() error {
 
 	mockAdapter := mock.New()
 
-	authSvc := application.NewAuthService(store, hasher, tokens, audit)
-	wsSvc := application.NewWorkspaceService(store, audit)
-	accountsSvc := application.NewAccountsService(store, vaultAdapter, mockAdapter, audit)
-	agentsSvc := application.NewAgentsService(store, audit)
-	dashSvc := application.NewDashboardService(store)
+	authSvc := application.NewAuthUseCase(store, hasher, tokens, audit)
+	wsSvc := application.NewWorkspaceUseCase(store, audit)
+	accountsSvc := application.NewAccountUseCase(store, store, vaultAdapter, mockAdapter, audit)
+	agentsSvc := application.NewAgentUseCase(store, store, audit)
+	dashSvc := application.NewDashboardUseCase(store, store, store)
 
 	server := httpapi.NewServer(
 		authSvc,

@@ -36,7 +36,7 @@ func TestConnectAccountIntegration(t *testing.T) {
 	}
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	audit := NewAuditService(store, log)
-	svc := NewAccountsService(store, v, mock.New(), audit)
+	svc := NewAccountUseCase(store, store, v, mock.New(), audit)
 
 	var wsID, userID uuid.UUID
 	if err := pool.QueryRow(ctx, `SELECT w.id, w.created_by FROM workspaces w WHERE w.created_by IS NOT NULL LIMIT 1`).Scan(&wsID, &userID); err != nil {

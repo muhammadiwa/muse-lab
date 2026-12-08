@@ -11,16 +11,24 @@ import (
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
-// AccountsService manages provider account connections and their secrets.
-type AccountsService struct {
-	store    ports.Store
+// AccountUseCase manages provider account connections and their encrypted
+// credentials.
+type AccountUseCase struct {
+	accounts ports.AccountRepository
+	secrets  ports.SecretRepository
 	vault    ports.Vault
 	provider ports.ProviderAdapter
 	audit    *AuditService
 }
 
-func NewAccountsService(store ports.Store, vault ports.Vault, provider ports.ProviderAdapter, audit *AuditService) *AccountsService {
-	return &AccountsService{store: store, vault: vault, provider: provider, audit: audit}
+func NewAccountUseCase(
+	accounts ports.AccountRepository,
+	secrets ports.SecretRepository,
+	vault ports.Vault,
+	provider ports.ProviderAdapter,
+	audit *AuditService,
+) *AccountUseCase {
+	return &AccountUseCase{accounts: accounts, secrets: secrets, vault: vault, provider: provider, audit: audit}
 }
 
 type ConnectAccountInput struct {
@@ -34,16 +42,16 @@ type ConnectAccountInput struct {
 // Connect validates the credential against the provider, stores it encrypted
 // (envelope) in the database, and records the account. The credential is never
 // returned, logged, or persisted in plaintext.
-func (s *AccountsService) Connect(ctx context.Context, in ConnectAccountInput) (*domain.MuseAccount, error) {
+func (u *AccountUseCase) Connect(ctx context.Context, in ConnectAccountInput) (*domain.MuseAccount, error) {
 	label := strings.TrimSpace(in.Label)
 	if label == "" || strings.TrimSpace(in.Credential) == "" {
 		return nil, domain.ErrInvalidInput
 	}
-	if in.ProviderKey != s.provider.ProviderKey() {
+	if in.ProviderKey != u.provider.ProviderKey() {
 		return nil, errors.New("provider tidak didukung")
 	}
 
-	meta, err := s.provider.Connect(ctx, ports.ConnectInput{
+	meta, err := u.provider.Connect(ctx, ports.ConnectInput{
 		ProviderKey: in.ProviderKey,
 		Label:       label,
 		Credential:  in.Credential,
@@ -52,7 +60,7 @@ func (s *AccountsService) Connect(ctx context.Context, in ConnectAccountInput) (
 		return nil, err
 	}
 
-	ciphertext, wrapped, err := s.vault.Encrypt([]byte(in.Credential))
+	ciphertext, wrapped, err := u.vault.Encrypt([]byte(in.Credential))
 	if err != nil {
 		return nil, err
 	}
@@ -64,11 +72,11 @@ func (s *AccountsService) Connect(ctx context.Context, in ConnectAccountInput) (
 		SecretType:          in.ProviderKey + "_credential",
 		EncryptedCiphertext: ciphertext,
 		WrappedDataKey:      wrapped,
-		KekFingerprint:      s.vault.Fingerprint(),
+		KekFingerprint:      u.vault.Fingerprint(),
 		MaskedHint:          maskHint(in.Credential),
 		CreatedBy:           &in.UserID,
 	}
-	if err := s.store.CreateSecretRef(ctx, secret); err != nil {
+	if err := u.secrets.CreateSecretRef(ctx, secret); err != nil {
 		return nil, err
 	}
 
@@ -83,12 +91,12 @@ func (s *AccountsService) Connect(ctx context.Context, in ConnectAccountInput) (
 		ConnectionStatus:    domain.ConnPendingAuth,
 		CreatedBy:           &in.UserID,
 	}
-	if err := s.store.CreateAccount(ctx, acc); err != nil {
+	if err := u.accounts.CreateAccount(ctx, acc); err != nil {
 		return nil, err
 	}
 
 	// Health check decides `connected`; never inferred from token presence.
-	health, herr := s.provider.HealthCheck(ctx, acc)
+	health, herr := u.provider.HealthCheck(ctx, acc)
 	status := domain.ConnReconnectReq
 	var errCode *string
 	if herr == nil && health.Healthy {
@@ -103,12 +111,12 @@ func (s *AccountsService) Connect(ctx context.Context, in ConnectAccountInput) (
 		e := herr.Error()
 		errCode = &e
 	}
-	if uerr := s.store.UpdateAccountStatus(ctx, in.WorkspaceID, acc.ID, status, errCode, acc.QuotaSnapshot); uerr != nil {
+	if uerr := u.accounts.UpdateAccountStatus(ctx, in.WorkspaceID, acc.ID, status, errCode, acc.QuotaSnapshot); uerr != nil {
 		return nil, uerr
 	}
 	acc.ConnectionStatus = status
 
-	s.audit.Record(ctx, &ports.AuditEvent{
+	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &in.WorkspaceID,
 		ActorType:   "user", ActorID: in.UserID.String(), Action: "account.connected",
 		ResourceType: "account", ResourceID: acc.ID.String(), Result: "success",
@@ -117,21 +125,21 @@ func (s *AccountsService) Connect(ctx context.Context, in ConnectAccountInput) (
 	return acc, nil
 }
 
-func (s *AccountsService) List(ctx context.Context, workspaceID uuid.UUID) ([]domain.MuseAccount, error) {
-	return s.store.ListAccounts(ctx, workspaceID)
+func (u *AccountUseCase) List(ctx context.Context, workspaceID uuid.UUID) ([]domain.MuseAccount, error) {
+	return u.accounts.ListAccounts(ctx, workspaceID)
 }
 
-func (s *AccountsService) Get(ctx context.Context, workspaceID, id uuid.UUID) (*domain.MuseAccount, error) {
-	return s.store.GetAccount(ctx, workspaceID, id)
+func (u *AccountUseCase) Get(ctx context.Context, workspaceID, id uuid.UUID) (*domain.MuseAccount, error) {
+	return u.accounts.GetAccount(ctx, workspaceID, id)
 }
 
 // HealthCheck re-validates the connection and updates status accordingly.
-func (s *AccountsService) HealthCheck(ctx context.Context, workspaceID, id uuid.UUID) (*domain.MuseAccount, error) {
-	acc, err := s.store.GetAccount(ctx, workspaceID, id)
+func (u *AccountUseCase) HealthCheck(ctx context.Context, workspaceID, id uuid.UUID) (*domain.MuseAccount, error) {
+	acc, err := u.accounts.GetAccount(ctx, workspaceID, id)
 	if err != nil {
 		return nil, err
 	}
-	health, herr := s.provider.HealthCheck(ctx, acc)
+	health, herr := u.provider.HealthCheck(ctx, acc)
 	status := domain.ConnReconnectReq
 	var errCode *string
 	var quota map[string]any
@@ -150,7 +158,7 @@ func (s *AccountsService) HealthCheck(ctx context.Context, workspaceID, id uuid.
 	if !acc.ConnectionStatus.CanTransition(status) {
 		status = acc.ConnectionStatus
 	}
-	if err := s.store.UpdateAccountStatus(ctx, workspaceID, id, status, errCode, quota); err != nil {
+	if err := u.accounts.UpdateAccountStatus(ctx, workspaceID, id, status, errCode, quota); err != nil {
 		return nil, err
 	}
 	acc.ConnectionStatus = status
@@ -159,18 +167,18 @@ func (s *AccountsService) HealthCheck(ctx context.Context, workspaceID, id uuid.
 }
 
 // Disable blocks new dispatch by moving the account to disconnected.
-func (s *AccountsService) Disable(ctx context.Context, workspaceID, userID, id uuid.UUID) error {
-	acc, err := s.store.GetAccount(ctx, workspaceID, id)
+func (u *AccountUseCase) Disable(ctx context.Context, workspaceID, userID, id uuid.UUID) error {
+	acc, err := u.accounts.GetAccount(ctx, workspaceID, id)
 	if err != nil {
 		return err
 	}
 	if !acc.ConnectionStatus.CanTransition(domain.ConnDisconnected) {
 		return domain.ErrConflict
 	}
-	if err := s.store.UpdateAccountStatus(ctx, workspaceID, id, domain.ConnDisconnected, nil, nil); err != nil {
+	if err := u.accounts.UpdateAccountStatus(ctx, workspaceID, id, domain.ConnDisconnected, nil, nil); err != nil {
 		return err
 	}
-	s.audit.Record(ctx, &ports.AuditEvent{
+	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &workspaceID,
 		ActorType:   "user", ActorID: userID.String(), Action: "account.disabled",
 		ResourceType: "account", ResourceID: id.String(), Result: "success",

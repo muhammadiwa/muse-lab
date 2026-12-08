@@ -13,16 +13,16 @@ import (
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
-// AuthService implements registration and authentication use cases.
-type AuthService struct {
-	store  ports.Store
+// AuthUseCase handles registration and authentication flows.
+type AuthUseCase struct {
+	users  ports.UserRepository
 	hasher ports.PasswordHasher
 	tokens ports.TokenManager
 	audit  *AuditService
 }
 
-func NewAuthService(store ports.Store, hasher ports.PasswordHasher, tokens ports.TokenManager, audit *AuditService) *AuthService {
-	return &AuthService{store: store, hasher: hasher, tokens: tokens, audit: audit}
+func NewAuthUseCase(users ports.UserRepository, hasher ports.PasswordHasher, tokens ports.TokenManager, audit *AuditService) *AuthUseCase {
+	return &AuthUseCase{users: users, hasher: hasher, tokens: tokens, audit: audit}
 }
 
 type RegisterInput struct {
@@ -35,21 +35,18 @@ type RegisterResult struct {
 	UserID uuid.UUID
 }
 
-func (s *AuthService) Register(ctx context.Context, in RegisterInput) (*RegisterResult, error) {
+func (u *AuthUseCase) Register(ctx context.Context, in RegisterInput) (*RegisterResult, error) {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	name := strings.TrimSpace(in.DisplayName)
 
 	if _, err := mail.ParseAddress(email); err != nil {
 		return nil, domain.ErrInvalidInput
 	}
-	if name == "" {
-		return nil, domain.ErrInvalidInput
-	}
-	if len(in.Password) < 8 {
+	if name == "" || len(in.Password) < 8 {
 		return nil, domain.ErrInvalidInput
 	}
 
-	hash, err := s.hasher.Hash(ctx, in.Password)
+	hash, err := u.hasher.Hash(ctx, in.Password)
 	if err != nil {
 		return nil, err
 	}
@@ -61,22 +58,17 @@ func (s *AuthService) Register(ctx context.Context, in RegisterInput) (*Register
 		PasswordHash: hash,
 		Status:       domain.UserStatusActive,
 	}
-	if err := s.store.CreateUser(ctx, user); err != nil {
+	if err := u.users.CreateUser(ctx, user); err != nil {
 		return nil, err
 	}
 
-	s.audit.Record(ctx, &ports.AuditEvent{
+	u.audit.Record(ctx, &ports.AuditEvent{
 		ActorType: "user", ActorID: user.ID.String(), Action: "user.registered",
 		ResourceType: "user", ResourceID: user.ID.String(), Result: "success",
 		TraceID: TraceIDFrom(ctx),
 	})
 
 	return &RegisterResult{UserID: user.ID}, nil
-}
-
-// UserByID returns a user by ID (for /me and login response).
-func (s *AuthService) UserByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
-	return s.store.GetUserByID(ctx, id)
 }
 
 type LoginInput struct {
@@ -91,11 +83,10 @@ type AuthSession struct {
 	RefreshToken string
 }
 
-func (s *AuthService) Login(ctx context.Context, in LoginInput) (*AuthSession, error) {
+func (u *AuthUseCase) Login(ctx context.Context, in LoginInput) (*AuthSession, error) {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
-	user, err := s.store.GetUserByEmail(ctx, email)
+	user, err := u.users.GetUserByEmail(ctx, email)
 	if errors.Is(err, domain.ErrNotFound) {
-		// Avoid user enumeration: run compare against a dummy hash path.
 		return nil, domain.ErrUnauthenticated
 	}
 	if err != nil {
@@ -105,29 +96,34 @@ func (s *AuthService) Login(ctx context.Context, in LoginInput) (*AuthSession, e
 		return nil, domain.ErrUnauthenticated
 	}
 
-	ok, err := s.hasher.Verify(ctx, in.Password, user.PasswordHash)
+	ok, err := u.hasher.Verify(ctx, in.Password, user.PasswordHash)
 	if err != nil || !ok {
 		return nil, domain.ErrUnauthenticated
 	}
 
-	access, accessExp, err := s.tokens.IssueAccessToken(ctx, user.ID)
+	access, accessExp, err := u.tokens.IssueAccessToken(ctx, user.ID)
 	if err != nil {
 		return nil, err
 	}
-	refresh, _, err := s.tokens.IssueRefreshToken(ctx, user.ID)
+	refresh, _, err := u.tokens.IssueRefreshToken(ctx, user.ID)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := s.store.UpdateLastLogin(ctx, user.ID, time.Now()); err != nil {
+	if err := u.users.UpdateLastLogin(ctx, user.ID, time.Now()); err != nil {
 		return nil, err
 	}
 
-	s.audit.Record(ctx, &ports.AuditEvent{
+	u.audit.Record(ctx, &ports.AuditEvent{
 		ActorType: "user", ActorID: user.ID.String(), Action: "user.logged_in",
 		ResourceType: "user", ResourceID: user.ID.String(), Result: "success",
 		TraceID: TraceIDFrom(ctx),
 	})
 
 	return &AuthSession{UserID: user.ID, AccessToken: access, AccessExpiry: accessExp, RefreshToken: refresh}, nil
+}
+
+// UserByID returns a user by ID (for /me and the login response).
+func (u *AuthUseCase) UserByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
+	return u.users.GetUserByID(ctx, id)
 }

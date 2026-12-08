@@ -14,14 +14,14 @@ import (
 
 var slugRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
-// WorkspaceService implements workspace management use cases.
-type WorkspaceService struct {
-	store ports.Store
-	audit *AuditService
+// WorkspaceUseCase manages workspaces and membership.
+type WorkspaceUseCase struct {
+	workspaces ports.WorkspaceRepository
+	audit      *AuditService
 }
 
-func NewWorkspaceService(store ports.Store, audit *AuditService) *WorkspaceService {
-	return &WorkspaceService{store: store, audit: audit}
+func NewWorkspaceUseCase(workspaces ports.WorkspaceRepository, audit *AuditService) *WorkspaceUseCase {
+	return &WorkspaceUseCase{workspaces: workspaces, audit: audit}
 }
 
 type CreateWorkspaceInput struct {
@@ -32,13 +32,10 @@ type CreateWorkspaceInput struct {
 	Locale   string
 }
 
-func (s *WorkspaceService) CreateWorkspace(ctx context.Context, in CreateWorkspaceInput) (*domain.Workspace, error) {
+func (u *WorkspaceUseCase) CreateWorkspace(ctx context.Context, in CreateWorkspaceInput) (*domain.Workspace, error) {
 	name := strings.TrimSpace(in.Name)
 	slug := strings.ToLower(strings.TrimSpace(in.Slug))
-	if name == "" {
-		return nil, domain.ErrInvalidInput
-	}
-	if slug == "" || len(slug) > 64 || !slugRe.MatchString(slug) {
+	if name == "" || slug == "" || len(slug) > 64 || !slugRe.MatchString(slug) {
 		return nil, domain.ErrInvalidInput
 	}
 
@@ -51,19 +48,16 @@ func (s *WorkspaceService) CreateWorkspace(ctx context.Context, in CreateWorkspa
 		Settings:  map[string]any{},
 		CreatedBy: in.UserID,
 	}
-	if err := s.store.CreateWorkspace(ctx, ws); err != nil {
+	if err := u.workspaces.CreateWorkspace(ctx, ws); err != nil {
 		return nil, err
 	}
-
-	if err := s.store.CreateMembership(ctx, &domain.Membership{
-		WorkspaceID: ws.ID,
-		UserID:      in.UserID,
-		Role:        domain.RoleOwner,
+	if err := u.workspaces.CreateMembership(ctx, &domain.Membership{
+		WorkspaceID: ws.ID, UserID: in.UserID, Role: domain.RoleOwner,
 	}); err != nil {
 		return nil, err
 	}
 
-	s.audit.Record(ctx, &ports.AuditEvent{
+	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &ws.ID,
 		ActorType:   "user", ActorID: in.UserID.String(), Action: "workspace.created",
 		ResourceType: "workspace", ResourceID: ws.ID.String(), Result: "success",
@@ -73,15 +67,14 @@ func (s *WorkspaceService) CreateWorkspace(ctx context.Context, in CreateWorkspa
 	return ws, nil
 }
 
-// ListWorkspaces returns all workspaces the user is an active member of.
-func (s *WorkspaceService) ListWorkspaces(ctx context.Context, userID uuid.UUID) ([]domain.Workspace, error) {
-	return s.store.ListWorkspacesForUser(ctx, userID)
+func (u *WorkspaceUseCase) ListWorkspaces(ctx context.Context, userID uuid.UUID) ([]domain.Workspace, error) {
+	return u.workspaces.ListWorkspacesForUser(ctx, userID)
 }
 
-// GetWorkspace returns a workspace only if the user is an active member.
-// This enforces tenant isolation at the application layer.
-func (s *WorkspaceService) GetWorkspace(ctx context.Context, userID, workspaceID uuid.UUID) (*domain.Workspace, error) {
-	membership, err := s.store.GetMembership(ctx, workspaceID, userID)
+// GetWorkspace returns a workspace only if the user is an active member,
+// enforcing tenant isolation at the use-case layer.
+func (u *WorkspaceUseCase) GetWorkspace(ctx context.Context, userID, workspaceID uuid.UUID) (*domain.Workspace, error) {
+	membership, err := u.workspaces.GetMembership(ctx, workspaceID, userID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil, domain.ErrForbidden
@@ -91,11 +84,7 @@ func (s *WorkspaceService) GetWorkspace(ctx context.Context, userID, workspaceID
 	if membership.Status != "active" {
 		return nil, domain.ErrForbidden
 	}
-	ws, err := s.store.GetWorkspaceByID(ctx, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	return ws, nil
+	return u.workspaces.GetWorkspaceByID(ctx, workspaceID)
 }
 
 func firstNonEmpty(vals ...string) string {

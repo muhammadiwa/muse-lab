@@ -10,132 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
+	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
-// --- Secrets ---
-
-func (s *Store) CreateSecretRef(ctx context.Context, r *domain.SecretRef) error {
-	r.CreatedAt = time.Now()
-	r.UpdatedAt = r.CreatedAt
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO secret_references
-			(id, workspace_id, provider, vault_key, secret_type, encrypted_ciphertext,
-			 wrapped_data_key, kek_fingerprint, masked_hint, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		r.ID, r.WorkspaceID, r.Provider, r.VaultKey, r.SecretType,
-		r.EncryptedCiphertext, r.WrappedDataKey, r.KekFingerprint, r.MaskedHint, r.CreatedBy)
-	if isUniqueViolation(err) {
-		return domain.ErrConflict
-	}
-	return err
-}
-
-func (s *Store) GetSecretRef(ctx context.Context, id uuid.UUID) (*domain.SecretRef, error) {
-	row := s.pool.QueryRow(ctx, `
-		SELECT id, workspace_id, provider, vault_key, secret_type, encrypted_ciphertext,
-		       wrapped_data_key, kek_fingerprint, masked_hint, created_by, revoked_at, created_at, updated_at
-		FROM secret_references WHERE id = $1`, id)
-	var r domain.SecretRef
-	err := row.Scan(&r.ID, &r.WorkspaceID, &r.Provider, &r.VaultKey, &r.SecretType,
-		&r.EncryptedCiphertext, &r.WrappedDataKey, &r.KekFingerprint, &r.MaskedHint,
-		&r.CreatedBy, &r.RevokedAt, &r.CreatedAt, &r.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, domain.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &r, nil
-}
-
-// --- Accounts ---
-
-func (s *Store) CreateAccount(ctx context.Context, a *domain.MuseAccount) error {
-	a.CreatedAt = time.Now()
-	a.UpdatedAt = a.CreatedAt
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO muse_accounts
-			(id, workspace_id, provider_key, label, external_subject_hash, display_identity,
-			 secret_ref_id, connection_status, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		a.ID, a.WorkspaceID, a.ProviderKey, a.Label, a.ExternalSubjectHash, a.DisplayIdentity,
-		a.SecretRefID, string(a.ConnectionStatus), a.CreatedBy)
-	if isUniqueViolation(err) {
-		return domain.ErrConflict
-	}
-	return err
-}
-
-func (s *Store) GetAccount(ctx context.Context, workspaceID, id uuid.UUID) (*domain.MuseAccount, error) {
-	row := s.pool.QueryRow(ctx, accountSelect+` WHERE workspace_id = $1 AND id = $2`, workspaceID, id)
-	return scanAccount(row)
-}
-
-func (s *Store) ListAccounts(ctx context.Context, workspaceID uuid.UUID) ([]domain.MuseAccount, error) {
-	rows, err := s.pool.Query(ctx, accountSelect+`
-		WHERE workspace_id = $1 AND archived_at IS NULL
-		ORDER BY created_at DESC`, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []domain.MuseAccount
-	for rows.Next() {
-		a, err := scanAccount(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *a)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) UpdateAccountStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.ConnectionStatus, errorCode *string, quota map[string]any) error {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE muse_accounts
-		SET connection_status = $3,
-		    last_error_code = $4::text,
-		    last_error_at = CASE WHEN $4::text IS NULL THEN last_error_at ELSE now() END,
-		    quota_snapshot = COALESCE($5, quota_snapshot),
-		    health_checked_at = now(),
-		    updated_at = now()
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, id, string(status), errorCode, quota)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
-}
-
-const accountSelect = `
-	SELECT id, workspace_id, provider_key, label, external_subject_hash, display_identity,
-	       secret_ref_id, connection_status, health_checked_at, last_error_code, last_error_at,
-	       quota_snapshot, created_by, archived_at, created_at, updated_at
-	FROM muse_accounts`
-
-func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
-	var a domain.MuseAccount
-	var status string
-	var quota []byte
-	err := row.Scan(&a.ID, &a.WorkspaceID, &a.ProviderKey, &a.Label, &a.ExternalSubjectHash,
-		&a.DisplayIdentity, &a.SecretRefID, &status, &a.HealthCheckedAt, &a.LastErrorCode,
-		&a.LastErrorAt, &quota, &a.CreatedBy, &a.ArchivedAt, &a.CreatedAt, &a.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, domain.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	a.ConnectionStatus = domain.ConnectionStatus(status)
-	if len(quota) > 0 && string(quota) != "null" {
-		_ = json.Unmarshal(quota, &a.QuotaSnapshot)
-	}
-	return &a, nil
-}
-
-// --- Agents ---
+// --- AgentRepository ---
 
 func (s *Store) CreateAgent(ctx context.Context, a *domain.Agent) error {
 	a.CreatedAt = time.Now()
@@ -197,7 +75,7 @@ func scanAgent(row rowScanner) (*domain.Agent, error) {
 	return &a, nil
 }
 
-// --- Agent versions ---
+// --- AgentVersion ---
 
 func (s *Store) CreateAgentVersion(ctx context.Context, v *domain.AgentVersion) error {
 	v.CreatedAt = time.Now()
@@ -333,11 +211,22 @@ func (s *Store) ReplaceBindings(ctx context.Context, workspaceID, agentID uuid.U
 }
 
 func (s *Store) ListBindings(ctx context.Context, workspaceID, agentID uuid.UUID) ([]domain.AccountBinding, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, workspace_id, agent_id, account_id, binding_role, priority, enabled, created_at
-		FROM agent_account_bindings
-		WHERE workspace_id=$1 AND agent_id=$2
+	rows, err := s.pool.Query(ctx, bindingSelect+` WHERE workspace_id=$1 AND agent_id=$2
 		ORDER BY binding_role ASC, priority ASC`, workspaceID, agentID)
+	return scanBindings(rows, err)
+}
+
+func (s *Store) ListBindingsForWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]domain.AccountBinding, error) {
+	rows, err := s.pool.Query(ctx, bindingSelect+` WHERE workspace_id=$1
+		ORDER BY binding_role ASC, priority ASC`, workspaceID)
+	return scanBindings(rows, err)
+}
+
+const bindingSelect = `
+	SELECT id, workspace_id, agent_id, account_id, binding_role, priority, enabled, created_at
+	FROM agent_account_bindings`
+
+func scanBindings(rows pgx.Rows, err error) ([]domain.AccountBinding, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -355,25 +244,4 @@ func (s *Store) ListBindings(ctx context.Context, workspaceID, agentID uuid.UUID
 	return out, rows.Err()
 }
 
-// --- Dashboard ---
-
-func (s *Store) DashboardCounts(ctx context.Context, workspaceID uuid.UUID) (domain.DashboardCounts, error) {
-	var c domain.DashboardCounts
-	err := s.pool.QueryRow(ctx, `
-		SELECT
-			COUNT(*) FILTER (WHERE status IN ('ready','idle','busy')),
-			COUNT(*),
-			0, 0
-		FROM agents WHERE workspace_id = $1 AND archived_at IS NULL`, workspaceID).
-		Scan(&c.ActiveAgents, &c.TotalAgents, &c.ConnectedAccounts, &c.HealthyAccounts)
-	if err != nil {
-		return c, err
-	}
-	err = s.pool.QueryRow(ctx, `
-		SELECT
-			COUNT(*) FILTER (WHERE connection_status IN ('connected','degraded')),
-			COUNT(*) FILTER (WHERE connection_status = 'connected')
-		FROM muse_accounts WHERE workspace_id = $1 AND archived_at IS NULL`, workspaceID).
-		Scan(&c.ConnectedAccounts, &c.HealthyAccounts)
-	return c, err
-}
+var _ ports.AgentRepository = (*Store)(nil)

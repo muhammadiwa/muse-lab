@@ -1,0 +1,102 @@
+package httpapi
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/muse-lab/muse-creative-lab/internal/application"
+	"github.com/muse-lab/muse-creative-lab/internal/ports"
+)
+
+// Server wires HTTP controllers to application use cases and dependencies.
+type Server struct {
+	auth      *application.AuthUseCase
+	workspace *application.WorkspaceUseCase
+	accounts  *application.AccountUseCase
+	agents    *application.AgentUseCase
+	dashboard *application.DashboardUseCase
+	tokens    ports.TokenManager
+	ready     func(ctx context.Context) error
+	log       *slog.Logger
+}
+
+// NewServer constructs the HTTP controller set. `ready` reports dependency
+// health for /readyz (postgres ping).
+func NewServer(
+	auth *application.AuthUseCase,
+	workspace *application.WorkspaceUseCase,
+	accounts *application.AccountUseCase,
+	agents *application.AgentUseCase,
+	dashboard *application.DashboardUseCase,
+	tokens ports.TokenManager,
+	log *slog.Logger,
+	ready func(ctx context.Context) error,
+) *Server {
+	return &Server{
+		auth: auth, workspace: workspace, accounts: accounts,
+		agents: agents, dashboard: dashboard, tokens: tokens, log: log, ready: ready,
+	}
+}
+
+// Handler returns the fully wired router with middleware.
+func (s *Server) Handler(corsOrigins []string) http.Handler {
+	r := chi.NewRouter()
+	am := &authMiddleware{tokens: s.tokens}
+
+	r.Use(requestIDMiddleware)
+	r.Use(loggerMiddleware(s.log))
+	r.Use(recovererMiddleware(s.log))
+	r.Use(corsMiddleware(corsOrigins))
+
+	r.Get("/healthz", s.handleLiveness)
+	r.Get("/readyz", s.handleReadiness)
+
+	r.Route("/api/v1", func(api chi.Router) {
+		api.Post("/auth/register", s.handleRegister)
+		api.Post("/auth/login", s.handleLogin)
+
+		api.Group(func(protected chi.Router) {
+			protected.Use(am.handler)
+			protected.Get("/me", s.handleMe)
+			protected.Get("/workspaces", s.handleListWorkspaces)
+			protected.Post("/workspaces", s.handleCreateWorkspace)
+			protected.Get("/workspaces/{workspaceId}", s.handleGetWorkspace)
+
+			protected.Get("/accounts", s.handleListAccounts)
+			protected.Post("/accounts/connect", s.handleConnectAccount)
+			protected.Get("/accounts/{accountId}", s.handleGetAccount)
+			protected.Post("/accounts/{accountId}/health-check", s.handleAccountHealthCheck)
+			protected.Post("/accounts/{accountId}/disable", s.handleAccountDisable)
+
+			protected.Get("/agents", s.handleListAgents)
+			protected.Post("/agents", s.handleCreateAgent)
+			protected.Get("/agents/{agentId}", s.handleGetAgent)
+			protected.Post("/agents/{agentId}/versions", s.handleCreateAgentVersion)
+			protected.Get("/agents/{agentId}/versions", s.handleListAgentVersions)
+			protected.Post("/agents/{agentId}/publish", s.handlePublishAgent)
+			protected.Put("/agents/{agentId}/accounts", s.handleSetBindings)
+
+			protected.Get("/dashboard/summary", s.handleDashboardSummary)
+			protected.Get("/activity", s.handleActivity)
+		})
+	})
+
+	return r
+}
+
+// --- Health ---
+
+func (s *Server) handleLiveness(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleReadiness(w http.ResponseWriter, r *http.Request) {
+	if err := s.ready(r.Context()); err != nil {
+		writeError(w, r, errReadiness())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}

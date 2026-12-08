@@ -44,3 +44,4 @@ minio-data/
 coverage/
 test-results/
 playwright-report/
+docs/qa/stitch/*.html
