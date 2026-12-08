@@ -3,6 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import { Eye, EyeOff, Github, Lock, LogIn, Mail } from "lucide-react";
 import { api, type AuthResponse } from "../lib/api";
 import { setAccessToken } from "../lib/auth";
+import { useSession } from "../lib/session";
 import { Button, Input, Checkbox } from "../components/ui";
 import { AuthLayout } from "../components/AuthLayout";
 
@@ -16,6 +17,7 @@ export function Login() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const { refresh } = useSession();
 
   useEffect(() => {
     const saved = localStorage.getItem(REMEMBER_KEY);
@@ -37,6 +39,7 @@ export function Login() {
         localStorage.removeItem(REMEMBER_KEY);
       }
       setAccessToken(res.access_token);
+      await refresh();
       navigate("/");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login gagal");

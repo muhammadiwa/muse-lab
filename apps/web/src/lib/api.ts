@@ -2,6 +2,16 @@ import { getAccessToken } from "./auth";
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
+let workspaceId: string | null = null;
+
+export function setWorkspaceId(id: string | null): void {
+  workspaceId = id;
+}
+
+export function getWorkspaceId(): string | null {
+  return workspaceId;
+}
+
 export class ApiError extends Error {
   code: string;
   status: number;
@@ -22,6 +32,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
+  if (workspaceId) {
+    headers.set("X-Workspace-ID", workspaceId);
+  }
 
   const res = await fetch(`${BASE_URL}${path}`, { ...init, headers });
   const body = await res.json().catch(() => null);
@@ -38,7 +51,11 @@ export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) }),
+  put: <T>(path: string, body?: unknown) =>
+    request<T>(path, { method: "PUT", body: JSON.stringify(body ?? {}) }),
 };
+
+// --- Types ---
 
 export interface User {
   id: string;
@@ -59,4 +76,54 @@ export interface AuthResponse {
   access_expires_at: number;
   refresh_token: string;
   user: User;
+}
+
+export interface Account {
+  id: string;
+  provider_key: string;
+  label: string;
+  display_identity?: string;
+  connection_status: string;
+  health_checked_at?: string;
+  quota?: { percent_used?: number; text?: string };
+  last_error?: string;
+}
+
+export interface Agent {
+  id: string;
+  slug: string;
+  display_name: string;
+  description?: string;
+  role_key?: string;
+  status: string;
+  active_version_id?: string;
+}
+
+export interface AgentVersion {
+  id: string;
+  version_no: number;
+  persona_name: string;
+  provider_key: string;
+  model_key: string;
+  config_hash: string;
+}
+
+export interface DashboardPresence {
+  id: string;
+  name: string;
+  role?: string;
+  persona: string;
+  status: string;
+  account_label?: string;
+}
+
+export interface DashboardSummary {
+  counts: {
+    active_agents: number;
+    total_agents: number;
+    connected_accounts: number;
+    healthy_accounts: number;
+  };
+  presence: DashboardPresence[];
+  accounts: Account[];
 }

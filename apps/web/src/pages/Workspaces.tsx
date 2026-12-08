@@ -1,56 +1,47 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api, type Workspace } from "../lib/api";
+import { useSession } from "../lib/session";
 import { Button, Input, Card } from "../components/ui";
+import { PageHeader } from "../components/AppShell";
 
 export function Workspaces() {
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { workspaces, selectWorkspace, refresh } = useSession();
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [error, setError] = useState("");
-
-  async function load() {
-    setLoading(true);
-    try {
-      const res = await api.get<{ workspaces: Workspace[] }>("/workspaces");
-      setWorkspaces(res.workspaces);
-    } catch {
-      setError("Gagal memuat workspace");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
+  const navigate = useNavigate();
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     try {
-      await api.post<Workspace>("/workspaces", { name, slug });
+      const ws = await api.post<Workspace>("/workspaces", { name, slug });
       setName("");
       setSlug("");
       setShowCreate(false);
-      await load();
+      await refresh();
+      selectWorkspace(ws.id);
+      navigate("/");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal membuat workspace");
     }
   }
 
+  function open(ws: Workspace) {
+    selectWorkspace(ws.id);
+    navigate("/");
+  }
+
   return (
     <div>
-      <div className="mb-6 flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-text">Workspace</h1>
-          <p className="text-sm text-text-muted">Kelola workspace tim AI Anda</p>
-        </div>
-        <Button onClick={() => setShowCreate((v) => !v)}>
-          {showCreate ? "Batal" : "Buat Workspace"}
-        </Button>
-      </div>
+      <PageHeader
+        crumbs={["AI AGENT PLATFORM", "WORKSPACES"]}
+        title="Pilih Workspace"
+        description="Workspace adalah batas tenant untuk akun, agent, room, dan data Anda."
+        actions={<Button onClick={() => setShowCreate((v) => !v)}>{showCreate ? "Batal" : "Buat Workspace"}</Button>}
+      />
 
       {showCreate && (
         <Card className="mb-6">
@@ -63,24 +54,27 @@ export function Workspaces() {
         </Card>
       )}
 
-      {loading ? (
-        <p className="text-sm text-text-muted">Memuat…</p>
-      ) : workspaces.length === 0 ? (
-        <Card className="text-center text-text-muted">
+      {workspaces.length === 0 ? (
+        <Card className="py-12 text-center text-sm text-text-muted">
           Belum ada workspace. Buat workspace pertama Anda untuk memulai.
         </Card>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
           {workspaces.map((ws) => (
-            <Card key={ws.id}>
+            <button
+              key={ws.id}
+              type="button"
+              onClick={() => open(ws)}
+              className="cursor-pointer rounded-lg border border-border bg-surface p-5 text-left shadow-card transition-colors hover:border-brand-700/40 hover:bg-brand-50"
+            >
               <h2 className="font-semibold text-text">{ws.name}</h2>
               <p className="text-sm text-text-muted">{ws.slug}</p>
               {ws.role && (
-                <span className="mt-2 inline-block rounded-full bg-brand-50 px-2 py-0.5 text-xs text-brand-800">
+                <span className="mt-2 inline-block rounded-full bg-brand-100 px-2 py-0.5 text-xs font-semibold text-brand-800">
                   {ws.role}
                 </span>
               )}
-            </Card>
+            </button>
           ))}
         </div>
       )}

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
@@ -36,6 +37,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // It never leaks secrets, stack traces, or raw provider errors.
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code, msg := mapError(err)
+	if status == http.StatusInternalServerError {
+		slog.Error("request failed", "err", err, "request_id", RequestID(r), "path", r.URL.Path)
+	}
 	writeJSON(w, status, errorBody{
 		Error:     APIError{Code: code, Message: msg},
 		RequestID: RequestID(r),

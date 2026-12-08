@@ -1,35 +1,64 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { isAuthenticated } from "./lib/auth";
+import { SessionProvider, useSession } from "./lib/session";
 import { AppShell } from "./components/AppShell";
 import { Login } from "./pages/Login";
 import { Register } from "./pages/Register";
 import { Workspaces } from "./pages/Workspaces";
+import { Dashboard } from "./pages/Dashboard";
+import { Agents } from "./pages/Agents";
+import { Accounts } from "./pages/Accounts";
+import { ComingSoon } from "./pages/ComingSoon";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
 
-function Protected({ children }: { children: React.ReactNode }) {
-  return isAuthenticated() ? <AppShell>{children}</AppShell> : <Navigate to="/login" replace />;
+function ProtectedArea() {
+  const { workspace, loading } = useSession();
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-text-muted">
+        Memuat…
+      </div>
+    );
+  }
+
+  return (
+    <AppShell>
+      <Routes>
+        <Route path="/" element={workspace ? <Dashboard /> : <Workspaces />} />
+        <Route path="/agents" element={<Agents />} />
+        <Route path="/accounts" element={<Accounts />} />
+        <Route path="/gateway" element={<ComingSoon />} />
+        <Route path="/conversations" element={<ComingSoon />} />
+        <Route path="/workflows" element={<ComingSoon />} />
+        <Route path="/mcp" element={<ComingSoon />} />
+        <Route path="/knowledge" element={<ComingSoon />} />
+        <Route path="/analytics" element={<ComingSoon />} />
+        <Route path="/settings" element={<ComingSoon />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppShell>
+  );
+}
+
+function Gate() {
+  return isAuthenticated() ? <ProtectedArea /> : <Navigate to="/login" replace />;
 }
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/oauth-info" element={<OAuthInfo />} />
-        <Route path="/terms" element={<Terms />} />
-        <Route path="/privacy" element={<Privacy />} />
-        <Route
-          path="/"
-          element={
-            <Protected>
-              <Workspaces />
-            </Protected>
-          }
-        />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </BrowserRouter>
+    <SessionProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/oauth-info" element={<OAuthInfo />} />
+          <Route path="/terms" element={<Terms />} />
+          <Route path="/privacy" element={<Privacy />} />
+          <Route path="/*" element={<Gate />} />
+        </Routes>
+      </BrowserRouter>
+    </SessionProvider>
   );
 }

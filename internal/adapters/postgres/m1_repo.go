@@ -91,19 +91,15 @@ func (s *Store) ListAccounts(ctx context.Context, workspaceID uuid.UUID) ([]doma
 }
 
 func (s *Store) UpdateAccountStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.ConnectionStatus, errorCode *string, quota map[string]any) error {
-	quotaJSON, _ := json.Marshal(quota)
-	if quota == nil {
-		quotaJSON = nil
-	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE muse_accounts
 		SET connection_status = $3,
-		    last_error_code = $4,
-		    last_error_at = CASE WHEN $4 IS NULL THEN last_error_at ELSE now() END,
+		    last_error_code = $4::text,
+		    last_error_at = CASE WHEN $4::text IS NULL THEN last_error_at ELSE now() END,
 		    quota_snapshot = COALESCE($5, quota_snapshot),
 		    health_checked_at = now(),
 		    updated_at = now()
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, id, string(status), errorCode, quotaJSON)
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, id, string(status), errorCode, quota)
 	if err != nil {
 		return err
 	}

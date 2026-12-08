@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 
 export function Button({
   children,
@@ -140,5 +140,63 @@ export function Card({ children, className = "" }: { children: ReactNode; classN
     <div className={`rounded-lg border border-border bg-surface p-5 shadow-card ${className}`}>
       {children}
     </div>
+  );
+}
+
+export function Modal({
+  open,
+  title,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-text/30 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-popover"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-lg font-bold text-text">{title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup"
+            className="cursor-pointer rounded-md p-1 text-text-muted hover:bg-surface-muted hover:text-text"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function StatusPill({ status }: { status: string }) {
+  const ok = ["connected", "ready", "idle", "online", "active"].includes(status);
+  const warn = ["degraded", "reconnect_required", "busy"].includes(status);
+  const cls = ok
+    ? "bg-brand-100 text-brand-800"
+    : warn
+      ? "bg-warning/10 text-warning"
+      : "bg-surface-muted text-text-muted";
+  const label = status.replace(/_/g, " ");
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize ${cls}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-brand-700" : warn ? "bg-warning" : "bg-text-muted"}`} />
+      {label}
+    </span>
   );
 }

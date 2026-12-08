@@ -120,11 +120,20 @@ func upStatements(name string) ([]string, error) {
 	return splitStatements(up), nil
 }
 
-// splitStatements splits on semicolon terminators, dropping empty/comment-only
-// chunks. Adequate for the simple DDL used in M0.
+// splitStatements drops SQL comment lines and splits on semicolon terminators.
+// Adequate for the simple DDL used in M0/M1; complex migrations (functions,
+// dollar-quoted bodies) should migrate to golang-migrate/Atlas.
 func splitStatements(up string) []string {
+	var cleaned []string
+	for _, line := range strings.Split(up, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "--") {
+			continue
+		}
+		cleaned = append(cleaned, line)
+	}
 	var stmts []string
-	for _, s := range strings.Split(up, ";") {
+	for _, s := range strings.Split(strings.Join(cleaned, "\n"), ";") {
 		s = strings.TrimSpace(s)
 		if s == "" {
 			continue
