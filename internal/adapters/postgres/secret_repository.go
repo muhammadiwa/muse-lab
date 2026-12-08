@@ -48,4 +48,35 @@ func (s *Store) GetSecretRef(ctx context.Context, id uuid.UUID) (*domain.SecretR
 	return &r, nil
 }
 
+func (s *Store) UpdateSecretValue(ctx context.Context, id uuid.UUID, ciphertext, wrappedKey []byte, kekFingerprint, maskedHint string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE secret_references
+		SET encrypted_ciphertext = $2, wrapped_data_key = $3, kek_fingerprint = $4,
+		    masked_hint = $5, updated_at = now()
+		WHERE id = $1`, id, ciphertext, wrappedKey, kekFingerprint, maskedHint)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// RevokeSecretRef marks the secret revoked and wipes the ciphertext, keeping a
+// tombstone (metadata only) per the retention policy.
+func (s *Store) RevokeSecretRef(ctx context.Context, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE secret_references
+		SET revoked_at = now(), encrypted_ciphertext = ''::bytea, wrapped_data_key = ''::bytea, updated_at = now()
+		WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 var _ ports.SecretRepository = (*Store)(nil)

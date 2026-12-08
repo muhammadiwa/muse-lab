@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw, Zap, MoreHorizontal, Lock, X } from "lucide-react";
-import { api, type Account, type ActivityItem } from "../lib/api";
+import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X } from "lucide-react";
+import { api, type Account, type AccountBinding, type AccountUsage, type ActivityItem } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
 import { Button, Card, Input, Modal, StatusPill } from "../components/ui";
@@ -32,10 +32,15 @@ export function Accounts() {
   const [filter, setFilter] = useState<Filter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
+  const [detail, setDetail] = useState<Account | null>(null);
+  const [bindings, setBindings] = useState<AccountBinding[]>([]);
+  const [usage, setUsage] = useState<AccountUsage | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState("");
   const [credential, setCredential] = useState("");
+  const [rotateOpen, setRotateOpen] = useState(false);
+  const [rotateCred, setRotateCred] = useState("");
   const [busy, setBusy] = useState("");
 
   const load = useCallback(() => {
@@ -47,15 +52,16 @@ export function Accounts() {
 
   useEffect(load, [load]);
 
-  const selected = accounts.find((a) => a.id === selectedId) ?? null;
-
+  // Load full detail (incl. masked hint), bindings, usage, and account log.
   useEffect(() => {
-    if (selected && tab === "log") {
-      api.get<{ activity: ActivityItem[] }>("/activity?limit=50")
-        .then((r) => setActivity(r.activity.filter((a) => a.resource_id === selected.id)))
-        .catch(() => setActivity([]));
-    }
-  }, [selected, tab]);
+    if (!selectedId) { setDetail(null); return; }
+    api.get<Account>(`/accounts/${selectedId}`).then(setDetail).catch(() => setDetail(null));
+    api.get<{ bindings: AccountBinding[] }>(`/accounts/${selectedId}/bindings`).then((r) => setBindings(r.bindings)).catch(() => setBindings([]));
+    api.get<AccountUsage>(`/accounts/${selectedId}/usage`).then(setUsage).catch(() => setUsage(null));
+    api.get<{ activity: ActivityItem[] }>("/activity?limit=50")
+      .then((r) => setActivity(r.activity.filter((a) => a.resource_id === selectedId)))
+      .catch(() => setActivity([]));
+  }, [selectedId]);
 
   const filtered = useMemo(() => {
     let list = accounts;
@@ -72,32 +78,42 @@ export function Accounts() {
 
   async function connect(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
-    setBusy("connect");
+    setError(""); setBusy("connect");
     try {
       const acc = await api.post<Account>("/accounts/connect", { provider_key: "mock", label, credential });
       setOpen(false); setLabel(""); setCredential("");
       setSelectedId(acc.id); setTab("overview");
       load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal menghubungkan");
-    } finally {
-      setBusy("");
-    }
-  }
-
-  async function health(id: string) {
-    setError(""); setBusy(id);
-    try { await api.post(`/accounts/${id}/health-check`); load(); }
-    catch (err) { setError(err instanceof Error ? err.message : "Health check gagal"); }
+    } catch (err) { setError(err instanceof Error ? err.message : "Gagal menghubungkan"); }
     finally { setBusy(""); }
   }
 
-  async function disable(id: string) {
-    setError(""); setBusy(id);
-    try { await api.post(`/accounts/${id}/disable`); setSelectedId(null); load(); }
-    catch (err) { setError(err instanceof Error ? err.message : "Gagal menonaktifkan"); }
+  async function act(id: string, action: "health-check" | "reconnect" | "disconnect" | "disable") {
+    setError(""); setBusy(id + action);
+    try {
+      await api.post(`/accounts/${id}/${action}`);
+      if (action === "disconnect") setSelectedId(null);
+      load();
+      if (selectedId === id) api.get<Account>(`/accounts/${id}`).then(setDetail).catch(() => {});
+    } catch (err) { setError(err instanceof Error ? err.message : `Aksi ${action} gagal`); }
     finally { setBusy(""); }
+  }
+
+  async function rotate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedId) return;
+    setError(""); setBusy("rotate");
+    try {
+      const acc = await api.post<Account>(`/accounts/${selectedId}/rotate`, { credential: rotateCred });
+      setDetail(acc); setRotateOpen(false); setRotateCred("");
+      load();
+    } catch (err) { setError(err instanceof Error ? err.message : "Rotasi gagal"); }
+    finally { setBusy(""); }
+  }
+
+  function unlink(id: string) {
+    if (!window.confirm("Putuskan akun ini? Kredensial terenkripsi akan dicabut dari vault.")) return;
+    void act(id, "disconnect");
   }
 
   return (
@@ -110,7 +126,6 @@ export function Accounts() {
 
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
 
-      {/* KPI row */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Kpi label="Total Akun" value={String(accounts.length)} right={<span className="text-[12px] text-text-muted">Enterprise Pool</span>} />
         <Kpi label="Akun Aktif" value={String(activeCount)} right={<span className="rounded-full bg-brand-100 px-2 py-0.5 text-[11px] font-semibold text-brand-800">{onlinePct}% Online</span>} />
@@ -118,7 +133,6 @@ export function Accounts() {
         <Kpi label="Total Pemakaian" value={`${avgQuota}%`} right={<span className="text-[12px] text-text-muted">rata-rata kuota</span>} />
       </div>
 
-      {/* filter row */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           <Chip active={filter === "all"} onClick={() => setFilter("all")}>Semua ({accounts.length})</Chip>
@@ -132,7 +146,6 @@ export function Accounts() {
         </select>
       </div>
 
-      {/* table */}
       <Card className="mt-4 overflow-x-auto p-0">
         {filtered.length === 0 ? (
           <p className="p-8 text-center text-sm text-text-muted">Belum ada akun. Hubungkan akun pertama Anda.</p>
@@ -152,11 +165,7 @@ export function Accounts() {
             </thead>
             <tbody>
               {filtered.map((a, i) => (
-                <tr
-                  key={a.id}
-                  onClick={() => { setSelectedId(a.id); setTab("overview"); }}
-                  className={`cursor-pointer border-b border-border last:border-0 ${selectedId === a.id ? "bg-brand-50" : "hover:bg-surface-muted/60"}`}
-                >
+                <tr key={a.id} onClick={() => { setSelectedId(a.id); setTab("overview"); }} className={`cursor-pointer border-b border-border last:border-0 ${selectedId === a.id ? "bg-brand-50" : "hover:bg-surface-muted/60"}`}>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
                       <span className={`flex h-9 w-9 items-center justify-center rounded-lg text-sm font-bold ${AVATAR_BG[i % AVATAR_BG.length]}`}>{a.label.slice(0, 1).toUpperCase()}</span>
@@ -171,9 +180,7 @@ export function Accounts() {
                   <td className="px-4 py-3 text-text">{a.quota?.text ?? "—"}</td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
-                      <div className="h-1.5 w-24 rounded-full bg-surface-muted">
-                        <div className={`h-1.5 rounded-full ${(a.quota?.percent_used ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${a.quota?.percent_used ?? 0}%` }} />
-                      </div>
+                      <div className="h-1.5 w-24 rounded-full bg-surface-muted"><div className={`h-1.5 rounded-full ${(a.quota?.percent_used ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${a.quota?.percent_used ?? 0}%` }} /></div>
                       <span className="text-[12px] text-text-muted">{a.quota?.percent_used ?? 0}%</span>
                     </div>
                   </td>
@@ -181,9 +188,9 @@ export function Accounts() {
                   <td className={`px-4 py-3 text-[13px] ${a.connection_status === "connected" ? "text-brand-700" : "text-text-muted"}`}>{relTime(a.health_checked_at)}</td>
                   <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <div className="flex gap-1">
-                      <IconBtn title="Uji koneksi" loading={busy === a.id} onClick={() => health(a.id)}><Zap className="h-3.5 w-3.5" /></IconBtn>
-                      <IconBtn title="Refresh" loading={busy === a.id} onClick={() => health(a.id)}><RefreshCw className="h-3.5 w-3.5" /></IconBtn>
-                      <IconBtn title="Nonaktifkan" onClick={() => disable(a.id)}><MoreHorizontal className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Health check" loading={busy === a.id + "health-check"} onClick={() => act(a.id, "health-check")}><Zap className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Reconnect" loading={busy === a.id + "reconnect"} onClick={() => act(a.id, "reconnect")}><RotateCw className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Putuskan (unlink)" onClick={() => unlink(a.id)}><Link2Off className="h-3.5 w-3.5" /></IconBtn>
                     </div>
                   </td>
                 </tr>
@@ -193,13 +200,12 @@ export function Accounts() {
         )}
       </Card>
 
-      {/* detail panel */}
-      {selected && (
+      {detail && (
         <Card className="mt-4 p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
             <div className="flex items-center gap-3">
-              <h3 className="text-[16px] font-bold text-text">Detail Akun: {selected.label}</h3>
-              <code className="rounded-md bg-surface-muted px-2 py-0.5 text-[11px] text-text-muted">acc_{selected.id.slice(0, 12)}</code>
+              <h3 className="text-[16px] font-bold text-text">Detail Akun: {detail.label}</h3>
+              <code className="rounded-md bg-surface-muted px-2 py-0.5 text-[11px] text-text-muted">acc_{detail.id.slice(0, 12)}</code>
             </div>
             <button type="button" onClick={() => setSelectedId(null)} className="cursor-pointer rounded-md p-1 text-text-muted hover:bg-surface-muted" aria-label="Tutup detail"><X className="h-4 w-4" /></button>
           </div>
@@ -213,54 +219,54 @@ export function Accounts() {
               <div className="grid gap-4 lg:grid-cols-3">
                 <div className="rounded-xl bg-surface-muted p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Identitas & Kredensial</p>
-                  <p className="mt-2 text-sm text-text">{selected.display_identity ?? "—"}</p>
+                  <p className="mt-2 text-sm text-text">{detail.display_identity ?? "—"}</p>
                   <div className="mt-2 flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2">
-                    <code className="text-[12px] text-text-muted">sess_••••••••••••</code>
+                    <code className="text-[12px] text-text-muted">{detail.masked_hint ?? "••••"}</code>
                     <Lock className="h-3.5 w-3.5 text-text-muted" />
                   </div>
                 </div>
                 <div className="rounded-xl bg-surface-muted p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Kesehatan Sesi</p>
                   <div className="mt-2 flex items-center justify-between">
-                    <p className="text-sm font-bold text-success">{selected.connection_status === "connected" ? "Valid & Terhubung" : selected.connection_status.replace(/_/g, " ")}</p>
-                    <span className="text-[12px] text-text-muted">Exp: —</span>
+                    <p className="text-sm font-bold text-success">{detail.connection_status === "connected" ? "Valid & Terhubung" : detail.connection_status.replace(/_/g, " ")}</p>
                   </div>
-                  <p className="mt-2 text-[12px] text-text-muted">Validasi terakhir {relTime(selected.health_checked_at)}.</p>
+                  <p className="mt-2 text-[12px] text-text-muted">Validasi terakhir {relTime(detail.health_checked_at)}.</p>
                 </div>
                 <div className="rounded-xl bg-surface-muted p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Agent Terhubung ({selected.bound_count})</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Agent Terhubung ({bindings.length})</p>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {selected.bound_agents.length === 0 ? (
-                      <span className="text-[12px] text-text-muted">Belum ada agent.</span>
-                    ) : (
-                      selected.bound_agents.map((ag) => (
-                        <span key={ag.id} className="rounded-md border border-border bg-surface px-2 py-0.5 text-[12px] font-semibold text-text">{ag.name}</span>
-                      ))
-                    )}
+                    {bindings.length === 0 ? <span className="text-[12px] text-text-muted">Belum ada agent.</span> : bindings.map((b) => (<span key={b.agent_id} className="rounded-md border border-border bg-surface px-2 py-0.5 text-[12px] font-semibold capitalize text-text">{b.role}</span>))}
                   </div>
                 </div>
               </div>
             )}
             {tab === "agents" && (
-              selected.bound_agents.length === 0
+              bindings.length === 0
                 ? <p className="text-sm text-text-muted">Belum ada agent yang terhubung dari akun ini.</p>
-                : <div className="flex flex-wrap gap-2">{selected.bound_agents.map((ag) => (<span key={ag.id} className="rounded-lg border border-border px-3 py-1.5 text-[13px] font-semibold text-text">{ag.name}</span>))}</div>
+                : <ul className="space-y-2 text-sm">{bindings.map((b) => (<li key={b.agent_id} className="flex justify-between"><span className="font-semibold text-text">{b.agent_id.slice(0, 8)}</span><span className="capitalize text-text-muted">{b.role}</span></li>))}</ul>
             )}
             {tab === "quota" && (
               <div className="max-w-md">
                 <div className="flex items-center gap-3">
-                  <div className="h-2 flex-1 rounded-full bg-surface-muted"><div className={`h-2 rounded-full ${(selected.quota?.percent_used ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${selected.quota?.percent_used ?? 0}%` }} /></div>
-                  <span className="text-sm font-bold text-text">{selected.quota?.percent_used ?? 0}%</span>
+                  <div className="h-2 flex-1 rounded-full bg-surface-muted"><div className={`h-2 rounded-full ${(usage?.quota?.percent_used ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${usage?.quota?.percent_used ?? 0}%` }} /></div>
+                  <span className="text-sm font-bold text-text">{usage?.quota?.percent_used ?? 0}%</span>
                 </div>
-                <p className="mt-2 text-[12px] text-text-muted">{selected.quota?.text ?? "Kuota provider (mock)."}</p>
+                <p className="mt-2 text-[12px] text-text-muted">{usage?.quota?.text ?? "Kuota provider."} · sumber: {usage?.source ?? "—"}</p>
               </div>
             )}
             {tab === "session" && (
-              <div className="grid gap-3 text-sm sm:grid-cols-2">
-                <p>Provider: <span className="font-semibold text-text">{selected.provider_key}</span></p>
-                <p>Status: <span className="font-semibold capitalize text-text">{selected.connection_status.replace(/_/g, " ")}</span></p>
-                <p>Health check: <span className="font-semibold text-text">{relTime(selected.health_checked_at)}</span></p>
-                <p>Metode: <span className="font-semibold text-text">{authType(selected.provider_key)}</span></p>
+              <div className="space-y-3">
+                <div className="grid gap-3 text-sm sm:grid-cols-2">
+                  <p>Provider: <span className="font-semibold text-text">{detail.provider_key}</span></p>
+                  <p>Metode: <span className="font-semibold text-text">{authType(detail.provider_key)}</span></p>
+                  <p>Status: <span className="font-semibold capitalize text-text">{detail.connection_status.replace(/_/g, " ")}</span></p>
+                  <p>Masked: <code className="font-semibold text-text">{detail.masked_hint ?? "••••"}</code></p>
+                </div>
+                <div className="flex gap-2">
+                  <Button variant="secondary" loading={busy === detail.id + "reconnect"} onClick={() => act(detail.id, "reconnect")}><RotateCw className="h-4 w-4" /> Reconnect</Button>
+                  <Button variant="secondary" onClick={() => setRotateOpen(true)}><Lock className="h-4 w-4" /> Rotasi Kredensial</Button>
+                  <Button variant="secondary" className="text-danger" onClick={() => unlink(detail.id)}><Link2Off className="h-4 w-4" /> Putuskan</Button>
+                </div>
               </div>
             )}
             {tab === "log" && (
@@ -281,6 +287,16 @@ export function Accounts() {
             <p className="mt-1 text-[11px] text-text-muted">M1 memakai mock provider. Integrasi Muse asli (M5) memakai jalur resmi.</p>
           </div>
           <Button type="submit" loading={busy === "connect"} className="w-full">Hubungkan</Button>
+        </form>
+      </Modal>
+
+      <Modal open={rotateOpen} title="Rotasi Kredensial" onClose={() => setRotateOpen(false)}>
+        <form onSubmit={rotate} className="space-y-4">
+          <div>
+            <label htmlFor="rot-cred" className="mb-0.5 block text-[13px] font-semibold text-text">Kredensial baru</label>
+            <textarea id="rot-cred" value={rotateCred} onChange={(e) => setRotateCred(e.target.value)} rows={3} required className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
+          </div>
+          <Button type="submit" loading={busy === "rotate"} className="w-full">Rotasi</Button>
         </form>
       </Modal>
     </div>

@@ -13,4 +13,6 @@ import (
 type SecretRepository interface {
 	CreateSecretRef(ctx context.Context, s *domain.SecretRef) error
 	GetSecretRef(ctx context.Context, id uuid.UUID) (*domain.SecretRef, error)
+	UpdateSecretValue(ctx context.Context, id uuid.UUID, ciphertext, wrappedKey []byte, kekFingerprint, maskedHint string) error
+	RevokeSecretRef(ctx context.Context, id uuid.UUID) error
 }

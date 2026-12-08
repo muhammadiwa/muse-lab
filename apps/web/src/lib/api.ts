@@ -93,8 +93,22 @@ export interface Account {
   health_checked_at?: string;
   quota?: { percent_used?: number; text?: string };
   last_error?: string;
+  masked_hint?: string;
   bound_agents: { id: string; name: string }[];
   bound_count: number;
+}
+
+export interface AccountBinding {
+  agent_id: string;
+  role: string;
+  enabled: boolean;
+}
+
+export interface AccountUsage {
+  account_id: string;
+  provider: string;
+  quota?: { percent_used?: number; text?: string };
+  source: string;
 }
 
 export interface Agent {

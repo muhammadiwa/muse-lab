@@ -244,4 +244,10 @@ func scanBindings(rows pgx.Rows, err error) ([]domain.AccountBinding, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) ListBindingsForAccount(ctx context.Context, workspaceID, accountID uuid.UUID) ([]domain.AccountBinding, error) {
+	rows, err := s.pool.Query(ctx, bindingSelect+` WHERE workspace_id=$1 AND account_id=$2
+		ORDER BY binding_role ASC, priority ASC`, workspaceID, accountID)
+	return scanBindings(rows, err)
+}
+
 var _ ports.AgentRepository = (*Store)(nil)

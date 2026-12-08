@@ -66,7 +66,7 @@ func run() error {
 
 	authSvc := application.NewAuthUseCase(store, hasher, tokens, audit)
 	wsSvc := application.NewWorkspaceUseCase(store, audit)
-	accountsSvc := application.NewAccountUseCase(store, store, vaultAdapter, mockAdapter, audit)
+	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, mockAdapter, audit)
 	agentsSvc := application.NewAgentUseCase(store, store, audit)
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -82,7 +83,7 @@ func (s *Server) handleConnectAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toAccountResponse(acc))
+	writeJSON(w, http.StatusCreated, s.accountResponseWithHint(r.Context(), acc))
 }
 
 func (s *Server) accountFromURL(w http.ResponseWriter, r *http.Request) (*domain.MuseAccount, uuid.UUID, bool) {
@@ -109,7 +110,7 @@ func (s *Server) handleGetAccount(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, toAccountResponse(acc))
+	writeJSON(w, http.StatusOK, s.accountResponseWithHint(r.Context(), acc))
 }
 
 func (s *Server) handleAccountHealthCheck(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +123,7 @@ func (s *Server) handleAccountHealthCheck(w http.ResponseWriter, r *http.Request
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAccountResponse(updated))
+	writeJSON(w, http.StatusOK, s.accountResponseWithHint(r.Context(), updated))
 }
 
 func (s *Server) handleAccountDisable(w http.ResponseWriter, r *http.Request) {
@@ -136,4 +137,91 @@ func (s *Server) handleAccountDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "disconnected"})
+}
+
+// accountResponseWithHint builds a single-account response including the safe
+// masked hint (fetched from the vault reference).
+func (s *Server) accountResponseWithHint(ctx context.Context, a *domain.MuseAccount) accountResponse {
+	resp := toAccountResponse(a)
+	if a.SecretRefID != nil {
+		if hint, err := s.accounts.MaskedHint(ctx, *a.SecretRefID); err == nil && hint != "" {
+			resp.MaskedHint = &hint
+		}
+	}
+	return resp
+}
+
+func (s *Server) handleAccountReconnect(w http.ResponseWriter, r *http.Request) {
+	acc, ws, ok := s.accountFromURL(w, r)
+	if !ok {
+		return
+	}
+	updated, err := s.accounts.Reconnect(r.Context(), ws, acc.ID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.accountResponseWithHint(r.Context(), updated))
+}
+
+func (s *Server) handleAccountDisconnect(w http.ResponseWriter, r *http.Request) {
+	acc, ws, ok := s.accountFromURL(w, r)
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	if err := s.accounts.Disconnect(r.Context(), ws, uid, acc.ID); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "unlinked"})
+}
+
+func (s *Server) handleAccountUsage(w http.ResponseWriter, r *http.Request) {
+	acc, ws, ok := s.accountFromURL(w, r)
+	if !ok {
+		return
+	}
+	usage, err := s.accounts.Usage(r.Context(), ws, acc.ID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, usage)
+}
+
+func (s *Server) handleAccountBindings(w http.ResponseWriter, r *http.Request) {
+	acc, ws, ok := s.accountFromURL(w, r)
+	if !ok {
+		return
+	}
+	bindings, err := s.accounts.BindingsForAccount(r.Context(), ws, acc.ID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	out := make([]accountBindingResponse, 0, len(bindings))
+	for _, b := range bindings {
+		out = append(out, accountBindingResponse{AgentID: b.AgentID.String(), Role: string(b.Role), Enabled: b.Enabled})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bindings": out})
+}
+
+func (s *Server) handleAccountRotate(w http.ResponseWriter, r *http.Request) {
+	acc, ws, ok := s.accountFromURL(w, r)
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	var req rotateCredentialRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	updated, err := s.accounts.Rotate(r.Context(), ws, uid, acc.ID, req.Credential)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.accountResponseWithHint(r.Context(), updated))
 }

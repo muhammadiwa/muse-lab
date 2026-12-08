@@ -26,8 +26,19 @@ type accountResponse struct {
 	HealthCheckedAt  *string         `json:"health_checked_at,omitempty"`
 	Quota            map[string]any  `json:"quota,omitempty"`
 	LastError        *string         `json:"last_error,omitempty"`
+	MaskedHint       *string         `json:"masked_hint,omitempty"`
 	BoundAgents      []boundAgentRef `json:"bound_agents"`
 	BoundCount       int             `json:"bound_count"`
+}
+
+type accountBindingResponse struct {
+	AgentID string `json:"agent_id"`
+	Role    string `json:"role"`
+	Enabled bool   `json:"enabled"`
+}
+
+type rotateCredentialRequest struct {
+	Credential string `json:"credential"`
 }
 
 func toAccountResponse(a *domain.MuseAccount) accountResponse {

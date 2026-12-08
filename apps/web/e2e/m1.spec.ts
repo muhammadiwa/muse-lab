@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+﻿import { test, expect } from "@playwright/test";
 
 const EMAIL = "test@example.com";
 const PASSWORD = "password123";
@@ -12,15 +12,15 @@ async function loginAndEnterWorkspace(page: import("@playwright/test").Page) {
   await expect(page.getByText("Selamat datang di Muse Creative Lab", { exact: false })).toBeVisible();
 }
 
-test.describe("M1 — registry & dashboard", () => {
-  test("connect account → create agent (wizard) → publish+bind → dashboard KPI", async ({ page }) => {
+test.describe("M1 â€” registry & dashboard", () => {
+  test("connect account â†’ create agent (wizard) â†’ publish+bind â†’ dashboard KPI", async ({ page }) => {
     await loginAndEnterWorkspace(page);
 
     // --- connect mock account ---
     await page.goto("/accounts");
     await page.getByRole("button", { name: /Tambah Akun Muse/ }).click();
     await page.fill("#acc-label", `QA Account ${Date.now()}`);
-    await page.fill("#acc-cred", "mock-cookie-value-1234567890");
+    await page.fill("#acc-cred", `mock-cookie-${Date.now()}`);
     await page.getByRole("button", { name: /^Hubungkan$/ }).click();
     await expect(page.getByText("connected", { exact: false }).first()).toBeVisible();
 
