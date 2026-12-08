@@ -11,6 +11,10 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
 type authResponse struct {
 	UserID       string       `json:"user_id"`
 	AccessToken  string       `json:"access_token"`

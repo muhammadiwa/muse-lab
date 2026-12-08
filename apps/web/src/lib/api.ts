@@ -1,4 +1,4 @@
-import { getAccessToken } from "./auth";
+import { getAccessToken, getRefreshToken, setAccessToken, setRefreshToken, clearTokens } from "./auth";
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
@@ -7,11 +7,8 @@ let workspaceId: string | null = sessionStorage.getItem(WS_KEY);
 
 export function setWorkspaceId(id: string | null): void {
   workspaceId = id;
-  if (id) {
-    sessionStorage.setItem(WS_KEY, id);
-  } else {
-    sessionStorage.removeItem(WS_KEY);
-  }
+  if (id) sessionStorage.setItem(WS_KEY, id);
+  else sessionStorage.removeItem(WS_KEY);
 }
 
 export function getWorkspaceId(): string | null {
@@ -29,22 +26,61 @@ export class ApiError extends Error {
   }
 }
 
+let refreshInFlight: Promise<boolean> | null = null;
+
+// tryRefresh exchanges the stored refresh token for a rotated access+refresh
+// pair. Concurrent 401s share a single in-flight refresh.
+async function tryRefresh(): Promise<boolean> {
+  const rt = getRefreshToken();
+  if (!rt) return false;
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        const res = await fetch(`${BASE_URL}/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: rt }),
+        });
+        if (!res.ok) return false;
+        const b = await res.json();
+        setAccessToken(b.access_token);
+        setRefreshToken(b.refresh_token);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+  }
+  return refreshInFlight;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers ?? {});
-  if (init.body !== undefined) {
-    headers.set("Content-Type", "application/json");
-  }
-  const token = getAccessToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  if (workspaceId) {
-    headers.set("X-Workspace-ID", workspaceId);
+  const send = () => {
+    const headers = new Headers(init.headers ?? {});
+    if (init.body !== undefined) headers.set("Content-Type", "application/json");
+    const token = getAccessToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    if (workspaceId) headers.set("X-Workspace-ID", workspaceId);
+    return fetch(`${BASE_URL}${path}`, { ...init, headers });
+  };
+
+  let res = await send();
+
+  // Auto-refresh once on expired access token (skip auth endpoints).
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    const refreshed = await tryRefresh();
+    if (refreshed) {
+      res = await send();
+    } else {
+      clearTokens();
+      window.location.assign("/login");
+      throw new ApiError(401, "UNAUTHENTICATED", "Sesi berakhir, silakan masuk kembali");
+    }
   }
 
-  const res = await fetch(`${BASE_URL}${path}`, { ...init, headers });
   const body = await res.json().catch(() => null);
-
   if (!res.ok) {
     const code = body?.error?.code ?? "UNKNOWN";
     const message = body?.error?.message ?? res.statusText;

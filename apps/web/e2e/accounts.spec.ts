@@ -1,17 +1,7 @@
 ﻿import { test, expect } from "@playwright/test";
+import { login, TEST_EMAIL, TEST_PASSWORD } from "./helpers";
 
-const EMAIL = "test@example.com";
-const PASSWORD = "password123";
-
-async function login(page: import("@playwright/test").Page) {
-  await page.goto("/login");
-  await page.fill("#login-email", EMAIL);
-  await page.fill("#login-password", PASSWORD);
-  await page.getByRole("button", { name: /^Masuk$/ }).click();
-  await expect(page).toHaveURL(/\/$/);
-}
-
-test.describe("Multi Account â€” FE/BE sync", () => {
+test.describe("Multi Account — FE/BE sync", () => {
   test("connect â†’ reconnect â†’ rotate â†’ unlink lifecycle", async ({ page }) => {
     page.on("dialog", (d) => d.accept());
     await login(page);
@@ -46,7 +36,10 @@ test.describe("Multi Account â€” FE/BE sync", () => {
   });
 
   test("usage & bindings endpoints respond", async ({ request }) => {
-    const loginRes = await request.post("/api/v1/auth/login", { data: { email: EMAIL, password: PASSWORD } });
+    await request.post("/api/v1/auth/register", {
+      data: { email: TEST_EMAIL, display_name: "Test User", password: TEST_PASSWORD },
+    });
+    const loginRes = await request.post("/api/v1/auth/login", { data: { email: TEST_EMAIL, password: TEST_PASSWORD } });
     const { access_token } = await loginRes.json();
     const headers = { Authorization: `Bearer ${access_token}` };
     const ws = await (await request.get("/api/v1/workspaces", { headers })).json();

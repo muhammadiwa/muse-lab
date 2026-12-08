@@ -127,3 +127,32 @@ func (u *AuthUseCase) Login(ctx context.Context, in LoginInput) (*AuthSession, e
 func (u *AuthUseCase) UserByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	return u.users.GetUserByID(ctx, id)
 }
+
+// RefreshResult carries a rotated token pair.
+type RefreshResult struct {
+	UserID       uuid.UUID
+	AccessToken  string
+	AccessExpiry time.Time
+	RefreshToken string
+}
+
+// Refresh validates a refresh token and issues a rotated access+refresh pair.
+func (u *AuthUseCase) Refresh(ctx context.Context, refreshToken string) (*RefreshResult, error) {
+	claims, err := u.tokens.VerifyRefresh(ctx, refreshToken)
+	if err != nil {
+		return nil, domain.ErrUnauthenticated
+	}
+	user, err := u.users.GetUserByID(ctx, claims.UserID)
+	if err != nil || user.Status != domain.UserStatusActive {
+		return nil, domain.ErrUnauthenticated
+	}
+	access, accessExp, err := u.tokens.IssueAccessToken(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	refresh, _, err := u.tokens.IssueRefreshToken(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &RefreshResult{UserID: user.ID, AccessToken: access, AccessExpiry: accessExp, RefreshToken: refresh}, nil
+}

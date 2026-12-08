@@ -57,6 +57,7 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 	r.Route("/api/v1", func(api chi.Router) {
 		api.Post("/auth/register", s.handleRegister)
 		api.Post("/auth/login", s.handleLogin)
+		api.Post("/auth/refresh", s.handleRefresh)
 
 		api.Group(func(protected chi.Router) {
 			protected.Use(am.handler)

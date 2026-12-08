@@ -1,20 +1,9 @@
 ﻿import { test, expect } from "@playwright/test";
+import { login, TEST_EMAIL, TEST_PASSWORD } from "./helpers";
 
-const EMAIL = "test@example.com";
-const PASSWORD = "password123";
-
-async function loginAndEnterWorkspace(page: import("@playwright/test").Page) {
-  await page.goto("/login");
-  await page.fill("#login-email", EMAIL);
-  await page.fill("#login-password", PASSWORD);
-  await page.getByRole("button", { name: /^Masuk$/ }).click();
-  await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByText("Selamat datang di Muse Creative Lab", { exact: false })).toBeVisible();
-}
-
-test.describe("M1 â€” registry & dashboard", () => {
-  test("connect account â†’ create agent (wizard) â†’ publish+bind â†’ dashboard KPI", async ({ page }) => {
-    await loginAndEnterWorkspace(page);
+test.describe("M1 — registry & dashboard", () => {
+  test("connect account → create agent (wizard) → publish+bind → dashboard KPI", async ({ page }) => {
+    await login(page);
 
     // --- connect mock account ---
     await page.goto("/accounts");
@@ -43,16 +32,17 @@ test.describe("M1 â€” registry & dashboard", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: /Agent Aktif/ })).toBeVisible();
     await expect(page.getByText(agentName).first()).toBeVisible();
-    await page.waitForTimeout(500);
-    await page.screenshot({ path: "test-results/dashboard.png", fullPage: true });
   });
 
   test("credential never leaks via API responses", async ({ request }) => {
-    const login = await request.post("/api/v1/auth/login", {
-      data: { email: EMAIL, password: PASSWORD },
+    await request.post("/api/v1/auth/register", {
+      data: { email: TEST_EMAIL, display_name: "Test User", password: TEST_PASSWORD },
     });
-    expect(login.ok()).toBeTruthy();
-    const { access_token } = await login.json();
+    const loginRes = await request.post("/api/v1/auth/login", {
+      data: { email: TEST_EMAIL, password: TEST_PASSWORD },
+    });
+    expect(loginRes.ok()).toBeTruthy();
+    const { access_token } = await loginRes.json();
     const headers = { Authorization: `Bearer ${access_token}` };
 
     const wsRes = await request.get("/api/v1/workspaces", { headers });

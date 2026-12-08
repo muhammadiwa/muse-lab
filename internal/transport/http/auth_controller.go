@@ -62,6 +62,31 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	var req refreshRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	res, err := s.auth.Refresh(r.Context(), req.RefreshToken)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	u, err := s.auth.UserByID(r.Context(), res.UserID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, authResponse{
+		UserID:       res.UserID.String(),
+		AccessToken:  res.AccessToken,
+		AccessExpiry: res.AccessExpiry.Unix(),
+		RefreshToken: res.RefreshToken,
+		User:         userResponse{ID: u.ID.String(), Email: u.Email, DisplayName: u.DisplayName},
+	})
+}
+
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	uid, ok := UserID(r.Context())
 	if !ok {

@@ -5,7 +5,7 @@ import {
   BookOpen, BarChart3, ShieldCheck, Settings, LogOut, Bell, Search, ChevronDown, Boxes,
 } from "lucide-react";
 import { useSession } from "../lib/session";
-import { setAccessToken } from "../lib/auth";
+import { clearTokens } from "../lib/auth";
 import { api, type ActivityItem } from "../lib/api";
 
 const NAV_SECTIONS = [
@@ -79,7 +79,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   function logout() {
-    setAccessToken(null);
+    clearTokens();
     navigate("/login");
   }
 

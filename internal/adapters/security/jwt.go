@@ -83,6 +83,14 @@ func (m *HMACTokenManager) issue(userID uuid.UUID, typ string, ttl time.Duration
 }
 
 func (m *HMACTokenManager) Verify(_ context.Context, token string) (*ports.TokenClaims, error) {
+	return m.verify(token, "access")
+}
+
+func (m *HMACTokenManager) VerifyRefresh(_ context.Context, token string) (*ports.TokenClaims, error) {
+	return m.verify(token, "refresh")
+}
+
+func (m *HMACTokenManager) verify(token, wantType string) (*ports.TokenClaims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, errInvalidToken
@@ -101,7 +109,7 @@ func (m *HMACTokenManager) Verify(_ context.Context, token string) (*ports.Token
 	if err := json.Unmarshal(claimsJSON, &c); err != nil {
 		return nil, errInvalidToken
 	}
-	if c.Type != "access" {
+	if c.Type != wantType {
 		return nil, errInvalidToken
 	}
 	if c.Iss != m.issuer {
