@@ -45,3 +45,6 @@ coverage/
 test-results/
 playwright-report/
 docs/qa/stitch/*.html
+
+tmp/
+.air.toml
