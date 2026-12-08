@@ -4,15 +4,15 @@ import { SessionProvider, useSession } from "./lib/session";
 import { AppShell } from "./components/AppShell";
 import { Login } from "./pages/Login";
 import { Register } from "./pages/Register";
-import { Workspaces } from "./pages/Workspaces";
 import { Dashboard } from "./pages/Dashboard";
 import { Agents } from "./pages/Agents";
+import { AgentWizard } from "./pages/AgentWizard";
 import { Accounts } from "./pages/Accounts";
 import { ComingSoon } from "./pages/ComingSoon";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
 
 function ProtectedArea() {
-  const { workspace, loading } = useSession();
+  const { loading } = useSession();
 
   if (loading) {
     return (
@@ -25,8 +25,9 @@ function ProtectedArea() {
   return (
     <AppShell>
       <Routes>
-        <Route path="/" element={workspace ? <Dashboard /> : <Workspaces />} />
+        <Route path="/" element={<Dashboard />} />
         <Route path="/agents" element={<Agents />} />
+        <Route path="/agents/new" element={<AgentWizard />} />
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/gateway" element={<ComingSoon />} />
         <Route path="/conversations" element={<ComingSoon />} />
@@ -34,6 +35,7 @@ function ProtectedArea() {
         <Route path="/mcp" element={<ComingSoon />} />
         <Route path="/knowledge" element={<ComingSoon />} />
         <Route path="/analytics" element={<ComingSoon />} />
+        <Route path="/audit" element={<ComingSoon />} />
         <Route path="/settings" element={<ComingSoon />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

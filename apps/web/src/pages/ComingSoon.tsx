@@ -9,6 +9,7 @@ const MODULES: Record<string, { title: string; milestone: string }> = {
   "/mcp": { title: "MCP Tools", milestone: "M4" },
   "/knowledge": { title: "Knowledge Base", milestone: "P2" },
   "/analytics": { title: "Analytics & Monitoring", milestone: "M6" },
+  "/audit": { title: "Logs & Audit", milestone: "M6" },
   "/settings": { title: "Settings", milestone: "M6" },
 };
 

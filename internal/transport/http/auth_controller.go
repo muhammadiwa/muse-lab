@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/muse-lab/muse-creative-lab/internal/application"
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
@@ -19,6 +21,17 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		writeError(w, r, err)
+		return
+	}
+	// Provision a single default workspace per user (single-tenant UX).
+	if _, perr := s.workspace.CreateWorkspace(r.Context(), application.CreateWorkspaceInput{
+		UserID:   res.UserID,
+		Name:     firstOrDefault(req.DisplayName, "Workspace"),
+		Slug:     "ws-" + strings.ToLower(res.UserID.String()[:8]),
+		Timezone: "UTC",
+		Locale:   "id-ID",
+	}); perr != nil && !errors.Is(perr, domain.ErrConflict) {
+		writeError(w, r, perr)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"user_id": res.UserID.String()})

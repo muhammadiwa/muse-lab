@@ -1,28 +1,31 @@
-import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { Bot, GitCommitVertical, Link2, Plus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  Bot, Plus, Play, Pause, MessagesSquare, Settings, MoreHorizontal, Grid, List, Link2, GitCommitVertical,
+} from "lucide-react";
 import { api, type Account, type Agent, type AgentVersion } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
 import { Button, Card, Input, Modal, StatusPill } from "../components/ui";
 
+const PER_PAGE = 6;
+
+const ONLINE = new Set(["ready", "idle", "busy"]);
+
 export function Agents() {
   const { workspace } = useSession();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [error, setError] = useState("");
-
-  const [createOpen, setCreateOpen] = useState(params.get("new") === "1");
-  const [slug, setSlug] = useState("");
-  const [name, setName] = useState("");
-  const [desc, setDesc] = useState("");
-  const [role, setRole] = useState("");
+  const [filter, setFilter] = useState<"all" | "online" | "paused" | "draft">("all");
+  const [view, setView] = useState<"grid" | "table">("grid");
+  const [page, setPage] = useState(1);
 
   const [versionFor, setVersionFor] = useState<Agent | null>(null);
   const [persona, setPersona] = useState("");
   const [instruction, setInstruction] = useState("");
-
   const [bindFor, setBindFor] = useState<Agent | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
 
@@ -31,158 +34,160 @@ export function Agents() {
     Promise.all([
       api.get<{ agents: Agent[] }>("/agents"),
       api.get<{ accounts: Account[] }>("/accounts"),
-    ])
-      .then(([a, c]) => {
-        setAgents(a.agents);
-        setAccounts(c.accounts);
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
+    ]).then(([a, c]) => { setAgents(a.agents); setAccounts(c.accounts); }).catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
   }, [workspace]);
 
   useEffect(load, [load]);
 
-  async function create(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    try {
-      await api.post("/agents", { slug, display_name: name, description: desc, role_key: role });
-      setCreateOpen(false);
-      setParams({});
-      setSlug(""); setName(""); setDesc(""); setRole("");
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal membuat agent");
-    }
-  }
+  const q = params.get("q")?.toLowerCase();
+  const filtered = useMemo(() => {
+    let list = agents;
+    if (q) list = list.filter((a) => a.display_name.toLowerCase().includes(q) || a.slug.includes(q));
+    if (filter === "online") list = list.filter((a) => ONLINE.has(a.status));
+    if (filter === "paused") list = list.filter((a) => a.status === "disabled");
+    if (filter === "draft") list = list.filter((a) => a.status === "draft");
+    return list;
+  }, [agents, q, filter]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
+  const paged = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 
   async function createVersion(e: React.FormEvent) {
     e.preventDefault();
     if (!versionFor) return;
     setError("");
     try {
-      await api.post(`/agents/${versionFor.id}/versions`, {
-        persona_name: persona,
-        system_instruction: instruction,
-        provider_key: "mock",
-        model_key: "mock-default",
-      });
-      setVersionFor(null);
-      setPersona(""); setInstruction("");
+      await api.post(`/agents/${versionFor.id}/versions`, { persona_name: persona, system_instruction: instruction, provider_key: "mock", model_key: "mock-default" });
+      setVersionFor(null); setPersona(""); setInstruction("");
       load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal membuat versi");
-    }
+    } catch (err) { setError(err instanceof Error ? err.message : "Gagal membuat versi"); }
   }
 
   async function publish(agent: Agent) {
     setError("");
     try {
       const { versions } = await api.get<{ versions: AgentVersion[] }>(`/agents/${agent.id}/versions`);
-      if (versions.length === 0) {
-        setError("Buat versi terlebih dahulu sebelum publish.");
-        return;
-      }
+      if (versions.length === 0) { setError("Buat versi terlebih dahulu sebelum publish."); return; }
       await api.post(`/agents/${agent.id}/publish`, { version_id: versions[0].id });
       load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal publish");
-    }
+    } catch (err) { setError(err instanceof Error ? err.message : "Gagal publish"); }
   }
 
-  function openBind(agent: Agent) {
-    setBindFor(agent);
-    setSelected({});
-  }
+  function openBind(agent: Agent) { setBindFor(agent); setSelected({}); }
 
   async function saveBindings() {
     if (!bindFor) return;
     setError("");
-    const bindings = Object.entries(selected).map(([accountId, role2]) => ({
-      account_id: accountId,
-      role: role2,
-      priority: 0,
-    }));
+    const bindings = Object.entries(selected).map(([accountId, role]) => ({ account_id: accountId, role, priority: 0 }));
     try {
       await api.put(`/agents/${bindFor.id}/accounts`, { bindings });
       setBindFor(null);
       load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal menyimpan binding");
-    }
+    } catch (err) { setError(err instanceof Error ? err.message : "Gagal menyimpan binding"); }
   }
 
   return (
     <div>
       <PageHeader
-        crumbs={["AI AGENT PLATFORM", (workspace?.name ?? "").toUpperCase(), "AGENTS"]}
-        title="Manajemen Agent"
+        title="Agent"
         description="Buat persona, versioning konfigurasi, dan ikat akun provider untuk setiap agent."
-        actions={<Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4" /> Buat Agent</Button>}
+        actions={<Button onClick={() => navigate("/agents/new")}><Plus className="h-4 w-4" /> Buat Agent</Button>}
       />
 
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
 
-      {agents.length === 0 ? (
-        <Card className="py-12 text-center text-sm text-text-muted">
-          Belum ada agent. Klik "Buat Agent" untuk memulai.
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <Pill active={filter === "all"} onClick={() => setFilter("all")}>Semua ({agents.length})</Pill>
+          <Pill active={filter === "online"} onClick={() => setFilter("online")}>Online ({agents.filter((a) => ONLINE.has(a.status)).length})</Pill>
+          <Pill active={filter === "paused"} onClick={() => setFilter("paused")}>Paused ({agents.filter((a) => a.status === "disabled").length})</Pill>
+          <Pill active={filter === "draft"} onClick={() => setFilter("draft")}>Draft ({agents.filter((a) => a.status === "draft").length})</Pill>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[12px] text-text-muted">{accounts.length} Akun Muse · Sesi OAuth</span>
+          <button type="button" onClick={() => setView("grid")} className={`cursor-pointer rounded-lg border p-2 ${view === "grid" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Grid"><Grid className="h-4 w-4" /></button>
+          <button type="button" onClick={() => setView("table")} className={`cursor-pointer rounded-lg border p-2 ${view === "table" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Tabel"><List className="h-4 w-4" /></button>
+        </div>
+      </div>
+
+      {paged.length === 0 ? (
+        <Card className="mt-4 py-12 text-center text-sm text-text-muted">Belum ada agent. Klik "Buat Agent" untuk memulai.</Card>
+      ) : view === "table" ? (
+        <Card className="mt-4 overflow-x-auto p-0">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-border text-[11px] uppercase text-text-muted"><tr>
+              <th className="px-4 py-3">Agent</th><th className="px-4 py-3">Role</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Akun</th><th className="px-4 py-3">Aksi</th>
+            </tr></thead>
+            <tbody>
+              {paged.map((a) => (
+                <tr key={a.id} className="border-b border-border last:border-0 hover:bg-surface-muted/50">
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-800">{a.display_name.slice(0, 1).toUpperCase()}</span>
+                      <div><p className="font-semibold text-text">{a.display_name}</p><p className="text-[11px] text-text-muted">/{a.slug}</p></div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-text-muted">{a.role_key ?? "—"}</td>
+                  <td className="px-4 py-3"><StatusPill status={a.status} /></td>
+                  <td className="px-4 py-3 text-text-muted">{a.account_label ?? "belum di-bind"}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex gap-1">
+                      <IconBtn title="Versi" onClick={() => setVersionFor(a)}><GitCommitVertical className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Publish" onClick={() => publish(a)}><Play className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Binding" onClick={() => openBind(a)}><Link2 className="h-3.5 w-3.5" /></IconBtn>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </Card>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {agents.map((a) => (
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {paged.map((a) => (
             <Card key={a.id} className="flex flex-col p-4">
               <div className="flex items-start justify-between gap-2">
-                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-100 text-sm font-bold text-brand-800">
-                  {a.display_name.slice(0, 1).toUpperCase()}
-                </span>
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-100 text-sm font-bold text-brand-800">{a.display_name.slice(0, 1).toUpperCase()}</span>
                 <StatusPill status={a.status} />
               </div>
               <h3 className="mt-3 text-[15px] font-bold text-text">{a.display_name}</h3>
-              <p className="text-[12px] text-text-muted">/{a.slug}{a.role_key ? ` · ${a.role_key}` : ""}</p>
+              <p className="text-[12px] text-text-muted">{a.role_key ?? "—"}</p>
               {a.description && <p className="mt-2 line-clamp-2 text-[12px] text-text-muted">{a.description}</p>}
-              <p className="mt-2 text-[12px] text-text-muted">
-                {a.active_version_id ? "Versi aktif tersedia" : "Belum ada versi dipublish"}
-              </p>
-              <div className="mt-auto grid grid-cols-3 gap-2 pt-4">
-                <Button variant="secondary" className="h-9 px-2 text-[12px]" onClick={() => setVersionFor(a)}>
-                  <GitCommitVertical className="h-3.5 w-3.5" /> Versi
-                </Button>
-                <Button variant="secondary" className="h-9 px-2 text-[12px]" onClick={() => publish(a)}>
-                  Publish
-                </Button>
-                <Button variant="secondary" className="h-9 px-2 text-[12px]" onClick={() => openBind(a)}>
-                  <Link2 className="h-3.5 w-3.5" /> Akun
-                </Button>
+              <div className="mt-3">
+                <div className="flex items-center justify-between text-[12px]"><span className="text-text-muted">Kapasitas</span><span className="font-semibold text-text">{a.capacity_percent ?? 0}%</span></div>
+                <div className="mt-1 h-1.5 w-full rounded-full bg-surface-muted"><div className={`h-1.5 rounded-full ${(a.capacity_percent ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${a.capacity_percent ?? 0}%` }} /></div>
+              </div>
+              <div className="mt-3 space-y-1 text-[12px] text-text-muted">
+                <p className="flex items-center gap-1.5"><Bot className="h-3.5 w-3.5" /> Sesi: <span className="font-semibold capitalize text-text">{a.status}</span></p>
+                <p className="flex items-center gap-1.5"><Link2 className="h-3.5 w-3.5" /> Akun: <span className="font-semibold text-text">{a.account_label ?? "belum di-bind"}</span></p>
+              </div>
+              <p className="mt-2 text-[11px] text-text-muted">MCP: belum ada (M4)</p>
+              <div className="mt-auto flex gap-1.5 pt-4">
+                <IconBtn title="Pause/Resume (M2)" disabled><Pause className="h-4 w-4" /></IconBtn>
+                <IconBtn title="Open chat" onClick={() => navigate("/conversations")}><MessagesSquare className="h-4 w-4" /></IconBtn>
+                <IconBtn title="Versi" onClick={() => setVersionFor(a)}><Settings className="h-4 w-4" /></IconBtn>
+                <IconBtn title="Lainnya" disabled><MoreHorizontal className="h-4 w-4" /></IconBtn>
               </div>
             </Card>
           ))}
         </div>
       )}
 
-      <Modal open={createOpen} title="Buat Agent" onClose={() => { setCreateOpen(false); setParams({}); }}>
-        <form onSubmit={create} className="space-y-4">
-          <Input id="agent-name" label="Nama" value={name} onChange={setName} placeholder="Manager" required />
-          <Input id="agent-slug" label="Slug" value={slug} onChange={setSlug} placeholder="manager" required />
-          <Input id="agent-role" label="Role" value={role} onChange={setRole} placeholder="Coordinator & Orchestrator" />
-          <Input id="agent-desc" label="Deskripsi" value={desc} onChange={setDesc} placeholder="Mengatur delegasi tugas…" />
-          <Button type="submit" className="w-full">Simpan</Button>
-        </form>
-      </Modal>
+      {filtered.length > PER_PAGE && (
+        <div className="mt-5 flex items-center justify-between text-[13px] text-text-muted">
+          <span>Menampilkan {(page - 1) * PER_PAGE + 1}–{Math.min(page * PER_PAGE, filtered.length)} dari {filtered.length} agent</span>
+          <div className="flex gap-1">
+            <button type="button" onClick={() => setPage((p) => Math.max(1, p - 1))} className="cursor-pointer rounded-md border border-border px-3 py-1.5 disabled:opacity-40" disabled={page === 1}>Sebelumnya</button>
+            <button type="button" onClick={() => setPage((p) => Math.min(pageCount, p + 1))} className="cursor-pointer rounded-md border border-border px-3 py-1.5 disabled:opacity-40" disabled={page === pageCount}>Berikutnya</button>
+          </div>
+        </div>
+      )}
 
       <Modal open={versionFor !== null} title={`Versi baru — ${versionFor?.display_name ?? ""}`} onClose={() => setVersionFor(null)}>
         <form onSubmit={createVersion} className="space-y-4">
           <Input id="version-persona" label="Nama Persona" value={persona} onChange={setPersona} placeholder="Manager" required />
-          <label htmlFor="version-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">
-            System Instruction
-          </label>
-          <textarea
-            id="version-instruction"
-            value={instruction}
-            onChange={(e) => setInstruction(e.target.value)}
-            rows={4}
-            required
-            placeholder="Kamu adalah coordinator yang mendelegasikan tugas…"
-            className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
-          />
+          <label htmlFor="version-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">System Instruction</label>
+          <textarea id="version-instruction" value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={4} required placeholder="Kamu adalah coordinator yang mendelegasikan tugas…" className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
           <Button type="submit" className="w-full">Buat Versi</Button>
         </form>
       </Modal>
@@ -194,22 +199,8 @@ export function Agents() {
           <div className="space-y-3">
             {accounts.map((acc) => (
               <div key={acc.id} className="flex items-center justify-between gap-3">
-                <span className="flex items-center gap-2 text-sm text-text">
-                  <Bot className="h-4 w-4 text-text-muted" /> {acc.label}
-                </span>
-                <select
-                  aria-label={`Role binding ${acc.label}`}
-                  value={selected[acc.id] ?? ""}
-                  onChange={(e) =>
-                    setSelected((prev) => {
-                      const next = { ...prev };
-                      if (e.target.value === "") delete next[acc.id];
-                      else next[acc.id] = e.target.value;
-                      return next;
-                    })
-                  }
-                  className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-brand-700/30"
-                >
+                <span className="flex items-center gap-2 text-sm text-text"><Bot className="h-4 w-4 text-text-muted" /> {acc.label}</span>
+                <select aria-label={`Role binding ${acc.label}`} value={selected[acc.id] ?? ""} onChange={(e) => setSelected((prev) => { const n = { ...prev }; if (e.target.value === "") delete n[acc.id]; else n[acc.id] = e.target.value; return n; })} className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-brand-700/30">
                   <option value="">— tidak di-bind</option>
                   <option value="primary">primary</option>
                   <option value="fallback">fallback</option>
@@ -221,5 +212,17 @@ export function Agents() {
         )}
       </Modal>
     </div>
+  );
+}
+
+function Pill({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className={`cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
+  );
+}
+
+function IconBtn({ title, onClick, disabled, children }: { title: string; onClick?: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <button type="button" title={title} onClick={onClick} disabled={disabled} className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-40">{children}</button>
   );
 }

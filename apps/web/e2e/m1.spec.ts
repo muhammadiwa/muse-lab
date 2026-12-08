@@ -9,50 +9,42 @@ async function loginAndEnterWorkspace(page: import("@playwright/test").Page) {
   await page.fill("#login-password", PASSWORD);
   await page.getByRole("button", { name: /^Masuk$/ }).click();
   await expect(page).toHaveURL(/\/$/);
-  if (await page.getByText("Pilih Workspace").isVisible().catch(() => false)) {
-    await page.locator("button", { hasText: "Tim Kreatif" }).first().click();
-  }
+  await expect(page.getByText("Selamat datang di Muse Creative Lab", { exact: false })).toBeVisible();
 }
 
 test.describe("M1 — registry & dashboard", () => {
-  test("connect account → create agent → version → publish → bind → dashboard KPI", async ({ page }) => {
+  test("connect account → create agent (wizard) → publish+bind → dashboard KPI", async ({ page }) => {
     await loginAndEnterWorkspace(page);
 
     // --- connect mock account ---
     await page.goto("/accounts");
-    await page.getByRole("button", { name: /Hubungkan Akun/ }).click();
+    await page.getByRole("button", { name: /Tambah Akun Muse/ }).click();
     await page.fill("#acc-label", `QA Account ${Date.now()}`);
     await page.fill("#acc-cred", "mock-cookie-value-1234567890");
     await page.getByRole("button", { name: /^Hubungkan$/ }).click();
     await expect(page.getByText("connected", { exact: false }).first()).toBeVisible();
 
-    // --- create agent ---
-    await page.goto(`/agents?new=1`);
-    await page.fill("#agent-name", "QA Manager");
-    await page.fill("#agent-slug", `qa-manager-${Date.now()}`);
-    await page.fill("#agent-role", "Coordinator");
-    await page.getByRole("button", { name: /^Simpan$/ }).click();
-    await expect(page.getByText("QA Manager").first()).toBeVisible();
+    // --- create agent via wizard ---
+    await page.goto("/agents/new");
+    const agentName = `QA Manager ${Date.now()}`;
+    await page.fill("#wiz-name", agentName);
+    await page.fill("#wiz-role", "Coordinator");
+    await page.fill("#wiz-persona", "Manager");
+    await page.fill("#wiz-instruction", "Kamu adalah coordinator yang mendelegasikan tugas.");
+    await page.fill("#wiz-desc", "Mengatur delegasi tugas ke agent lain.");
+    if (await page.locator("#wiz-account option").count() > 1) {
+      await page.selectOption("#wiz-account", { index: 1 });
+    }
+    await page.getByRole("button", { name: /Buat & Hubungkan Agent/ }).click();
+    await expect(page).toHaveURL(/\/agents/);
+    await expect(page.getByText(agentName).first()).toBeVisible();
 
-    // --- create version ---
-    await page.getByRole("button", { name: /Versi/ }).first().click();
-    await page.fill("#version-persona", "Manager");
-    await page.fill("#version-instruction", "Kamu adalah coordinator yang mendelegasikan tugas.");
-    await page.getByRole("button", { name: /Buat Versi/ }).click();
-
-    // --- publish ---
-    await page.getByRole("button", { name: /^Publish$/ }).first().click();
-    await expect(page.getByText("ready", { exact: false }).first()).toBeVisible();
-
-    // --- bind account as primary ---
-    await page.getByRole("button", { name: /Akun/ }).first().click();
-    await page.locator("select[aria-label^='Role binding']").first().selectOption("primary");
-    await page.getByRole("button", { name: /Simpan Binding/ }).click();
-
-    // --- dashboard KPI reflects registry ---
+    // --- dashboard reflects the registry ---
     await page.goto("/");
-    await expect(page.getByText("Agent Aktif")).toBeVisible();
-    await expect(page.getByText("QA Manager")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Agent Aktif/ })).toBeVisible();
+    await expect(page.getByText(agentName).first()).toBeVisible();
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: "test-results/dashboard.png", fullPage: true });
   });
 
   test("credential never leaks via API responses", async ({ request }) => {
@@ -73,8 +65,7 @@ test.describe("M1 — registry & dashboard", () => {
       data: { provider_key: "mock", label: "Leak Check", credential: secret },
     });
     expect(connect.ok()).toBeTruthy();
-    const connectBody = await connect.text();
-    expect(connectBody).not.toContain(secret);
+    expect(await connect.text()).not.toContain(secret);
 
     const list = await request.get("/api/v1/accounts", { headers: wsHeaders });
     const listBody = await list.text();

@@ -99,7 +99,7 @@ test.describe("auth functionality", () => {
     await page.fill("#login-password", "password123");
     await page.getByRole("button", { name: /^Masuk$/ }).click();
     await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByRole("heading", { name: "Workspace" })).toBeVisible();
+    await expect(page.getByText("Selamat datang di Muse Creative Lab", { exact: false })).toBeVisible();
   });
 
   test("password toggle and confirm validation", async ({ page }) => {

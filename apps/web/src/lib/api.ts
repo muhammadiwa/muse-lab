@@ -2,10 +2,16 @@ import { getAccessToken } from "./auth";
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
-let workspaceId: string | null = null;
+const WS_KEY = "mcl:workspace-id";
+let workspaceId: string | null = sessionStorage.getItem(WS_KEY);
 
 export function setWorkspaceId(id: string | null): void {
   workspaceId = id;
+  if (id) {
+    sessionStorage.setItem(WS_KEY, id);
+  } else {
+    sessionStorage.removeItem(WS_KEY);
+  }
 }
 
 export function getWorkspaceId(): string | null {
@@ -87,6 +93,8 @@ export interface Account {
   health_checked_at?: string;
   quota?: { percent_used?: number; text?: string };
   last_error?: string;
+  bound_agents: { id: string; name: string }[];
+  bound_count: number;
 }
 
 export interface Agent {
@@ -97,6 +105,8 @@ export interface Agent {
   role_key?: string;
   status: string;
   active_version_id?: string;
+  account_label?: string;
+  capacity_percent?: number;
 }
 
 export interface AgentVersion {
@@ -106,6 +116,14 @@ export interface AgentVersion {
   provider_key: string;
   model_key: string;
   config_hash: string;
+}
+
+export interface ActivityItem {
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  result: string;
+  created_at: string;
 }
 
 export interface DashboardPresence {
