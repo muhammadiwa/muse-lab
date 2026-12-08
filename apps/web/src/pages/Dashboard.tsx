@@ -6,7 +6,6 @@ import {
 } from "lucide-react";
 import { api, type ActivityItem, type DashboardSummary } from "../lib/api";
 import { useSession } from "../lib/session";
-import { PageHeader } from "../components/AppShell";
 import { Card, StatusPill } from "../components/ui";
 
 function activityLabel(item: ActivityItem): string {
@@ -50,12 +49,6 @@ export function Dashboard() {
 
   return (
     <div>
-      <PageHeader
-        crumbs={[]}
-        title="Dashboard"
-        description=""
-      />
-
       {/* hero */}
       <div className="relative mb-6 overflow-hidden rounded-card border border-border bg-surface p-6 sm:p-8">
         <div className="relative z-10 max-w-xl">

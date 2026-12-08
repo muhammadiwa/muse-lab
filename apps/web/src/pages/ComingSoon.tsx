@@ -19,7 +19,6 @@ export function ComingSoon() {
   return (
     <div>
       <PageHeader
-        crumbs={["AI AGENT PLATFORM", mod.title.toUpperCase()]}
         title={mod.title}
         description="Modul ini belum tersedia pada milestone saat ini."
       />
