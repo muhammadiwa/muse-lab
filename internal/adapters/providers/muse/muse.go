@@ -42,6 +42,14 @@ type Adapter struct {
 	mu       sync.RWMutex
 	actionID string
 	client   *http.Client
+
+	credMu    sync.Mutex
+	credCache map[string]cachedGatewayCreds
+}
+
+type cachedGatewayCreds struct {
+	creds     GatewayCreds
+	expiresAt time.Time
 }
 
 type Option func(*Adapter)
@@ -60,9 +68,10 @@ func WithActionID(id string) Option {
 
 func New(opts ...Option) *Adapter {
 	a := &Adapter{
-		baseURL:  defaultBaseURL,
-		actionID: defaultActionID,
-		client:   &http.Client{Timeout: 30 * time.Second},
+		baseURL:   defaultBaseURL,
+		actionID:  defaultActionID,
+		client:    &http.Client{Timeout: 30 * time.Second},
+		credCache: make(map[string]cachedGatewayCreds),
 	}
 	for _, o := range opts {
 		o(a)
@@ -171,8 +180,45 @@ func (a *Adapter) HealthCheck(ctx context.Context, acc *domain.MuseAccount) (por
 	return res, nil
 }
 
-func (a *Adapter) Execute(context.Context, ports.ExecuteRequest) (ports.ExecutionStream, error) {
-	return nil, errors.New("muse: chat execution via Noise WS not yet implemented")
+// singleErrorStream emits exactly one provider error event then EOF.
+type singleErrorStream struct {
+	code string
+	sent bool
+}
+
+func (s *singleErrorStream) Next(context.Context) (ports.ExecutionEvent, error) {
+	if s.sent {
+		return ports.ExecutionEvent{}, errors.New("EOF")
+	}
+	s.sent = true
+	return ports.ExecutionEvent{Kind: "error", Code: s.code}, nil
+}
+
+// Execute gates chat execution on gateway credential classification
+// (S701/S703, EP-07). The Noise WS transport (S702) is not yet
+// implemented, so even ready credentials end in an honest
+// noise_not_implemented error event — never a fabricated success.
+// Error codes are chosen so the worker retry classifier behaves
+// correctly: retryable gateway states use a transient marker, CVM and
+// needs-auth states fail permanently (fail-closed).
+func (a *Adapter) Execute(ctx context.Context, _ ports.ExecuteRequest) (ports.ExecutionStream, error) {
+	cred, ok := ports.ProviderCredential(ctx)
+	if !ok || strings.TrimSpace(cred) == "" {
+		return &singleErrorStream{code: "missing_credential"}, nil
+	}
+	_, outcome, _ := a.FetchGatewayCreds(ctx, cred)
+	switch outcome {
+	case GatewayNeedsAuth:
+		return &singleErrorStream{code: "needs_auth"}, nil
+	case GatewayUnsupportedCVM:
+		return &singleErrorStream{code: "unsupported_cvm"}, nil
+	case GatewayRetryable:
+		return &singleErrorStream{code: "provider_unavailable"}, nil
+	case GatewayPermanent:
+		return &singleErrorStream{code: "gateway_error"}, nil
+	default:
+		return &singleErrorStream{code: "noise_not_implemented"}, nil
+	}
 }
 
 func (a *Adapter) Cancel(context.Context, string) error {
