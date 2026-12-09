@@ -16,25 +16,29 @@ type createAgentRequest struct {
 }
 
 type agentResponse struct {
-	ID              string  `json:"id"`
-	Slug            string  `json:"slug"`
-	DisplayName     string  `json:"display_name"`
-	Description     *string `json:"description,omitempty"`
-	RoleKey         *string `json:"role_key,omitempty"`
-	Status          string  `json:"status"`
-	ActiveVersion   *string `json:"active_version_id,omitempty"`
-	AccountLabel    *string `json:"account_label,omitempty"`
-	CapacityPercent *int    `json:"capacity_percent,omitempty"`
+	ID              string     `json:"id"`
+	Slug            string     `json:"slug"`
+	DisplayName     string     `json:"display_name"`
+	Description     *string    `json:"description,omitempty"`
+	RoleKey         *string    `json:"role_key,omitempty"`
+	Status          string     `json:"status"`
+	Presence        string     `json:"presence"`
+	LastHeartbeatAt *time.Time `json:"last_heartbeat_at,omitempty"`
+	ActiveVersion   *string    `json:"active_version_id,omitempty"`
+	AccountLabel    *string    `json:"account_label,omitempty"`
+	CapacityPercent *int       `json:"capacity_percent,omitempty"`
 }
 
 func toAgentResponse(a *domain.Agent) agentResponse {
 	resp := agentResponse{
-		ID:          a.ID.String(),
-		Slug:        a.Slug,
-		DisplayName: a.DisplayName,
-		Description: a.Description,
-		RoleKey:     a.RoleKey,
-		Status:      string(a.Status),
+		ID:              a.ID.String(),
+		Slug:            a.Slug,
+		DisplayName:     a.DisplayName,
+		Description:     a.Description,
+		RoleKey:         a.RoleKey,
+		Status:          string(a.Status),
+		Presence:        string(a.Presence(time.Now())),
+		LastHeartbeatAt: a.LastHeartbeatAt,
 	}
 	if a.ActiveVersionID != nil {
 		v := a.ActiveVersionID.String()

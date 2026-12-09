@@ -4,12 +4,33 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
 )
+
+// handleAgentHeartbeat records presence for the detail/list views
+// (S903). Authenticated by the workspace bearer token like other
+// protected routes; no audit row (high-frequency telemetry).
+func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	agent, err := s.agents.Heartbeat(r.Context(), ws, agentID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"agent_id":          agent.ID.String(),
+		"last_heartbeat_at": agent.LastHeartbeatAt,
+		"presence":          string(agent.Presence(time.Now().UTC())),
+	})
+}
 
 // handleSetAgentStatus applies pause (disabled) / resume (ready)
 // transitions for the detail view (S801).

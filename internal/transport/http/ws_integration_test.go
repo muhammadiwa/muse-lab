@@ -226,7 +226,7 @@ func TestWSRunStreamIntegration(t *testing.T) {
 	if _, err := accountsSvc.HealthCheck(ctx, mustUUID(t, wsID), acc.ID); err != nil {
 		t.Fatalf("health check: %v", err)
 	}
-	if err := agentsSvc.SetBindings(ctx, mustUUID(t, wsID), agent.ID, []application.BindingInput{
+	if err := agentsSvc.SetBindings(ctx, mustUUID(t, wsID), userID, agent.ID, []application.BindingInput{
 		{AccountID: acc.ID, Role: domain.BindingPrimary},
 	}); err != nil {
 		t.Fatalf("bind: %v", err)

@@ -205,7 +205,8 @@ func (s *Server) handleSetBindings(w http.ResponseWriter, r *http.Request) {
 			AccountID: accID, Role: domain.BindingRole(b.Role), Priority: b.Priority, Enabled: b.Enabled,
 		})
 	}
-	if err := s.agents.SetBindings(r.Context(), ws, agentID, inputs); err != nil {
+	uid, _ := UserID(r.Context())
+	if err := s.agents.SetBindings(r.Context(), ws, uid, agentID, inputs); err != nil {
 		writeError(w, r, err)
 		return
 	}

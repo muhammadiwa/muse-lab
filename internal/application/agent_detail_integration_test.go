@@ -98,7 +98,7 @@ func TestAgentEP08DetailIntegration(t *testing.T) {
 	if err := store.CreateAccount(ctx, acc); err != nil {
 		t.Fatalf("create fixture account: %v", err)
 	}
-	if err := agents.SetBindings(ctx, wsID, agent.ID, []BindingInput{
+	if err := agents.SetBindings(ctx, wsID, userID, agent.ID, []BindingInput{
 		{AccountID: acc.ID, Role: domain.BindingPrimary},
 	}); err != nil {
 		t.Fatalf("bind fixture: %v", err)

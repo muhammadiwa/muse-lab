@@ -262,7 +262,8 @@ export function AgentDetail() {
         )}
       />
       <div className="mb-4 flex items-center gap-2">
-        <StatusPill status={agent.status} />
+        <StatusPill status={agent.presence ?? agent.status} />
+        {agent.last_heartbeat_at && <span className="text-[12px] text-text-muted">heartbeat terakhir {fmtDate(agent.last_heartbeat_at)}</span>}
         <span className="text-[12px] text-text-muted">Akun: {agent.account_label ?? (Object.keys(bindingRoles).length > 0 ? `${Object.keys(bindingRoles).length} akun terhubung` : "belum di-bind")}</span>
         {agent.status === "draft" && <span className="text-[12px] text-text-muted">· publish versi terlebih dahulu agar agent dapat di-pause/resume</span>}
       </div>

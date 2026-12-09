@@ -175,7 +175,7 @@ export function Agents() {
                 <div className="mt-1 h-1.5 w-full rounded-full bg-surface-muted"><div className={`h-1.5 rounded-full ${(a.capacity_percent ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${a.capacity_percent ?? 0}%` }} /></div>
               </div>
               <div className="mt-3 space-y-1 text-[12px] text-text-muted">
-                <p className="flex items-center gap-1.5"><Bot className="h-3.5 w-3.5" /> Sesi: <span className="font-semibold capitalize text-text">{a.status}</span></p>
+                <p className="flex items-center gap-1.5"><Bot className="h-3.5 w-3.5" /> Sesi: <span className="font-semibold capitalize text-text">{a.presence ?? a.status}</span></p>
                 <p className="flex items-center gap-1.5"><Link2 className="h-3.5 w-3.5" /> Akun: <span className="font-semibold text-text">{a.account_label ?? "belum di-bind"}</span></p>
               </div>
               <p className="mt-2 text-[11px] text-text-muted">MCP: belum ada (M4)</p>

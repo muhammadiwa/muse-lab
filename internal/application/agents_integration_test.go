@@ -137,7 +137,7 @@ func TestAgentEP01Integration(t *testing.T) {
 		t.Fatalf("connect mock account2: %v", err)
 	}
 	disabled := false
-	if err := agents.SetBindings(ctx, wsID, agent.ID, []BindingInput{
+	if err := agents.SetBindings(ctx, wsID, userID, agent.ID, []BindingInput{
 		{AccountID: acc.ID, Role: domain.BindingPrimary, Enabled: &disabled},
 		{AccountID: acc2.ID, Role: domain.BindingFallback, Priority: 5},
 	}); err != nil {
@@ -150,14 +150,14 @@ func TestAgentEP01Integration(t *testing.T) {
 	if resolved.ID != acc2.ID {
 		t.Fatalf("resolved account = %s, want fallback %s (primary disabled)", resolved.ID, acc2.ID)
 	}
-	if err := agents.SetBindings(ctx, wsID, agent.ID, []BindingInput{
+	if err := agents.SetBindings(ctx, wsID, userID, agent.ID, []BindingInput{
 		{AccountID: acc.ID, Role: domain.BindingPrimary},
 		{AccountID: acc2.ID, Role: domain.BindingPrimary},
 	}); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("two enabled primaries err = %v, want ErrConflict", err)
 	}
 	// Restore single primary for S105.
-	if err := agents.SetBindings(ctx, wsID, agent.ID, []BindingInput{
+	if err := agents.SetBindings(ctx, wsID, userID, agent.ID, []BindingInput{
 		{AccountID: acc.ID, Role: domain.BindingPrimary},
 	}); err != nil {
 		t.Fatalf("restore bindings: %v", err)

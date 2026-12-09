@@ -180,6 +180,8 @@ export interface Agent {
   description?: string;
   role_key?: string;
   status: string;
+  presence?: string;
+  last_heartbeat_at?: string;
   active_version_id?: string;
   account_label?: string;
   capacity_percent?: number;

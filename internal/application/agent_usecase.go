@@ -387,6 +387,13 @@ func (u *AgentUseCase) CreateVersion(ctx context.Context, in CreateVersionInput)
 			}
 			return nil, err
 		}
+		u.audit.Record(ctx, &ports.AuditEvent{
+			WorkspaceID: &in.WorkspaceID,
+			ActorType:   "user", ActorID: in.UserID.String(), Action: "agent.version_created",
+			ResourceType: "agent", ResourceID: in.AgentID.String(), Result: "success",
+			TraceID:  TraceIDFrom(ctx),
+			Metadata: map[string]any{"version_id": v.ID.String(), "version_no": v.VersionNo, "provider_key": v.ProviderKey},
+		})
 		return v, nil
 	}
 	return nil, lastErr
@@ -427,7 +434,7 @@ type BindingInput struct {
 // SetBindings replaces an agent's account bindings, enforcing at most one
 // enabled primary binding and workspace-scoped accounts (S201). On conflict
 // nothing is written: validation completes before ReplaceBindings runs.
-func (u *AgentUseCase) SetBindings(ctx context.Context, workspaceID, agentID uuid.UUID, inputs []BindingInput) error {
+func (u *AgentUseCase) SetBindings(ctx context.Context, workspaceID, userID, agentID uuid.UUID, inputs []BindingInput) error {
 	primaries := 0
 	bindings := make([]domain.AccountBinding, 0, len(inputs))
 	for _, in := range inputs {
@@ -452,7 +459,34 @@ func (u *AgentUseCase) SetBindings(ctx context.Context, workspaceID, agentID uui
 	if primaries > 1 {
 		return domain.ErrConflict
 	}
-	return u.agents.ReplaceBindings(ctx, workspaceID, agentID, bindings)
+	if err := u.agents.ReplaceBindings(ctx, workspaceID, agentID, bindings); err != nil {
+		return err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &workspaceID,
+		ActorType:   "user", ActorID: userID.String(), Action: "agent.bindings_updated",
+		ResourceType: "agent", ResourceID: agentID.String(), Result: "success",
+		TraceID:  TraceIDFrom(ctx),
+		Metadata: map[string]any{"count": len(bindings)},
+	})
+	return nil
+}
+
+// Heartbeat records agent presence (S903). It intentionally does not
+// audit: heartbeats are high-frequency telemetry, and presence reads
+// derive freshness from last_heartbeat_at instead.
+func (u *AgentUseCase) Heartbeat(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.Agent, error) {
+	a, err := u.agents.GetAgent(ctx, workspaceID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if a.ArchivedAt != nil {
+		return nil, domain.ErrConflict
+	}
+	if err := u.agents.TouchAgentHeartbeat(ctx, workspaceID, agentID); err != nil {
+		return nil, err
+	}
+	return u.agents.GetAgent(ctx, workspaceID, agentID)
 }
 
 // ResolveBinding picks the account to execute against deterministically

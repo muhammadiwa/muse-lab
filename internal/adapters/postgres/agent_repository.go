@@ -73,6 +73,21 @@ func (s *Store) UpdateAgentStatus(ctx context.Context, workspaceID, id uuid.UUID
 	return nil
 }
 
+func (s *Store) TouchAgentHeartbeat(ctx context.Context, workspaceID, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agents
+		SET last_heartbeat_at = now(), updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		workspaceID, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) ArchiveAgent(ctx context.Context, workspaceID, id uuid.UUID) error {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE agents
@@ -108,14 +123,16 @@ func (s *Store) ListAgents(ctx context.Context, workspaceID uuid.UUID) ([]domain
 
 const agentSelect = `
 	SELECT id, workspace_id, slug, display_name, description, avatar_key, role_key,
-	       status, active_version_id, created_by, archived_at, created_at, updated_at
+	       status, active_version_id, created_by, archived_at, created_at, updated_at,
+	       last_heartbeat_at
 	FROM agents`
 
 func scanAgent(row rowScanner) (*domain.Agent, error) {
 	var a domain.Agent
 	var status string
 	err := row.Scan(&a.ID, &a.WorkspaceID, &a.Slug, &a.DisplayName, &a.Description, &a.AvatarKey,
-		&a.RoleKey, &status, &a.ActiveVersionID, &a.CreatedBy, &a.ArchivedAt, &a.CreatedAt, &a.UpdatedAt)
+		&a.RoleKey, &status, &a.ActiveVersionID, &a.CreatedBy, &a.ArchivedAt, &a.CreatedAt, &a.UpdatedAt,
+		&a.LastHeartbeatAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}

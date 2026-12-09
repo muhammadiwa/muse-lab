@@ -313,7 +313,7 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 		if checked.ConnectionStatus != domain.ConnConnected {
 			t.Fatalf("account status = %s, want connected", checked.ConnectionStatus)
 		}
-		if err := agents.SetBindings(ctx, wsID, agentID, []BindingInput{
+		if err := agents.SetBindings(ctx, wsID, userID, agentID, []BindingInput{
 			{AccountID: acc.ID, Role: domain.BindingPrimary},
 		}); err != nil {
 			t.Fatalf("set bindings: %v", err)
@@ -387,7 +387,7 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 	if err := store.CreateAccount(ctx, recAcc); err != nil {
 		t.Fatalf("create recovery fixture account: %v", err)
 	}
-	if err := agents.SetBindings(ctx, wsID, agentRec.ID, []BindingInput{
+	if err := agents.SetBindings(ctx, wsID, userID, agentRec.ID, []BindingInput{
 		{AccountID: recAcc.ID, Role: domain.BindingPrimary},
 	}); err != nil {
 		t.Fatalf("bind recovery fixture: %v", err)
@@ -1419,7 +1419,7 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 		if err := store.CreateAccount(ctx, acc); err != nil {
 			t.Fatalf("ep06 fixture account %s: %v", name, err)
 		}
-		if err := agents.SetBindings(ctx, wsID, a.ID, []BindingInput{
+		if err := agents.SetBindings(ctx, wsID, userID, a.ID, []BindingInput{
 			{AccountID: acc.ID, Role: domain.BindingPrimary},
 		}); err != nil {
 			t.Fatalf("ep06 fixture bind %s: %v", name, err)
@@ -1461,7 +1461,7 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 		if _, err := accounts.HealthCheck(ctx, wsID, acc.ID); err != nil {
 			t.Fatalf("ep06 revfail health: %v", err)
 		}
-		if err := agents.SetBindings(ctx, wsID, epAgFail.ID, []BindingInput{
+		if err := agents.SetBindings(ctx, wsID, userID, epAgFail.ID, []BindingInput{
 			{AccountID: acc.ID, Role: domain.BindingPrimary},
 		}); err != nil {
 			t.Fatalf("ep06 revfail bind: %v", err)

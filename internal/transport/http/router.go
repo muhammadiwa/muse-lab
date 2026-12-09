@@ -94,6 +94,7 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Put("/agents/{agentId}/accounts", s.handleSetBindings)
 			protected.Put("/agents/{agentId}/skills", s.handleSetAgentSkills)
 			protected.Post("/agents/{agentId}/status", s.handleSetAgentStatus)
+			protected.Post("/agents/{agentId}/heartbeat", s.handleAgentHeartbeat)
 			protected.Get("/agents/{agentId}/accounts", s.handleListAgentAccounts)
 			protected.Get("/agents/{agentId}/versions/{versionId}", s.handleGetAgentVersion)
 			protected.Get("/agents/{agentId}/tools", s.handleListAgentTools)

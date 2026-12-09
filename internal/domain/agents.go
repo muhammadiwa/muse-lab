@@ -49,6 +49,24 @@ func (s AgentStatus) CanTransition(next AgentStatus) bool {
 	return false
 }
 
+// HeartbeatFreshWindow bounds how long a heartbeat proves presence
+// (S903): a busy agent whose last heartbeat is older than this is no
+// longer reported busy.
+const HeartbeatFreshWindow = 90 * time.Second
+
+// Presence reports the agent's effective presence at now. Only the busy
+// state depends on heartbeat freshness; every other status passes
+// through unchanged (pause/resume and lifecycle remain explicit).
+func (a *Agent) Presence(now time.Time) AgentStatus {
+	if a.Status != AgentBusy {
+		return a.Status
+	}
+	if a.LastHeartbeatAt != nil && now.Sub(*a.LastHeartbeatAt) <= HeartbeatFreshWindow {
+		return AgentBusy
+	}
+	return AgentIdle
+}
+
 // Agent is a versioned worker identity within a workspace.
 type Agent struct {
 	ID              uuid.UUID
@@ -62,6 +80,7 @@ type Agent struct {
 	ActiveVersionID *uuid.UUID
 	CreatedBy       *uuid.UUID
 	ArchivedAt      *time.Time
+	LastHeartbeatAt *time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
