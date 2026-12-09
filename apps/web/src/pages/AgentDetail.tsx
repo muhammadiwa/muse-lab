@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Bot, GitCommitVertical, Link2, MessagesSquare, Pause, Play, Sparkles } from "lucide-react";
+import { ArrowLeft, Bot, GitCommitVertical, Link2, MessagesSquare, Pause, Play } from "lucide-react";
 import {
   api, type Account, type Agent, type AgentBindingRow, type AgentMetrics,
   type AgentTaskEntry, type AgentToolBindingRow, type AgentVersion,
@@ -365,7 +365,7 @@ export function AgentDetail() {
                     <Button loading={busy === "publish"} onClick={() => void runBusy("publish", async () => {
                       await api.post(`/agents/${agentId}/publish`, { version_id: selectedVersionId });
                       loadAgent(); loadVersions();
-                    }, "Versi diterbitkan sebagai versi aktif.")}><Sparkles className="h-4 w-4" /> Publish versi ini</Button>
+                    }, "Versi diterbitkan sebagai versi aktif.")}>Publish versi ini</Button>
                   )}
                   <Button variant="secondary" onClick={() => {
                     setDraftPersona(fullVersion.persona_name);
@@ -497,9 +497,9 @@ export function AgentDetail() {
                     <select aria-label={`Approval mode ${tool.tool_name}`} value={sel.approval_mode} disabled={isActiveVersion || !sel.enabled}
                       onChange={(e) => setToolSelections((prev) => ({ ...prev, [tool.id]: { ...sel, approval_mode: e.target.value } }))}
                       className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-brand-700/30 disabled:cursor-not-allowed disabled:opacity-50">
-                      <option value="never">never</option>
-                      <option value="auto">auto</option>
-                      <option value="always">always</option>
+                      <option value="never">Langsung jalan (never)</option>
+                      <option value="auto">Tanya sensitif (auto)</option>
+                      <option value="always">Selalu tanya (always)</option>
                     </select>
                   </div>
                 );

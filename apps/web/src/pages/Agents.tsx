@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Bot, Plus, Play, Pause, MessagesSquare, Settings, Grid, List, Link2, GitCommitVertical, Sparkles,
+  Bot, Plus, Play, Pause, MessagesSquare, Settings, Grid, List, Link2, GitCommitVertical, Upload,
 } from "lucide-react";
 import { api, type Account, type Agent, type AgentVersion } from "../lib/api";
 import { useSession } from "../lib/session";
@@ -11,6 +11,16 @@ import { Button, Card, Modal, Pagination, StatusPill } from "../components/ui";
 const PAGE_SIZES = [6, 12, 24];
 
 const ONLINE = new Set(["ready", "idle", "busy"]);
+
+// sessionLabel maps the computed presence/status to the session wording
+// used on the card (design: "Sesi" row). Values come from backend state.
+function sessionLabel(a: Agent): string {
+  const s = a.presence ?? a.status;
+  if (ONLINE.has(s)) return "Aktif";
+  if (s === "disabled") return "Berhenti";
+  if (s === "draft") return "Draf";
+  return s;
+}
 
 function fmtDate(iso?: string): string {
   if (!iso) return "—";
@@ -105,8 +115,8 @@ export function Agents() {
   return (
     <div>
       <PageHeader
-        title="Agent"
-        description="Buat persona, versioning konfigurasi, dan ikat akun provider untuk setiap agent."
+        title="Manajemen Agent"
+        description="Kelola seluruh agent aktif, sesi akun Muse, dan integrasi MCP tools."
         actions={<Button onClick={() => navigate("/agents/new")}><Plus className="h-4 w-4" /> Buat Agent</Button>}
       />
 
@@ -120,7 +130,7 @@ export function Agents() {
           <Pill active={filter === "draft"} onClick={() => setFilter("draft")}>Draft ({agents.filter((a) => a.status === "draft").length})</Pill>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[12px] text-text-muted">{accounts.length} Akun Muse · Session Cookie</span>
+          <span className="text-[12px] text-text-muted">{accounts.length} Akun Muse · {accounts.filter((a) => a.connection_status === "connected").length} terhubung</span>
           <button type="button" onClick={() => setView("grid")} className={`cursor-pointer rounded-lg border p-2 ${view === "grid" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Grid"><Grid className="h-4 w-4" /></button>
           <button type="button" onClick={() => setView("table")} className={`cursor-pointer rounded-lg border p-2 ${view === "table" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Tabel"><List className="h-4 w-4" /></button>
         </div>
@@ -162,7 +172,7 @@ export function Agents() {
                         <IconBtn title="Pause tersedia setelah publish" disabled><Pause className="h-3.5 w-3.5" /></IconBtn>
                       )}
                       <IconBtn title="Versi" onClick={() => navigate(`/agents/${a.id}?tab=versions`)}><GitCommitVertical className="h-3.5 w-3.5" /></IconBtn>
-                      <IconBtn title="Publish versi terbaru" onClick={() => publish(a)}><Sparkles className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Publish versi terbaru" onClick={() => publish(a)}><Upload className="h-3.5 w-3.5" /></IconBtn>
                       <IconBtn title="Binding" onClick={() => openBind(a)}><Link2 className="h-3.5 w-3.5" /></IconBtn>
                     </div>
                   </td>
@@ -176,21 +186,25 @@ export function Agents() {
           {paged.map((a) => (
             <Card key={a.id} className="flex flex-col p-4">
               <div className="flex items-start justify-between gap-2">
-                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-100 text-sm font-bold text-brand-800">{a.display_name.slice(0, 1).toUpperCase()}</span>
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-100 text-base font-bold text-brand-800">{a.display_name.slice(0, 1).toUpperCase()}</span>
+                  <div className="min-w-0">
+                    <button type="button" onClick={() => navigate(`/agents/${a.id}`)} className="cursor-pointer text-left">
+                      <h3 className="truncate text-[15px] font-bold text-text hover:text-brand-700">{a.display_name}</h3>
+                    </button>
+                    <p className="truncate text-[12px] text-text-muted">{a.role_key ?? "—"}</p>
+                  </div>
+                </div>
                 <StatusPill status={a.presence ?? a.status} />
               </div>
-              <button type="button" onClick={() => navigate(`/agents/${a.id}`)} className="mt-3 cursor-pointer text-left">
-                <h3 className="text-[15px] font-bold text-text hover:text-brand-700">{a.display_name}</h3>
-              </button>
-              <p className="text-[12px] text-text-muted">{a.role_key ?? "—"}</p>
-              {a.description && <p className="mt-2 line-clamp-2 text-[12px] text-text-muted">{a.description}</p>}
+              {a.description && <p className="mt-2.5 line-clamp-2 text-[12px] text-text-muted">{a.description}</p>}
               <div className="mt-3">
-                <div className="flex items-center justify-between text-[12px]"><span className="text-text-muted">Kapasitas</span><span className="font-semibold text-text">{a.capacity_percent ?? 0}%</span></div>
+                <div className="flex items-center justify-between text-[12px]"><span className="text-text-muted">Kapasitas</span><span className="font-semibold text-text">{a.capacity_percent ?? 0}% terpakai</span></div>
                 <div className="mt-1 h-1.5 w-full rounded-full bg-surface-muted"><div className={`h-1.5 rounded-full ${(a.capacity_percent ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${a.capacity_percent ?? 0}%` }} /></div>
               </div>
-              <div className="mt-3 space-y-1 text-[12px] text-text-muted">
-                <p className="flex items-center gap-1.5"><Bot className="h-3.5 w-3.5" /> Sesi: <span className="font-semibold capitalize text-text">{a.presence ?? a.status}</span></p>
-                <p className="flex items-center gap-1.5"><Link2 className="h-3.5 w-3.5" /> Akun: <span className="font-semibold text-text">{a.account_label ?? "belum di-bind"}</span></p>
+              <div className="mt-3 space-y-1 text-[12px]">
+                <p className="flex items-center justify-between"><span className="text-text-muted">Sesi</span><span className="font-semibold text-text">{sessionLabel(a)}</span></p>
+                <p className="flex items-center justify-between"><span className="text-text-muted">Akun</span><span className="font-semibold text-text">{a.account_label ?? "belum di-bind"}</span></p>
               </div>
               <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
                 {a.last_heartbeat_at ? `Heartbeat terakhir ${fmtDate(a.last_heartbeat_at)}` : "Belum ada heartbeat"}

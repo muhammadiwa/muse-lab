@@ -737,6 +737,19 @@ Polish frontend di luar story epic (tetap dalam lingkup fitur agent):
 - Halaman detail agent: tab Riwayat Tugas (10 per halaman) dan Log (20 per halaman) kini berpaginasi di sisi klien atas data yang sudah dimuat dari backend (50 tugas / 100 event terakhir), ter-reset saat berpindah agent.
 - Verifikasi: `npm run build` hijau; Playwright E2E nyata PASS (8 agent uji: rentang halaman 1, Berikutnya ke halaman 2, ukuran 24 menampilkan semua, ganti filter me-reset halaman, kolom Terakhir Aktif pada tabel) dengan inspeksi screenshot; `go vet` untuk DTO hijau.
 
+### 12.13 Redesign wizard buat agent mengikuti design Stitch 03c (2026-12-10)
+
+Wizard "Buat Agent" ditulis ulang mengikuti konten design asli `docs/qa/stitch/03c-wizard.html` dan spesifikasi `Design.md` 5.2, dengan aturan antislop mode during:
+
+- Pola satu halaman: empat section bertumpuk (1 Identitas & Role, 2 Akun Muse & Provider, 3 Persona, 4 MCP Tools, Skills & Approval) dengan stepper sebagai navigasi anchor yang benar-benar scroll dan mengikuti posisi section saat halaman digulir. Versi lama hanya mengganti highlight stepper tanpa berpindah (kontrol mati).
+- Preset role dari design (QA, Manager, R&D, Product, Security, Developer, Analyst, Creative, DevOps, Support) mengisi role_key dan field Role/Jabatan. Avatar karakter 3D dari design tidak dipakai karena asetnya tidak ada dan data agent hanya menyimpan role_key; inisial jujur dipakai sebagai placeholder (R-23).
+- Mode approval kini dapat diatur saat pembuatan agent: radio default (Langsung jalan / Tanya untuk aksi sensitif / Selalu tanya) berlaku untuk tool MCP terpilih, dengan override per tool. Ini mencerminkan model backend yang sebenarnya: `approval_mode` melekat pada binding tool per versi. Sebelumnya wizard tidak punya pengaturan approval sama sekali dan hanya menampilkan catatan teks. Tab MCP Tools di halaman detail memakai label yang sama.
+- Pemilih Gateway Node yang mati dihapus: tidak ada konsep gateway node di backend (gateway Muse bersifat internal), jadi tidak ada yang bisa dipilih pengguna.
+- Alur pembuatan diperkeras: validasi inline per field dengan scroll dan fokus ke field pertama yang salah (atribut `required` HTML dihapus karena memblokir event submit); urutan create agent, versi, binding skill/tool/akun, lalu publish terakhir, sehingga kegagalan di tengah menyisakan draft yang dapat dilanjutkan dari halaman detail alih-alih agent terpublish setengah jadi atau duplikat dari retry. Slug dibuat dari nama agent, bukan lagi field manual maupun timestamp yang tak terlihat.
+- Keadaan kosong akun Muse kini menawarkan jalan keluar (tautan ke Multi Account atau lanjut tanpa binding), bukan dropdown kosong tanpa penjelasan.
+- Halaman Manajemen Agent diselaraskan dengan `03-agents.html`: judul dan subjudul design, hitungan akun terhubung yang nyata, kartu dengan avatar di kiri nama dan role, bar Kapasitas berlabel "terpakai", baris Sesi/Akun label-kiri nilai-kanan dari state backend nyata. Chip MCP tools dari design tidak ditampilkan karena endpoint list agent tidak memuat data tools per agent; tidak ada data yang dibuat-buat.
+- Verifikasi: `npm run build` hijau; Playwright E2E wizard PASS (stepper scroll nyata, validasi inline pada submit kosong, preview approval berubah, agent terbuat lewat UI dengan status published dan tepat satu versi, tanpa duplikat, tanpa overflow horizontal di viewport 390px) dengan inspeksi screenshot.
+
 
 
 
