@@ -122,15 +122,9 @@ export function Dashboard() {
 
   return (
     <div>
-      {/* ===== HERO (converted from Stitch: gradient backdrop + organic wave + mascot) ===== */}
-      <section className="relative overflow-hidden">
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-[230px] bg-gradient-to-b from-white via-[#F4F6F3] to-[#F1F8F3]" aria-hidden="true" />
-        <svg className="pointer-events-none absolute right-0 top-0 h-[230px] w-full lg:w-[78%]" viewBox="0 0 1100 230" fill="none" preserveAspectRatio="none" aria-hidden="true">
-          <path d="M120 230C270 150 415 182 585 128C745 76 890 102 1100 16V230H120Z" fill="#E7F6ED" fillOpacity="0.9" />
-          <path d="M360 230C495 162 615 190 760 140C890 96 995 110 1100 58V230H360Z" fill="#078443" fillOpacity="0.11" />
-        </svg>
-
-        <div className="relative z-10 grid grid-cols-1 items-start gap-6 pb-6 pt-4 lg:grid-cols-12">
+      {/* HERO (wave is now a global background in AppShell) */}
+      <section className="relative">
+        <div className="grid grid-cols-1 items-start gap-6 pb-6 pt-4 lg:grid-cols-12">
           <div className="flex flex-col gap-2 pt-2 lg:col-span-9">
             <h1 className="text-[28px] font-extrabold leading-tight tracking-tight text-text lg:text-[34px]">
               Selamat datang di Muse Creative Lab{user ? `, ${user.display_name}` : ""}
