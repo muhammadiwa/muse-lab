@@ -17,6 +17,7 @@ type Server struct {
 	workspace *application.WorkspaceUseCase
 	accounts  *application.AccountUseCase
 	agents    *application.AgentUseCase
+	runtime   *application.RuntimeUseCase
 	dashboard *application.DashboardUseCase
 	tokens    ports.TokenManager
 	ready     func(ctx context.Context) error
@@ -30,6 +31,7 @@ func NewServer(
 	workspace *application.WorkspaceUseCase,
 	accounts *application.AccountUseCase,
 	agents *application.AgentUseCase,
+	runtime *application.RuntimeUseCase,
 	dashboard *application.DashboardUseCase,
 	tokens ports.TokenManager,
 	log *slog.Logger,
@@ -37,7 +39,7 @@ func NewServer(
 ) *Server {
 	return &Server{
 		auth: auth, workspace: workspace, accounts: accounts,
-		agents: agents, dashboard: dashboard, tokens: tokens, log: log, ready: ready,
+		agents: agents, runtime: runtime, dashboard: dashboard, tokens: tokens, log: log, ready: ready,
 	}
 }
 
@@ -88,6 +90,12 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Post("/agents/{agentId}/publish", s.handlePublishAgent)
 			protected.Put("/agents/{agentId}/accounts", s.handleSetBindings)
 			protected.Put("/agents/{agentId}/skills", s.handleSetAgentSkills)
+
+			protected.Post("/tasks", s.handleCreateTask)
+			protected.Get("/tasks/{taskId}", s.handleGetTask)
+			protected.Post("/tasks/{taskId}/run", s.handleStartTaskRun)
+			protected.Get("/tasks/{taskId}/runs", s.handleListTaskRuns)
+			protected.Get("/runs/{runId}", s.handleGetRun)
 
 			protected.Get("/skills", s.handleListSkills)
 			protected.Post("/skills", s.handleCreateSkill)

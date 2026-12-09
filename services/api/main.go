@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -70,13 +71,19 @@ func run() error {
 	wsSvc := application.NewWorkspaceUseCase(store, audit)
 	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, mockAdapter)
 	agentsSvc := application.NewAgentUseCase(store, store, store, vaultAdapter, audit, museAdapter, mockAdapter)
+	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, audit, log)
 	dashSvc := application.NewDashboardUseCase(store, store, store)
+
+	// Durable in-process worker: claims runs under lease, recovers after
+	// restart via lease expiry (EP-03). Stops with the signal context.
+	go runtimeSvc.RunWorker(ctx, fmt.Sprintf("api-%d", os.Getpid()), 500*time.Millisecond)
 
 	server := httpapi.NewServer(
 		authSvc,
 		wsSvc,
 		accountsSvc,
 		agentsSvc,
+		runtimeSvc,
 		dashSvc,
 		tokens,
 		log,

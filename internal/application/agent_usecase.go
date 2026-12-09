@@ -693,17 +693,9 @@ func (u *AgentUseCase) TestAgent(ctx context.Context, workspaceID, userID, agent
 	if acc.SecretRefID == nil {
 		return nil, domain.ErrInvalidInput
 	}
-	plain := ""
-	if u.secrets != nil && u.vault != nil {
-		secret, derr := u.secrets.GetSecretRef(ctx, *acc.SecretRefID)
-		if derr != nil {
-			return nil, derr
-		}
-		dec, derr := u.vault.Decrypt(secret.EncryptedCiphertext, secret.WrappedDataKey)
-		if derr != nil {
-			return nil, domain.ErrUnauthenticated
-		}
-		plain = string(dec)
+	plain, derr := u.credentialForAccount(ctx, acc)
+	if derr != nil {
+		return nil, derr
 	}
 	provider, err := u.providerFor(acc.ProviderKey)
 	if err != nil {

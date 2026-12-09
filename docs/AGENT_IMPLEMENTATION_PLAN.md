@@ -659,6 +659,14 @@ Plan ini selesai dikerjakan bila seluruh butir berikut terpenuhi. Butir global m
 - Integration: `TestAgentEP01Integration` PASS pada DB dev (create/version/publish/patch, skill + policy tolak `.sh`, bind draft vs published conflict, clone tanpa binding, archive tidak tampil di list, resolver S201, test turn mock sampai done + usage).
 - HTTP live: skill 201, content_ref buruk 422, bind draft 1 skill, publish, connect mock, test turn menghasilkan teks echo + usage, patch, clone, archive terverifikasi.
 
+### 12.4 EP-03 runtime durable selesai (2026-12-09)
+
+- S301 selesai: migrasi 0016 (`tasks`, `task_runs`, `run_events`, `outbox_events`). `POST /tasks` membekukan `agent_version_id` aktif dan mengisi `trace_id`; `POST /tasks/{id}/run` membuat `run_no` berikutnya. Idempotency key unik per workspace pada tasks dan task_runs; replay mengembalikan run yang sama, termasuk balapan submit konkuren (teruji 8 goroutine menghasilkan tepat satu task/run).
+- S302 selesai: worker in-process di `services/api/main.go` melakukan claim atomik `FOR UPDATE SKIP LOCKED` dengan lease 30 detik dan heartbeat 10 detik. Reclaim menaikkan `attempt`; attempt > 3 menjadi dead-letter `attempts_exhausted`. Executor memvalidasi binding ter-resolve (S201), status akun `connected`, kuota < 100%, concurrency cap agent (run dikembalikan ke antrean bila penuh), dan provider terdaftar. Setiap transisi state menulis baris `outbox_events` dalam transaksi yang sama; publisher WebSocket menyusul EP-04.
+- S303 selesai: dispatch mock end-to-end dari HTTP sampai `succeeded` dengan output dan usage tersimpan. Event provider dipersist berurutan per run dengan `sequence_no` unik. Worker yang mati di tengah stream dipulihkan lewat lease expiry; executor melewati prefix event yang sudah persisten sehingga tidak ada duplikasi event (QA-005). Shutdown worker melepaskan lease agar run langsung dapat di-reclaim.
+- S304 selesai: context builder memfilter pesan berdasarkan `allowed_agent_ids` (ACL), memotong ke `max_messages` terakhir, membatasi `max_files`, dan menyimpan snapshot berisi `config_hash` versi beku beserta hitungan included/excluded/dropped ke `task_runs.input_snapshot`.
+- Verifikasi: unit `TestRunStatusTransitions`/`TestBuildContext*` hijau; `TestAgentEP03RuntimeIntegration` PASS pada DB dev (idempotensi sekuensial+konkuren, claim race dua owner, dispatch mock, recovery tanpa duplikasi, attempts exhausted, snapshot ACL, no-binding failed); smoke HTTP live membuat task lewat API dan run berakhir `succeeded` dengan 6 event + usage, replay idempotensi mengembalikan 200.
+
 
 
 
