@@ -187,6 +187,77 @@ export function Modal({
   );
 }
 
+function pageWindow(page: number, pageCount: number): (number | "…")[] {
+  if (pageCount <= 7) return Array.from({ length: pageCount }, (_, i) => i + 1);
+  const pages = new Set<number>([1, 2, pageCount - 1, pageCount, page - 1, page, page + 1]);
+  const sorted = [...pages].filter((p) => p >= 1 && p <= pageCount).sort((x, y) => x - y);
+  const out: (number | "…")[] = [];
+  let prev = 0;
+  for (const p of sorted) {
+    if (prev && p - prev > 1) out.push("…");
+    out.push(p);
+    prev = p;
+  }
+  return out;
+}
+
+// Pagination renders range text, numbered pages, prev/next, and an
+// optional page-size selector. Renders nothing when a single page
+// fits and no size selector is offered.
+export function Pagination({
+  page,
+  pageCount,
+  total,
+  noun = "item",
+  pageSize,
+  pageSizeOptions,
+  onPage,
+  onPageSize,
+}: {
+  page: number;
+  pageCount: number;
+  total: number;
+  noun?: string;
+  pageSize?: number;
+  pageSizeOptions?: number[];
+  onPage: (page: number) => void;
+  onPageSize?: (size: number) => void;
+}) {
+  if (total === 0 || (pageCount <= 1 && !onPageSize)) return null;
+  const size = pageSize ?? 10;
+  const from = (page - 1) * size + 1;
+  const to = Math.min(page * size, total);
+  const btn = "cursor-pointer rounded-md border border-border bg-surface px-2.5 py-1.5 text-[12px] font-semibold text-text-muted transition-colors hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-40";
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-text-muted">
+      <span>
+        Menampilkan {from}–{to} dari {total} {noun}
+        {onPageSize && pageSizeOptions && (
+          <span className="ml-3 inline-flex items-center gap-1.5">
+            per halaman
+            <select aria-label="Ukuran halaman" value={size} onChange={(e) => onPageSize(Number(e.target.value))}
+              className="cursor-pointer rounded-md border border-border bg-surface px-1.5 py-1 text-[12px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30">
+              {pageSizeOptions.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </span>
+        )}
+      </span>
+      <div className="flex items-center gap-1">
+        <button type="button" className={btn} disabled={page <= 1} onClick={() => onPage(page - 1)}>Sebelumnya</button>
+        {pageWindow(page, pageCount).map((p, i) =>
+          p === "…" ? (
+            <span key={`gap-${i}`} className="px-1 text-text-muted">…</span>
+          ) : (
+            <button key={p} type="button" onClick={() => onPage(p)}
+              className={`${btn} ${p === page ? "border-brand-700 bg-brand-700 text-white hover:bg-brand-700 hover:text-white" : ""}`}>{p}</button>
+          ),
+        )}
+        <button type="button" className={btn} disabled={page >= pageCount} onClick={() => onPage(page + 1)}>Berikutnya</button>
+      </div>
+    </div>
+  );
+}
+
 export function StatusPill({ status }: { status: string }) {
   const ok = ["connected", "ready", "idle", "online", "active"].includes(status);
   const warn = ["degraded", "reconnect_required", "busy"].includes(status);

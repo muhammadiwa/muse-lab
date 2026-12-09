@@ -728,6 +728,15 @@ Pembaruan atas §12.10 setelah probing live disetujui pemilik workspace dan dija
 - S705 selesai: kill switch `MUSE_NOISE_EXECUTION=0` (env, default aktif) menolak dial gateway dengan `noise_disabled`. Batas konkurensi Noise kini diterapkan di adapter: limiter per akun (kunci hash kredensial, default 1) plus kap global (default 8), dapat diatur lewat `WithNoiseConcurrency`; slot dilepas saat stream selesai/error atau context eksekusi batal (termasuk saat run terparkir untuk approval), dan kelebihan ditolak jujur dengan `concurrency_limited`. Teruji unit (per-kunci, global, release idempoten) dan pada `Execute` offline.
 - Verifikasi: `go vet ./...` hijau; seluruh tes offline hijau (gateway, penanda CVM, gerbang execute termasuk kill switch dan konkurensi, codec protobuf, resolusi URL, prosesor baris chat termasuk emisi approval terverifikasi, gate approval EP-05↔sentinel); `TestMuseApprovalGateIntegration` PASS; probe live chat regresi PASS dengan balasan persis `EP07OK` setelah perubahan limiter dan wiring approval. Dengan ini seluruh epic EP-01 sampai EP-09 selesai tanpa sisa parsial.
 
+### 12.12 Peningkatan UI agent: pagination dan konten list (2026-12-09)
+
+Polish frontend di luar story epic (tetap dalam lingkup fitur agent):
+
+- Komponen `Pagination` reusable di `components/ui.tsx`: teks rentang ("Menampilkan a–b dari n"), nomor halaman dengan ellipsis, Sebelumnya/Berikutnya, dan pemilih ukuran halaman opsional.
+- Daftar Agent: pagination kini dengan nomor halaman dan pilihan 6/12/24 per halaman, halaman ter-reset secara otomatis saat filter, pencarian, atau ukuran halaman berubah (bug lama: halaman bisa melampaui hasil filter dan tampak kosong palsu). Kartu dan tabel kini menampilkan heartbeat terakhir dan tanggal dibuat (response agent menambah `created_at`); teks usang "MCP: belum ada (M4)" diganti metadata heartbeat/kreasi yang nyata; pill status memakai `presence` terhitung (S903), bukan status mentah; keadaan kosong dibedakan antara "belum ada agent" dan "tidak cocok dengan filter".
+- Halaman detail agent: tab Riwayat Tugas (10 per halaman) dan Log (20 per halaman) kini berpaginasi di sisi klien atas data yang sudah dimuat dari backend (50 tugas / 100 event terakhir), ter-reset saat berpindah agent.
+- Verifikasi: `npm run build` hijau; Playwright E2E nyata PASS (8 agent uji: rentang halaman 1, Berikutnya ke halaman 2, ukuran 24 menampilkan semua, ganti filter me-reset halaman, kolom Terakhir Aktif pada tabel) dengan inspeksi screenshot; `go vet` untuk DTO hijau.
+
 
 
 

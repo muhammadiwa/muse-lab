@@ -9,7 +9,7 @@ import {
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
-import { Button, Card, Checkbox, Input, StatusPill } from "../components/ui";
+import { Button, Card, Checkbox, Input, Pagination, StatusPill } from "../components/ui";
 
 type Tab = "overview" | "versions" | "skills" | "tools" | "tasks" | "logs" | "metrics";
 const TABS: { key: Tab; label: string }[] = [
@@ -88,7 +88,11 @@ export function AgentDetail() {
   // tasks/logs/metrics tabs
   const [tasks, setTasks] = useState<AgentTaskEntry[]>([]);
   const [logs, setLogs] = useState<RunEventRow[]>([]);
+  const [tasksPage, setTasksPage] = useState(1);
+  const [logsPage, setLogsPage] = useState(1);
   const [metrics, setMetrics] = useState<AgentMetrics | null>(null);
+
+  useEffect(() => { setTasksPage(1); setLogsPage(1); }, [agentId]);
 
   const loadAgent = useCallback(() => {
     if (!workspace || !agentId) return;
@@ -509,6 +513,7 @@ export function AgentDetail() {
       )}
 
       {tab === "tasks" && (
+        <div className="space-y-4">
         <Card className="overflow-x-auto p-0">
           {tasks.length === 0 ? (
             <p className="p-8 text-center text-sm text-text-muted">Belum ada tugas untuk agent ini.</p>
@@ -518,7 +523,7 @@ export function AgentDetail() {
                 <th className="px-4 py-3">Tugas</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Run agent</th><th className="px-4 py-3">Run terakhir</th><th className="px-4 py-3">Dibuat</th>
               </tr></thead>
               <tbody>
-                {tasks.map((t) => (
+                {tasks.slice((tasksPage - 1) * 10, tasksPage * 10).map((t) => (
                   <tr key={t.id} className="border-b border-border last:border-0 hover:bg-surface-muted/50">
                     <td className="max-w-[320px] px-4 py-3"><p className="truncate font-semibold text-text">{t.title}</p><p className="text-[11px] text-text-muted">{t.id.slice(0, 8)}</p></td>
                     <td className="px-4 py-3"><StatusPill status={t.status} /></td>
@@ -532,13 +537,16 @@ export function AgentDetail() {
             </table>
           )}
         </Card>
+        <Pagination page={tasksPage} pageCount={Math.max(1, Math.ceil(tasks.length / 10))} total={tasks.length} noun="tugas" pageSize={10} onPage={setTasksPage} />
+        </div>
       )}
 
       {tab === "logs" && (
+        <div className="space-y-4">
         <Card className="space-y-2">
           {logs.length === 0 ? (
             <p className="py-6 text-center text-sm text-text-muted">Belum ada log run untuk agent ini.</p>
-          ) : logs.map((ev, i) => (
+          ) : logs.slice((logsPage - 1) * 20, logsPage * 20).map((ev, i) => (
             <div key={`${ev.run_id}-${ev.sequence_no}-${i}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border pb-2 text-[13px] last:border-0">
               <span className="text-text-muted">{fmtDate(ev.created_at)}</span>
               <span className="font-semibold capitalize text-text">{ev.event_type.replace(/_/g, " ")}</span>
@@ -547,6 +555,8 @@ export function AgentDetail() {
             </div>
           ))}
         </Card>
+        <Pagination page={logsPage} pageCount={Math.max(1, Math.ceil(logs.length / 20))} total={logs.length} noun="event log" pageSize={20} onPage={setLogsPage} />
+        </div>
       )}
 
       {tab === "metrics" && (

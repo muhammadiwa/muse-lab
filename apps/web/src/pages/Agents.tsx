@@ -6,11 +6,16 @@ import {
 import { api, type Account, type Agent, type AgentVersion } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
-import { Button, Card, Modal, StatusPill } from "../components/ui";
+import { Button, Card, Modal, Pagination, StatusPill } from "../components/ui";
 
-const PER_PAGE = 6;
+const PAGE_SIZES = [6, 12, 24];
 
 const ONLINE = new Set(["ready", "idle", "busy"]);
+
+function fmtDate(iso?: string): string {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
 
 export function Agents() {
   const { workspace } = useSession();
@@ -22,6 +27,7 @@ export function Agents() {
   const [filter, setFilter] = useState<"all" | "online" | "paused" | "draft">("all");
   const [view, setView] = useState<"grid" | "table">("grid");
   const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(6);
 
   const [bindFor, setBindFor] = useState<Agent | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
@@ -46,8 +52,13 @@ export function Agents() {
     return list;
   }, [agents, q, filter]);
 
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
-  const paged = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / perPage));
+  const paged = filtered.slice((page - 1) * perPage, page * perPage);
+
+  // Keep the current page valid when filters, search, or page size
+  // shrink the result set underneath it.
+  useEffect(() => { setPage(1); }, [filter, q, perPage]);
+  useEffect(() => { if (page > pageCount) setPage(pageCount); }, [page, pageCount]);
 
   async function publish(agent: Agent) {
     setError("");
@@ -116,12 +127,14 @@ export function Agents() {
       </div>
 
       {paged.length === 0 ? (
-        <Card className="mt-4 py-12 text-center text-sm text-text-muted">Belum ada agent. Klik "Buat Agent" untuk memulai.</Card>
+        <Card className="mt-4 py-12 text-center text-sm text-text-muted">
+          {agents.length === 0 ? "Belum ada agent. Klik \"Buat Agent\" untuk memulai." : "Tidak ada agent yang cocok dengan filter saat ini."}
+        </Card>
       ) : view === "table" ? (
         <Card className="mt-4 overflow-x-auto p-0">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-[11px] uppercase text-text-muted"><tr>
-              <th className="px-4 py-3">Agent</th><th className="px-4 py-3">Role</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Akun</th><th className="px-4 py-3">Aksi</th>
+              <th className="px-4 py-3">Agent</th><th className="px-4 py-3">Role</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Akun</th><th className="px-4 py-3">Terakhir Aktif</th><th className="px-4 py-3">Aksi</th>
             </tr></thead>
             <tbody>
               {paged.map((a) => (
@@ -136,8 +149,9 @@ export function Agents() {
                     </div>
                   </td>
                   <td className="px-4 py-3 text-text-muted">{a.role_key ?? "—"}</td>
-                  <td className="px-4 py-3"><StatusPill status={a.status} /></td>
+                  <td className="px-4 py-3"><StatusPill status={a.presence ?? a.status} /></td>
                   <td className="px-4 py-3 text-text-muted">{a.account_label ?? "belum di-bind"}</td>
+                  <td className="px-4 py-3 whitespace-nowrap text-[13px] text-text-muted">{a.last_heartbeat_at ? fmtDate(a.last_heartbeat_at) : "—"}</td>
                   <td className="px-4 py-3">
                     <div className="flex gap-1">
                       {a.status === "disabled" ? (
@@ -163,7 +177,7 @@ export function Agents() {
             <Card key={a.id} className="flex flex-col p-4">
               <div className="flex items-start justify-between gap-2">
                 <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-100 text-sm font-bold text-brand-800">{a.display_name.slice(0, 1).toUpperCase()}</span>
-                <StatusPill status={a.status} />
+                <StatusPill status={a.presence ?? a.status} />
               </div>
               <button type="button" onClick={() => navigate(`/agents/${a.id}`)} className="mt-3 cursor-pointer text-left">
                 <h3 className="text-[15px] font-bold text-text hover:text-brand-700">{a.display_name}</h3>
@@ -178,7 +192,10 @@ export function Agents() {
                 <p className="flex items-center gap-1.5"><Bot className="h-3.5 w-3.5" /> Sesi: <span className="font-semibold capitalize text-text">{a.presence ?? a.status}</span></p>
                 <p className="flex items-center gap-1.5"><Link2 className="h-3.5 w-3.5" /> Akun: <span className="font-semibold text-text">{a.account_label ?? "belum di-bind"}</span></p>
               </div>
-              <p className="mt-2 text-[11px] text-text-muted">MCP: belum ada (M4)</p>
+              <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
+                {a.last_heartbeat_at ? `Heartbeat terakhir ${fmtDate(a.last_heartbeat_at)}` : "Belum ada heartbeat"}
+                {a.created_at ? ` · Dibuat ${fmtDate(a.created_at)}` : ""}
+              </p>
               <div className="mt-auto flex gap-1.5 pt-4">
                 {a.status === "disabled" ? (
                   <IconBtn title="Resume" onClick={() => void setStatus(a, "ready")}><Play className="h-4 w-4" /></IconBtn>
@@ -195,13 +212,18 @@ export function Agents() {
         </div>
       )}
 
-      {filtered.length > PER_PAGE && (
-        <div className="mt-5 flex items-center justify-between text-[13px] text-text-muted">
-          <span>Menampilkan {(page - 1) * PER_PAGE + 1}–{Math.min(page * PER_PAGE, filtered.length)} dari {filtered.length} agent</span>
-          <div className="flex gap-1">
-            <button type="button" onClick={() => setPage((p) => Math.max(1, p - 1))} className="cursor-pointer rounded-md border border-border px-3 py-1.5 disabled:opacity-40" disabled={page === 1}>Sebelumnya</button>
-            <button type="button" onClick={() => setPage((p) => Math.min(pageCount, p + 1))} className="cursor-pointer rounded-md border border-border px-3 py-1.5 disabled:opacity-40" disabled={page === pageCount}>Berikutnya</button>
-          </div>
+      {filtered.length > 0 && (
+        <div className="mt-5">
+          <Pagination
+            page={page}
+            pageCount={pageCount}
+            total={filtered.length}
+            noun="agent"
+            pageSize={perPage}
+            pageSizeOptions={PAGE_SIZES}
+            onPage={setPage}
+            onPageSize={(n) => setPerPage(n)}
+          />
         </div>
       )}
 

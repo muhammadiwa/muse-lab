@@ -27,6 +27,7 @@ type agentResponse struct {
 	ActiveVersion   *string    `json:"active_version_id,omitempty"`
 	AccountLabel    *string    `json:"account_label,omitempty"`
 	CapacityPercent *int       `json:"capacity_percent,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 func toAgentResponse(a *domain.Agent) agentResponse {
@@ -39,6 +40,7 @@ func toAgentResponse(a *domain.Agent) agentResponse {
 		Status:          string(a.Status),
 		Presence:        string(a.Presence(time.Now())),
 		LastHeartbeatAt: a.LastHeartbeatAt,
+		CreatedAt:       a.CreatedAt,
 	}
 	if a.ActiveVersionID != nil {
 		v := a.ActiveVersionID.String()

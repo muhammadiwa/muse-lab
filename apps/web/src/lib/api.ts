@@ -185,6 +185,7 @@ export interface Agent {
   active_version_id?: string;
   account_label?: string;
   capacity_percent?: number;
+  created_at?: string;
 }
 
 export interface AgentVersion {
