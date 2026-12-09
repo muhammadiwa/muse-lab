@@ -76,11 +76,19 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 			ResourceType: "task_run", ResourceID: run.ID.String(), Result: "failed",
 			TraceID: run.TraceID.String(), Metadata: map[string]any{"error_code": code},
 		})
+		u.afterRunFailed(ctx, run)
 		return nil
 	}
 
 	if run.Attempt > runMaxAttempts {
 		return fail("attempts_exhausted", "")
+	}
+	// Parent gate (EP-06): chained orchestration stages wait for their
+	// parent run to reach a terminal state before executing.
+	if run.ParentRunID != nil {
+		if parent, perr := u.runtime.GetRun(ctx, run.WorkspaceID, *run.ParentRunID); perr == nil && !parent.Status.IsTerminal() {
+			return u.runtime.RequeueRun(ctx, run.WorkspaceID, run.ID, owner)
+		}
 	}
 	ctx = WithTraceID(ctx, run.TraceID.String())
 	version, err := u.agents.Version(ctx, run.WorkspaceID, run.AgentVersionID)
@@ -231,7 +239,25 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 			}
 		}
 	}
-	built := buildContext(version, run.AgentID, task.Input, skillRefs)
+	effectiveInput := task.Input
+	if run.ParentRunID != nil {
+		if parent, perr := u.runtime.GetRun(ctx, run.WorkspaceID, *run.ParentRunID); perr == nil {
+			effectiveInput = make(map[string]any, len(task.Input)+1)
+			for k, v := range task.Input {
+				effectiveInput[k] = v
+			}
+			note := parentOutcomeNote(parent)
+			if promptStr, _ := effectiveInput["prompt"].(string); strings.TrimSpace(promptStr) != "" {
+				effectiveInput["prompt"] = promptStr + "\n\n" + note
+			} else {
+				effectiveInput["prompt"] = note
+			}
+		}
+	}
+	built := buildContext(version, run.AgentID, effectiveInput, skillRefs)
+	if run.ParentRunID != nil {
+		built.Snapshot["parent_run_id"] = run.ParentRunID.String()
+	}
 	if strings.TrimSpace(built.UserPrompt) == "" {
 		return fail("empty_input", "")
 	}
@@ -526,5 +552,6 @@ func (u *RuntimeUseCase) succeedRun(ctx context.Context, owner string, run *doma
 		ResourceType: "task_run", ResourceID: run.ID.String(), Result: "success",
 		TraceID: run.TraceID.String(), Metadata: map[string]any{"events": len(events)},
 	})
+	u.afterRunSucceeded(ctx, run)
 	return nil
 }

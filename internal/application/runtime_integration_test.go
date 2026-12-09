@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -262,7 +263,7 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 	toolProv := &toolScriptProvider{Adapter: mock.New()}
 	agents := NewAgentUseCase(store, store, store, v, audit, mock.New(), slow, flaky, perm, nocancel, toolProv)
 	accounts := NewAccountUseCase(store, store, store, v, mock.New(), audit, slow, flaky, perm, nocancel, toolProv)
-	runtimeSvc := NewRuntimeUseCase(store, agents, store, store, audit, log)
+	runtimeSvc := NewRuntimeUseCase(store, agents, store, store, store, audit, log)
 	echoH := &recordingHandler{}
 	guardedH := &recordingHandler{}
 	fetchH := &recordingHandler{}
@@ -1404,6 +1405,422 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 		}
 		if !okSec {
 			t.Fatalf("cross-workspace section never parked")
+		}
+	}
+
+	// --- EP-06 (S601-S604): rooms, validated mentions, relay, orchestration ---
+	makeMockAgent := func(name, persona string) (*domain.Agent, *domain.AgentVersion) {
+		a, ver := makeAgent(name, persona, "mock", nil)
+		acc := &domain.MuseAccount{
+			ID: uuid.New(), WorkspaceID: wsID, ProviderKey: "mock",
+			Label: "ep06-" + name + "-" + suffix, ConnectionStatus: domain.ConnConnected,
+			CreatedBy: &userID,
+		}
+		if err := store.CreateAccount(ctx, acc); err != nil {
+			t.Fatalf("ep06 fixture account %s: %v", name, err)
+		}
+		if err := agents.SetBindings(ctx, wsID, a.ID, []BindingInput{
+			{AccountID: acc.ID, Role: domain.BindingPrimary},
+		}); err != nil {
+			t.Fatalf("ep06 fixture bind %s: %v", name, err)
+		}
+		return a, ver
+	}
+	memberInputs := func(list ...*domain.Agent) []RoomMemberInput {
+		out := make([]RoomMemberInput, 0, len(list))
+		for _, a := range list {
+			out = append(out, RoomMemberInput{AgentID: a.ID.String(), Role: "member"})
+		}
+		return out
+	}
+	epAgA, _ := makeMockAgent("ep06alpha", "EP06 Alpha")
+	epAgB, _ := makeMockAgent("ep06beta", "EP06 Beta")
+	epAgC, _ := makeMockAgent("ep06gamma", "EP06 Gamma")
+	epAgD, _ := makeMockAgent("ep06delta", "EP06 Delta")
+	epAgFail, _ := makeMockAgent("ep06revfail", "EP06 RevFail")
+	// Swap the failing reviewer's provider to the always-unauthorized mock
+	// by publishing a permfail version instead of the mock one.
+	{
+		ver, err := agents.CreateVersion(ctx, CreateVersionInput{
+			WorkspaceID: wsID, UserID: userID, AgentID: epAgFail.ID,
+			PersonaName: "EP06 RevFail", SystemInstruction: "sys", ProviderKey: "permfail",
+		})
+		if err != nil {
+			t.Fatalf("ep06 revfail version: %v", err)
+		}
+		if err := agents.Publish(ctx, wsID, userID, epAgFail.ID, ver.ID); err != nil {
+			t.Fatalf("ep06 revfail publish: %v", err)
+		}
+		acc, err := accounts.Connect(ctx, ConnectAccountInput{
+			WorkspaceID: wsID, UserID: userID, ProviderKey: "permfail",
+			Credential: "ep06-credential-" + uuid.NewString(),
+		})
+		if err != nil {
+			t.Fatalf("ep06 revfail connect: %v", err)
+		}
+		if _, err := accounts.HealthCheck(ctx, wsID, acc.ID); err != nil {
+			t.Fatalf("ep06 revfail health: %v", err)
+		}
+		if err := agents.SetBindings(ctx, wsID, epAgFail.ID, []BindingInput{
+			{AccountID: acc.ID, Role: domain.BindingPrimary},
+		}); err != nil {
+			t.Fatalf("ep06 revfail bind: %v", err)
+		}
+	}
+	epAgOut, _ := makeMockAgent("ep06outsider", "EP06 Outsider")
+
+	// S601: room create with members.
+	rm6, rmMembers, err := runtimeSvc.CreateRoom(ctx, CreateRoomInput{
+		WorkspaceID: wsID, UserID: userID, Name: "EP06 Room " + suffix,
+		MemberAgentIDs: []uuid.UUID{epAgA.ID, epAgB.ID, epAgC.ID, epAgD.ID},
+	})
+	if err != nil {
+		t.Fatalf("ep06 create room: %v", err)
+	}
+	if len(rmMembers) != 4 {
+		t.Fatalf("ep06 room members = %d, want 4", len(rmMembers))
+	}
+
+	// S602: validated mention dispatches exactly the mentioned agent.
+	{
+		res, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID,
+			Body: "@ep06alpha tolong kerjakan ini",
+		})
+		if err != nil {
+			t.Fatalf("ep06 mention post: %v", err)
+		}
+		if res.Task == nil || len(res.Runs) != 1 || res.Runs[0].AgentID != epAgA.ID {
+			t.Fatalf("ep06 mention dispatch = %+v, want single run for alpha", res)
+		}
+		if got := fmt.Sprint(res.Message.Metadata["mentioned_agent_ids"]); got == "" || !strings.Contains(got, epAgA.ID.String()) {
+			t.Fatalf("ep06 mention metadata = %v, want alpha id", res.Message.Metadata)
+		}
+		d := waitDone(res.Runs[0].ID, "w-ep06-mention")
+		if d.Run.Status != domain.RunSucceeded {
+			t.Fatalf("ep06 mention run status = %s, want succeeded", d.Run.Status)
+		}
+	}
+
+	// S602: unresolved mention is recorded and never dispatched.
+	{
+		res, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID,
+			Body: "@ghostagentxyz halo ada?",
+		})
+		if err != nil {
+			t.Fatalf("ep06 unresolved post: %v", err)
+		}
+		if res.Task != nil || len(res.Runs) != 0 {
+			t.Fatalf("ep06 unresolved dispatch = %+v, want no task/runs", res)
+		}
+		if res.Message.Status != "sent" {
+			t.Fatalf("ep06 unresolved message status = %s, want sent", res.Message.Status)
+		}
+		if got := fmt.Sprint(res.Message.Metadata["mention_unresolved"]); !strings.Contains(got, "ghostagentxyz") {
+			t.Fatalf("ep06 unresolved metadata = %v, want ghostagentxyz recorded", res.Message.Metadata)
+		}
+	}
+
+	// S602: explicit target that is not an active member is rejected.
+	if _, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+		WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID,
+		Body:           "langsung saja",
+		TargetAgentIDs: []uuid.UUID{epAgFail.ID},
+	}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("ep06 non-member target err = %v, want ErrInvalidInput", err)
+	}
+
+	// S604: @team broadcast fans out to all active members in parallel.
+	{
+		res, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID,
+			Body: "@team kerjakan bersama-sama",
+		})
+		if err != nil {
+			t.Fatalf("ep06 team post: %v", err)
+		}
+		if res.Task == nil || len(res.Runs) != 4 {
+			t.Fatalf("ep06 team dispatch runs = %d, want 4", len(res.Runs))
+		}
+		if res.Task.ExecutionMode != domain.ExecParallel {
+			t.Fatalf("ep06 team mode = %s, want parallel", res.Task.ExecutionMode)
+		}
+		seenAgents := map[uuid.UUID]bool{}
+		for _, run := range res.Runs {
+			seenAgents[run.AgentID] = true
+			d := waitDone(run.ID, "w-ep06-team")
+			if d.Run.Status != domain.RunSucceeded {
+				t.Fatalf("ep06 team run %s status = %s, want succeeded", run.AgentID, d.Run.Status)
+			}
+		}
+		for _, a := range []*domain.Agent{epAgA, epAgB, epAgC, epAgD} {
+			if !seenAgents[a.ID] {
+				t.Fatalf("ep06 team missing agent %s", a.DisplayName)
+			}
+		}
+		summary, err := runtimeSvc.OrchestrationSummary(ctx, wsID, res.Task.ID)
+		if err != nil {
+			t.Fatalf("ep06 summary: %v", err)
+		}
+		if summary.Mode != domain.ExecParallel || !summary.AllTerminal || len(summary.Children) != 4 {
+			t.Fatalf("ep06 summary = mode %s terminal %v children %d, want parallel/true/4",
+				summary.Mode, summary.AllTerminal, len(summary.Children))
+		}
+		for _, name := range []string{"ep06alpha", "ep06beta", "ep06gamma", "ep06delta"} {
+			if !strings.Contains(summary.Summary, name) || !strings.Contains(summary.Summary, "succeeded") {
+				t.Fatalf("ep06 summary missing %s: %q", name, summary.Summary)
+			}
+		}
+	}
+
+	// S601: removing members deactivates them as mention targets.
+	{
+		members, err := runtimeSvc.SetRoomMembers(ctx, wsID, userID, rm6.ID,
+			memberInputs(epAgA, epAgB))
+		if err != nil {
+			t.Fatalf("ep06 set members: %v", err)
+		}
+		active := map[uuid.UUID]bool{}
+		for _, m := range members {
+			active[m.AgentID] = m.IsActive
+		}
+		if !active[epAgA.ID] || !active[epAgB.ID] || active[epAgC.ID] || active[epAgD.ID] {
+			t.Fatalf("ep06 membership after removal = %v, want A/B active C/D inactive", active)
+		}
+		res, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID,
+			Body: "@ep06gamma masih di sini?",
+		})
+		if err != nil {
+			t.Fatalf("ep06 removed mention post: %v", err)
+		}
+		if res.Task != nil || len(res.Runs) != 0 {
+			t.Fatalf("ep06 removed-agent mention dispatched %+v, want no dispatch", res)
+		}
+		if _, err := runtimeSvc.SetRoomMembers(ctx, wsID, userID, rm6.ID,
+			memberInputs(epAgA, epAgB, epAgC, epAgD, epAgFail)); err != nil {
+			t.Fatalf("ep06 re-add members: %v", err)
+		}
+	}
+
+	// S604: sequential review chains stage 2 on the sanitized stage-1 result.
+	{
+		res, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID,
+			Body:           "susun rencana rilis",
+			TargetAgentIDs: []uuid.UUID{epAgA.ID, epAgB.ID},
+			ExecutionMode:  string(domain.ExecSequentialReview),
+		})
+		if err != nil {
+			t.Fatalf("ep06 sequential post: %v", err)
+		}
+		if len(res.Runs) != 2 {
+			t.Fatalf("ep06 sequential runs = %d, want 2", len(res.Runs))
+		}
+		if res.Runs[1].ParentRunID == nil || *res.Runs[1].ParentRunID != res.Runs[0].ID {
+			t.Fatalf("ep06 sequential reviewer parent = %v, want stage1 run", res.Runs[1].ParentRunID)
+		}
+		d1 := waitDone(res.Runs[0].ID, "w-ep06-seq1")
+		d2 := waitDone(res.Runs[1].ID, "w-ep06-seq2")
+		if d1.Run.Status != domain.RunSucceeded || d2.Run.Status != domain.RunSucceeded {
+			t.Fatalf("ep06 sequential statuses = %s/%s, want succeeded/succeeded", d1.Run.Status, d2.Run.Status)
+		}
+		if d2.Run.ResultSummary == nil || !strings.Contains(*d2.Run.ResultSummary, "Hasil tahap sebelumnya") || !strings.Contains(*d2.Run.ResultSummary, "EP06 Alpha") {
+			t.Fatalf("ep06 reviewer result missing sanitized stage-1 injection: %v", d2.Run.ResultSummary)
+		}
+		// Message status flips in the worker hook after the run commits, so
+		// poll briefly instead of asserting the instant a run is terminal.
+		msgStatus := ""
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+			msg, err := runtimeSvc.rooms.GetMessage(ctx, wsID, rm6.ID, res.Message.ID)
+			if err == nil {
+				msgStatus = msg.Status
+				if msgStatus == "completed" {
+					break
+				}
+			}
+			_, _ = runtimeSvc.ProcessNext(ctx, "w-ep06-seq-poll")
+			time.Sleep(100 * time.Millisecond)
+		}
+		if msgStatus != "completed" {
+			t.Fatalf("ep06 sequential message status = %q, want completed", msgStatus)
+		}
+	}
+
+	// S604: a permanently failing reviewer spawns at most 2 revisions.
+	{
+		res, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID,
+			Body:           "rencana yang review-nya selalu gagal",
+			TargetAgentIDs: []uuid.UUID{epAgC.ID, epAgFail.ID},
+			ExecutionMode:  string(domain.ExecSequentialReview),
+		})
+		if err != nil {
+			t.Fatalf("ep06 bounded post: %v", err)
+		}
+		var runs []domain.TaskRun
+		deadline := time.Now().Add(180 * time.Second)
+		for {
+			runs, err = store.ListRunsByTask(ctx, wsID, res.Task.ID)
+			if err != nil {
+				t.Fatalf("ep06 bounded list runs: %v", err)
+			}
+			allTerminal := len(runs) > 0
+			for _, r := range runs {
+				if !r.Status.IsTerminal() {
+					allTerminal = false
+				}
+			}
+			if allTerminal && len(runs) >= 6 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("ep06 bounded review stuck: %d runs, statuses %v", len(runs), runs)
+			}
+			_, _ = runtimeSvc.ProcessNext(ctx, "w-ep06-rev")
+			time.Sleep(100 * time.Millisecond)
+		}
+		stage1Runs, reviewerRuns := 0, 0
+		for _, r := range runs {
+			switch r.AgentID {
+			case epAgC.ID:
+				stage1Runs++
+				if r.Status != domain.RunSucceeded {
+					t.Fatalf("ep06 bounded stage1 run status = %s, want succeeded", r.Status)
+				}
+			case epAgFail.ID:
+				reviewerRuns++
+				if r.Status == domain.RunSucceeded {
+					t.Fatal("ep06 bounded reviewer run succeeded, want failed")
+				}
+			}
+		}
+		if len(runs) != 6 || stage1Runs != 3 || reviewerRuns != 3 {
+			t.Fatalf("ep06 bounded totals = %d runs (stage1 %d reviewer %d), want 6 (3/3)",
+				len(runs), stage1Runs, reviewerRuns)
+		}
+		msgStatus := ""
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+			msg, err := runtimeSvc.rooms.GetMessage(ctx, wsID, rm6.ID, res.Message.ID)
+			if err == nil {
+				msgStatus = msg.Status
+				if msgStatus == "failed" {
+					break
+				}
+			}
+			_, _ = runtimeSvc.ProcessNext(ctx, "w-ep06-rev-poll")
+			time.Sleep(100 * time.Millisecond)
+		}
+		if msgStatus != "failed" {
+			t.Fatalf("ep06 bounded message status = %q, want failed", msgStatus)
+		}
+	}
+
+	// S603: A2A relay happy path + dedupe + policy rejections.
+	{
+		epCorr := uuid.New()
+		msgID := uuid.New()
+		in := PostRelayInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID, MessageID: msgID,
+			CorrelationID: &epCorr, SenderAgentID: epAgA.ID, RecipientAgentID: epAgB.ID,
+			Intent: "delegate", HopCount: 1, TTLSeconds: 600,
+			Payload: map[string]any{"body": "tolong review hasilmu"},
+		}
+		res, err := runtimeSvc.PostRelay(ctx, in)
+		if err != nil {
+			t.Fatalf("ep06 relay: %v", err)
+		}
+		if res.Relay.Status != "dispatched" || res.Run == nil || res.Run.AgentID != epAgB.ID {
+			t.Fatalf("ep06 relay = %+v run %+v, want dispatched to beta", res.Relay, res.Run)
+		}
+		d := waitDone(res.Run.ID, "w-ep06-relay")
+		if d.Run.Status != domain.RunSucceeded {
+			t.Fatalf("ep06 relay run status = %s, want succeeded", d.Run.Status)
+		}
+		dup, err := runtimeSvc.PostRelay(ctx, in)
+		if err != nil {
+			t.Fatalf("ep06 relay dedupe: %v", err)
+		}
+		if !dup.Deduped || dup.Relay.ID != res.Relay.ID {
+			t.Fatalf("ep06 relay dedupe = %+v, want original record", dup.Relay)
+		}
+		taskRuns, err := store.ListRunsByTask(ctx, wsID, res.Task.ID)
+		if err != nil || len(taskRuns) != 1 {
+			t.Fatalf("ep06 relay task runs = %d err=%v, want exactly 1 after dedupe", len(taskRuns), err)
+		}
+
+		rejectWith := func(mut func(*PostRelayInput)) *domain.RoomRelay {
+			bad := in
+			bad.MessageID = uuid.New()
+			bad.CorrelationID = func() *uuid.UUID { c := uuid.New(); return &c }()
+			bad.HopCount = 1
+			bad.TTLSeconds = 600
+			bad.Payload = map[string]any{"body": "x"}
+			mut(&bad)
+			r, err := runtimeSvc.PostRelay(ctx, bad)
+			if err != nil {
+				t.Fatalf("ep06 relay reject case: %v", err)
+			}
+			return r.Relay
+		}
+		checkReject := func(label string, relay *domain.RoomRelay, wantReason string) {
+			if relay.Status != "rejected" || relay.Reason == nil || *relay.Reason != wantReason {
+				t.Fatalf("ep06 relay %s = status %s reason %v, want rejected/%s", label, relay.Status, relay.Reason, wantReason)
+			}
+		}
+		checkReject("hop limit", rejectWith(func(b *PostRelayInput) { b.HopCount = 99 }), "hop_limit_exceeded")
+		checkReject("ttl", rejectWith(func(b *PostRelayInput) { b.TTLSeconds = 0 }), "ttl_expired")
+		secretRelay := rejectWith(func(b *PostRelayInput) {
+			b.Payload = map[string]any{"body": "x", "api_key": "abc"}
+		})
+		checkReject("secret", secretRelay, "secret_in_payload")
+		if secretRelay.Payload != nil {
+			t.Fatalf("ep06 relay secret payload retained: %v", secretRelay.Payload)
+		}
+		checkReject("escalation", rejectWith(func(b *PostRelayInput) {
+			b.Payload = map[string]any{"body": "x", "requested_permission": "owner"}
+		}), "permission_escalation")
+		checkReject("non-member", rejectWith(func(b *PostRelayInput) {
+			b.SenderAgentID = epAgOut.ID
+		}), "not_room_member")
+		// Loop: same correlation chain, back to the original sender.
+		loop, err := runtimeSvc.PostRelay(ctx, PostRelayInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID, MessageID: uuid.New(),
+			CorrelationID: &epCorr, SenderAgentID: epAgB.ID, RecipientAgentID: epAgA.ID,
+			Intent: "delegate", HopCount: 2, TTLSeconds: 600,
+			Payload: map[string]any{"body": "balik lagi"},
+		})
+		if err != nil {
+			t.Fatalf("ep06 relay loop: %v", err)
+		}
+		checkReject("loop", loop.Relay, "loop_detected")
+	}
+
+	// S601: cursor pagination over the room timeline, then archive gate.
+	{
+		page1, cursor, err := runtimeSvc.ListMessages(ctx, wsID, rm6.ID, "", 2)
+		if err != nil || len(page1) != 2 || cursor == "" {
+			t.Fatalf("ep06 page1 = %d cursor %q err=%v, want 2 + cursor", len(page1), cursor, err)
+		}
+		page2, _, err := runtimeSvc.ListMessages(ctx, wsID, rm6.ID, cursor, 2)
+		if err != nil || len(page2) == 0 {
+			t.Fatalf("ep06 page2 = %d err=%v, want non-empty", len(page2), err)
+		}
+		if page1[0].ID == page2[0].ID {
+			t.Fatal("ep06 pagination overlapped pages")
+		}
+		events, err := runtimeSvc.ListRoomActivity(ctx, wsID, rm6.ID, 5)
+		if err != nil || len(events) == 0 {
+			t.Fatalf("ep06 room activity = %d err=%v, want events", len(events), err)
+		}
+		if err := runtimeSvc.ArchiveRoom(ctx, wsID, userID, rm6.ID); err != nil {
+			t.Fatalf("ep06 archive room: %v", err)
+		}
+		if _, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID, Body: "halo?",
+		}); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("ep06 post to archived room err = %v, want ErrConflict", err)
 		}
 	}
 

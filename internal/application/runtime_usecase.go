@@ -28,6 +28,7 @@ type RuntimeUseCase struct {
 
 	approvals ports.ApprovalRepository
 	tools     ports.ToolPolicyRepository
+	rooms     ports.RoomRepository
 
 	toolMu       sync.RWMutex
 	toolHandlers map[string]ports.ToolHandler
@@ -38,12 +39,13 @@ func NewRuntimeUseCase(
 	agents *AgentUseCase,
 	approvals ports.ApprovalRepository,
 	tools ports.ToolPolicyRepository,
+	rooms ports.RoomRepository,
 	audit *AuditService,
 	log *slog.Logger,
 ) *RuntimeUseCase {
 	return &RuntimeUseCase{
 		runtime: runtime, agents: agents, audit: audit, log: log,
-		approvals: approvals, tools: tools,
+		approvals: approvals, tools: tools, rooms: rooms,
 		tickets:      NewWSTicketService(30 * time.Second),
 		toolHandlers: make(map[string]ports.ToolHandler),
 	}
@@ -103,6 +105,7 @@ type SubmitTaskInput struct {
 	WorkspaceID    uuid.UUID
 	UserID         uuid.UUID
 	AgentID        uuid.UUID
+	RoomID         *uuid.UUID
 	Title          string
 	Description    string
 	Input          map[string]any
@@ -160,6 +163,7 @@ func (u *RuntimeUseCase) SubmitTask(ctx context.Context, in SubmitTaskInput) (*d
 	task := &domain.Task{
 		ID:              taskID,
 		WorkspaceID:     in.WorkspaceID,
+		RoomID:          in.RoomID,
 		Title:           title,
 		Description:     nilIfEmpty(in.Description),
 		Input:           in.Input,
