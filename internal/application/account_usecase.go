@@ -211,27 +211,6 @@ func (u *AccountUseCase) HealthCheck(ctx context.Context, workspaceID, id uuid.U
 	return acc, nil
 }
 
-// Disable blocks new dispatch by moving the account to disconnected.
-func (u *AccountUseCase) Disable(ctx context.Context, workspaceID, userID, id uuid.UUID) error {
-	acc, err := u.accounts.GetAccount(ctx, workspaceID, id)
-	if err != nil {
-		return err
-	}
-	if !acc.ConnectionStatus.CanTransition(domain.ConnDisconnected) {
-		return domain.ErrConflict
-	}
-	if err := u.accounts.UpdateAccountStatus(ctx, workspaceID, id, domain.ConnDisconnected, nil, nil); err != nil {
-		return err
-	}
-	u.audit.Record(ctx, &ports.AuditEvent{
-		WorkspaceID: &workspaceID,
-		ActorType:   "user", ActorID: userID.String(), Action: "account.disabled",
-		ResourceType: "account", ResourceID: id.String(), Result: "success",
-		TraceID: TraceIDFrom(ctx),
-	})
-	return nil
-}
-
 // Reconnect re-validates an existing account against the provider and updates
 // its identity, status, and quota in the database. When newCredential is
 // provided, it replaces the encrypted secret in the vault first (e.g. after a
@@ -398,85 +377,13 @@ func (u *AccountUseCase) Disconnect(ctx context.Context, workspaceID, userID, id
 	return nil
 }
 
-// Rotate replaces the stored credential with a new one (re-encrypted) and
-// re-validates the account connection against the provider.
-func (u *AccountUseCase) Rotate(ctx context.Context, workspaceID, userID, id uuid.UUID, newCredential string) (*domain.MuseAccount, error) {
-	acc, err := u.accounts.GetAccount(ctx, workspaceID, id)
-	if err != nil {
-		return nil, err
-	}
-	if acc.SecretRefID == nil {
-		return nil, domain.ErrNotFound
-	}
-	if strings.TrimSpace(newCredential) == "" {
-		return nil, domain.ErrInvalidInput
-	}
-	provider, err := u.providerFor(acc.ProviderKey)
-	if err != nil {
-		return nil, err
-	}
-	meta, cerr := provider.Connect(ctx, ports.ConnectInput{
-		ProviderKey: acc.ProviderKey, Credential: newCredential,
-	})
-	if cerr != nil {
-		return nil, cerr
-	}
-
-	ct, wk, err := u.vault.Encrypt([]byte(newCredential))
-	if err != nil {
-		return nil, err
-	}
-	if err := u.secrets.UpdateSecretValue(ctx, *acc.SecretRefID, ct, wk, u.vault.Fingerprint(), maskHint(newCredential)); err != nil {
-		return nil, err
-	}
-
-	if meta.ExternalSubjectHash != nil || meta.DisplayIdentity != nil {
-		_ = u.accounts.UpdateAccountConnection(ctx, workspaceID, id, meta.ExternalSubjectHash, meta.DisplayIdentity, nil)
-		if meta.ExternalSubjectHash != nil {
-			acc.ExternalSubjectHash = meta.ExternalSubjectHash
-		}
-		if meta.DisplayIdentity != nil {
-			acc.DisplayIdentity = meta.DisplayIdentity
-		}
-	}
-
-	status, errCode, quota, health := u.runHealthCheck(ctx, provider, acc, newCredential)
-	if !acc.ConnectionStatus.CanTransition(status) {
-		status = acc.ConnectionStatus
-	}
-	if err := u.accounts.UpdateAccountStatus(ctx, workspaceID, id, status, errCode, quota); err != nil {
-		return nil, err
-	}
-	acc.ConnectionStatus = status
-	acc.LastErrorCode = errCode
-	acc.QuotaSnapshot = quota
-	if health != nil && health.DisplayIdentity != nil {
-		_ = u.accounts.UpdateAccountConnection(ctx, workspaceID, id, nil, health.DisplayIdentity, nil)
-		acc.DisplayIdentity = health.DisplayIdentity
-	}
-	u.applyFetchedProfile(ctx, workspaceID, acc, health)
-
-	acc.HealthCheckedAt = nowPtr()
-	u.audit.Record(ctx, &ports.AuditEvent{
-		WorkspaceID: &workspaceID,
-		ActorType:   "user", ActorID: userID.String(), Action: "account.credential_rotated",
-		ResourceType: "account", ResourceID: id.String(), Result: "success",
-		TraceID: TraceIDFrom(ctx),
-	})
-	return acc, nil
-}
-
 // applyFetchedProfile persists provider-reported profile data. Label is
 // always the provider profile name when fetched; there is no manual label.
 func (u *AccountUseCase) applyFetchedProfile(ctx context.Context, workspaceID uuid.UUID, acc *domain.MuseAccount, health *ports.HealthResult) {
 	if health == nil {
 		return
 	}
-	var labelPtr, avatarPtr, emailPtr *string
-	if health.AvatarURL != nil && *health.AvatarURL != "" {
-		acc.AvatarURL = health.AvatarURL
-		avatarPtr = health.AvatarURL
-	}
+	var labelPtr, emailPtr *string
 	if health.ProfileName != nil && *health.ProfileName != "" {
 		acc.Label = *health.ProfileName
 		labelPtr = &acc.Label
@@ -485,8 +392,8 @@ func (u *AccountUseCase) applyFetchedProfile(ctx context.Context, workspaceID uu
 		acc.Email = health.Email
 		emailPtr = health.Email
 	}
-	if labelPtr != nil || avatarPtr != nil || emailPtr != nil {
-		_ = u.accounts.UpdateAccountProfile(ctx, workspaceID, acc.ID, labelPtr, avatarPtr, emailPtr)
+	if labelPtr != nil || emailPtr != nil {
+		_ = u.accounts.UpdateAccountProfile(ctx, workspaceID, acc.ID, labelPtr, emailPtr)
 	}
 }
 

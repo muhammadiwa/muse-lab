@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, PowerOff, Trash2 } from "lucide-react";
+import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, Trash2 } from "lucide-react";
 import { api, type Account, type AccountBinding, type AccountUsage, type ActivityItem } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
@@ -26,10 +26,7 @@ function authType(provider: string): string {
   return provider === "mock" ? "Mock Credential" : "Session Cookie";
 }
 
-function AccountAvatar({ acc, index }: { acc: Account; index: number }) {
-  if (acc.avatar_url) {
-    return <img src={acc.avatar_url} alt="" className="h-9 w-9 rounded-lg object-cover" />;
-  }
+function AccountInitials({ acc, index }: { acc: Account; index: number }) {
   return <span className={`flex h-9 w-9 items-center justify-center rounded-lg text-sm font-bold ${AVATAR_BG[index % AVATAR_BG.length]}`}>{acc.label.slice(0, 1).toUpperCase()}</span>;
 }
 
@@ -56,8 +53,6 @@ export function Accounts() {
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [open, setOpen] = useState(false);
   const [credential, setCredential] = useState("");
-  const [rotateOpen, setRotateOpen] = useState(false);
-  const [rotateCred, setRotateCred] = useState("");
   const [reconnectTarget, setReconnectTarget] = useState<Account | null>(null);
   const [reconnectCred, setReconnectCred] = useState("");
   const [busy, setBusy] = useState("");
@@ -121,7 +116,7 @@ export function Accounts() {
     finally { setBusy(""); }
   }
 
-  async function act(id: string, action: "health-check" | "reconnect" | "disconnect" | "disable") {
+  async function act(id: string, action: "health-check" | "reconnect" | "disconnect") {
     setError(""); setBusy(id + action);
     try {
       await api.post(`/accounts/${id}/${action}`);
@@ -129,19 +124,6 @@ export function Accounts() {
       load();
       if (selectedId === id && action !== "disconnect") loadDetail(id);
     } catch (err) { setError(err instanceof Error ? err.message : `Aksi ${action} gagal`); }
-    finally { setBusy(""); }
-  }
-
-  async function rotate(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selectedId) return;
-    setError(""); setBusy("rotate");
-    try {
-      const acc = await api.post<Account>(`/accounts/${selectedId}/rotate`, { credential: rotateCred });
-      setDetail(acc); setRotateOpen(false); setRotateCred("");
-      load();
-      loadDetail(selectedId);
-    } catch (err) { setError(err instanceof Error ? err.message : "Rotasi gagal"); }
     finally { setBusy(""); }
   }
 
@@ -198,7 +180,7 @@ export function Accounts() {
         <Kpi label="Total Akun" value={String(accounts.length)} right={<span className="text-[12px] text-text-muted">Pool Akun Muse</span>} />
         <Kpi label="Akun Aktif" value={String(activeCount)} right={<span className="rounded-full bg-brand-100 px-2 py-0.5 text-[11px] font-semibold text-brand-800">{onlinePct}% Online</span>} />
         <Kpi label="Agent Terhubung" value={String(totalAgents)} right={<span className="text-[12px] text-text-muted">Terdistribusi</span>} />
-        <Kpi label="Total Pemakaian" value={avgQuota == null ? "—" : `${avgQuota}%`} right={<span className="text-[12px] text-text-muted">rata-rata kuota</span>} />
+        <Kpi label="Rata-rata Kuota" value={avgQuota == null ? "—" : `${avgQuota}%`} right={<span className="text-[12px] text-text-muted">dari semua akun</span>} />
       </div>
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
@@ -220,7 +202,6 @@ export function Accounts() {
                 <th className="px-4 py-3 font-semibold">Email / Autentikasi</th>
                 <th className="px-4 py-3 font-semibold">Status</th>
                 <th className="px-4 py-3 font-semibold">Kuota</th>
-                <th className="px-4 py-3 font-semibold">Pemakaian</th>
                 <th className="px-4 py-3 font-semibold">Agent</th>
                 <th className="px-4 py-3 font-semibold">Aktivitas Terakhir</th>
                 <th className="px-4 py-3 font-semibold">Aksi</th>
@@ -231,7 +212,7 @@ export function Accounts() {
                 <tr key={a.id} onClick={() => { setSelectedId(a.id); setTab("overview"); }} className={`cursor-pointer border-b border-border last:border-0 ${selectedId === a.id ? "bg-brand-50" : "hover:bg-surface-muted/60"}`}>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
-                      <AccountAvatar acc={a} index={i} />
+                      <AccountInitials acc={a} index={i} />
                       <span className="font-bold text-text">{a.label}</span>
                     </div>
                   </td>
@@ -244,12 +225,16 @@ export function Accounts() {
                     {a.quota?.plan_label && <p className="font-semibold text-text">{a.quota.plan_label}</p>}
                     <p className="text-text">{a.quota?.text ?? a.quota?.plan_value ?? "—"}</p>
                     {a.quota?.plan_subtext && <p className="text-[11px] text-text-muted">{a.quota.plan_subtext}</p>}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
+                    <div className="mt-1.5 flex items-center gap-2">
                       <div className="h-1.5 w-24 rounded-full bg-surface-muted"><div className={`h-1.5 rounded-full ${(a.quota?.percent_used ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${a.quota?.percent_used ?? 0}%` }} /></div>
                       <span className="text-[12px] text-text-muted">{a.quota?.percent_used != null ? `${a.quota.percent_used}%` : a.quota?.state === "UNLIMITED" ? "∞" : "—"}</span>
                     </div>
+                    {a.quota?.extra_label && (
+                      <p className="mt-1.5 text-[12px] text-text-muted">
+                        <span className="font-semibold text-text">{a.quota.extra_label}:</span>{" "}
+                        {a.quota.extra_value ?? (a.quota.extra_used_percent != null ? `${a.quota.extra_used_percent}% used` : "")}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-text-muted">{a.bound_count} Agent</td>
                   <td className={`px-4 py-3 text-[13px] ${a.connection_status === "connected" ? "text-brand-700" : "text-text-muted"}`}>{relTime(a.health_checked_at)}</td>
@@ -272,7 +257,7 @@ export function Accounts() {
         <Card className="mt-4 p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
             <div className="flex items-center gap-3">
-              <AccountAvatar acc={detail} index={0} />
+              <AccountInitials acc={detail} index={0} />
               <h3 className="text-[16px] font-bold text-text">Detail Akun: {detail.label}</h3>
               <code className="rounded-md bg-surface-muted px-2 py-0.5 text-[11px] text-text-muted">acc_{detail.id.slice(0, 12)}</code>
             </div>
@@ -346,10 +331,6 @@ export function Accounts() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button variant="secondary" loading={busy === detail.id + "reconnect"} onClick={() => openReconnect(detail)}><RotateCw className="h-4 w-4" /> Reconnect</Button>
-                  <Button variant="secondary" onClick={() => setRotateOpen(true)}><Lock className="h-4 w-4" /> Rotasi Kredensial</Button>
-                  {detail.connection_status === "connected" && (
-                    <Button variant="secondary" loading={busy === detail.id + "disable"} onClick={() => act(detail.id, "disable")}><PowerOff className="h-4 w-4" /> Nonaktifkan</Button>
-                  )}
                   <Button variant="secondary" className="text-danger" onClick={() => unlink(detail.id)}><Link2Off className="h-4 w-4" /> Putuskan</Button>
                   <Button variant="secondary" className="text-danger" loading={busy === detail.id + "delete"} onClick={() => void removeAccount(detail.id)}><Trash2 className="h-4 w-4" /> Hapus</Button>
                 </div>
@@ -381,16 +362,6 @@ export function Accounts() {
             <p className="mt-1 text-[11px] text-text-muted">Backend memvalidasi langsung ke muse.ai/api/auth/check dan menyimpan cookie terenkripsi (envelope).</p>
           </div>
           <Button type="submit" loading={busy === "connect"} className="w-full">Hubungkan</Button>
-        </form>
-      </Modal>
-
-      <Modal open={rotateOpen} title="Rotasi Kredensial" onClose={() => setRotateOpen(false)}>
-        <form onSubmit={rotate} className="space-y-4">
-          <div>
-            <label htmlFor="rot-cred" className="mb-0.5 block text-[13px] font-semibold text-text">Kredensial baru</label>
-            <textarea id="rot-cred" value={rotateCred} onChange={(e) => setRotateCred(e.target.value)} rows={3} required className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
-          </div>
-          <Button type="submit" loading={busy === "rotate"} className="w-full">Rotasi</Button>
         </form>
       </Modal>
 

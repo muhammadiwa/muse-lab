@@ -210,7 +210,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main column */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col md:ml-[264px]">
-        <header className="sticky top-0 z-10 flex h-14 items-center gap-3 border-b border-border bg-surface px-5 sm:px-8">
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-border bg-surface px-5 sm:px-8">
           <p className="hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted sm:flex">
             AI AGENT PLATFORM
             <ChevronRight className="h-3 w-3" />
@@ -259,7 +259,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="relative min-w-0 flex-1">
-          <div className="relative z-10 p-5 sm:p-7">{children}</div>
+          <div className="relative p-5 sm:p-7">{children}</div>
         </main>
       </div>
     </div>

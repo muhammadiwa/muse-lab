@@ -558,3 +558,21 @@ QA report, root README), dokumen final per area dibaca pada katalog dan temuanny
 - Risiko tambahan: fase email menambah ~10 detik per health-check (batas timeout Go tetap 90 detik);
   struktur payload Accounts Center bisa berubah sewaktu-waktu; di Docker tanpa Node/Playwright email
   juga kosong diam-diam.
+
+## 18. Revisi: avatar dihapus, aturan email dikoreksi, kolom Pemakaian dilebur (2026-12-09)
+
+- Avatar dihapus total atas permintaan pemilik: tidak ada lagi field `avatar_url` di DTO/domain/repo,
+  kolom DB di-drop migrasi 0015, fetcher tidak lagi mengekstrak/mengirim avatar, UI memakai inisial
+  label saja. Respons akun juga lebih kecil (tidak ada lagi data URL 40KB per akun).
+- Aturan email bagian 17 SALAH dan sudah diganti. Aturan lama (pilih akun tertaut Facebook
+  `EntFacebookPerson`) mengambil alamat Gmail akun lain di perangkat yang sama. Bukti lapangan:
+  Accounts Center yang login di browser pemilik menunjukkan akun Meta `.forum` sebagai akun aktif
+  (foto profilnya avatar persona Muse), dan itulah pemilik akun Muse. Pencocokan hash piksel foto
+  profil payload terbukti tidak bisa dipakai (foto payload hanya inisial/siluet generik).
+  Aturan sekarang = aturan aplikasi referensi: kandidat `contact_point` valid pertama dalam urutan
+  payload setelah filter provider/prefiks-buruk/akun-tes. Verifikasi live: email berubah dari Gmail
+  lama ke alamat `.forum` yang benar, label tetap "Kacung".
+- Tabel Accounts: kolom "Pemakaian" dihapus (duplikat kolom "Kuota"). Bar persen pindah ke sel
+  Kuota, dan sel yang sama kini juga menampilkan Additional tokens (`extra_label`/`extra_value`,
+  mis. "0% used (1B tokens left)") bila provider melaporkannya. KPI "Total Pemakaian" diganti nama
+  menjadi "Rata-rata Kuota".

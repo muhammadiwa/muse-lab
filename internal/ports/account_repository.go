@@ -15,6 +15,6 @@ type AccountRepository interface {
 	ListAccounts(ctx context.Context, workspaceID uuid.UUID) ([]domain.MuseAccount, error)
 	UpdateAccountStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.ConnectionStatus, errorCode *string, quota map[string]any) error
 	UpdateAccountConnection(ctx context.Context, workspaceID, id uuid.UUID, subjectHash, displayIdentity *string, secretRefID *uuid.UUID) error
-	UpdateAccountProfile(ctx context.Context, workspaceID, id uuid.UUID, label, avatarURL, email *string) error
+	UpdateAccountProfile(ctx context.Context, workspaceID, id uuid.UUID, label, email *string) error
 	ArchiveAccount(ctx context.Context, workspaceID, id uuid.UUID) error
 }

@@ -144,7 +144,6 @@ export interface Account {
   provider_key: string;
   label: string;
   display_identity?: string;
-  avatar_url?: string;
   email?: string;
   connection_status: string;
   health_checked_at?: string;

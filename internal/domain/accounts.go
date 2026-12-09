@@ -67,7 +67,6 @@ type MuseAccount struct {
 	Label               string
 	ExternalSubjectHash *string
 	DisplayIdentity     *string
-	AvatarURL           *string
 	Email               *string
 	SecretRefID         *uuid.UUID
 	ConnectionStatus    ConnectionStatus

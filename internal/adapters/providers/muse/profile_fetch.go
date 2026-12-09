@@ -14,12 +14,11 @@ import (
 )
 
 type fetchedProfile struct {
-	Name   string `json:"name"`
-	Avatar string `json:"avatar"`
-	Email  string `json:"email"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
 }
 
-// FetchProfile reads the agent profile name/avatar rendered by muse.ai in a
+// FetchProfile reads the agent profile name rendered by muse.ai in a
 // headless browser (the data only exists in the Noise-fed client state; no
 // REST/RSC/tRPC endpoint exposes it). Best-effort: any failure returns an
 // empty profile and never fails the health check. Skipped entirely for

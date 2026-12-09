@@ -127,19 +127,6 @@ func (s *Server) handleAccountHealthCheck(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, s.accountResponseWithHint(r.Context(), updated))
 }
 
-func (s *Server) handleAccountDisable(w http.ResponseWriter, r *http.Request) {
-	acc, ws, ok := s.accountFromURL(w, r)
-	if !ok {
-		return
-	}
-	uid, _ := UserID(r.Context())
-	if err := s.accounts.Disable(r.Context(), ws, uid, acc.ID); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "disconnected"})
-}
-
 // accountResponseWithHint builds a single-account response including the safe
 // masked hint (fetched from the vault reference).
 func (s *Server) accountResponseWithHint(ctx context.Context, a *domain.MuseAccount) accountResponse {
@@ -235,23 +222,4 @@ func (s *Server) handleAccountBindings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bindings": out})
-}
-
-func (s *Server) handleAccountRotate(w http.ResponseWriter, r *http.Request) {
-	acc, ws, ok := s.accountFromURL(w, r)
-	if !ok {
-		return
-	}
-	uid, _ := UserID(r.Context())
-	var req rotateCredentialRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, r, domain.ErrInvalidInput)
-		return
-	}
-	updated, err := s.accounts.Rotate(r.Context(), ws, uid, acc.ID, req.Credential)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, s.accountResponseWithHint(r.Context(), updated))
 }

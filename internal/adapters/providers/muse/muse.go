@@ -158,14 +158,10 @@ func (a *Adapter) HealthCheck(ctx context.Context, acc *domain.MuseAccount) (por
 	if identity := extractIdentity(info); identity != "" {
 		res.DisplayIdentity = &identity
 	}
-	if prof := a.FetchProfile(ctx, cred); prof.Name != "" || prof.Avatar != "" || prof.Email != "" {
+	if prof := a.FetchProfile(ctx, cred); prof.Name != "" || prof.Email != "" {
 		if prof.Name != "" {
 			name := prof.Name
 			res.ProfileName = &name
-		}
-		if prof.Avatar != "" {
-			avatar := prof.Avatar
-			res.AvatarURL = &avatar
 		}
 		if prof.Email != "" {
 			email := prof.Email

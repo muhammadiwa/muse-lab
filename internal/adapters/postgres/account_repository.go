@@ -21,10 +21,10 @@ func (s *Store) CreateAccount(ctx context.Context, a *domain.MuseAccount) error 
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO muse_accounts
 			(id, workspace_id, provider_key, label, external_subject_hash, display_identity,
-			 secret_ref_id, connection_status, created_by, avatar_url, email)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+			 secret_ref_id, connection_status, created_by, email)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
 		a.ID, a.WorkspaceID, a.ProviderKey, a.Label, a.ExternalSubjectHash, a.DisplayIdentity,
-		a.SecretRefID, string(a.ConnectionStatus), a.CreatedBy, a.AvatarURL, a.Email)
+		a.SecretRefID, string(a.ConnectionStatus), a.CreatedBy, a.Email)
 	if isUniqueViolation(err) {
 		return domain.ErrConflict
 	}
@@ -95,15 +95,14 @@ func (s *Store) UpdateAccountConnection(ctx context.Context, workspaceID, id uui
 	return nil
 }
 
-func (s *Store) UpdateAccountProfile(ctx context.Context, workspaceID, id uuid.UUID, label, avatarURL, email *string) error {
+func (s *Store) UpdateAccountProfile(ctx context.Context, workspaceID, id uuid.UUID, label, email *string) error {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE muse_accounts
 		SET label = COALESCE($3, label),
-		    avatar_url = COALESCE($4, avatar_url),
-		    email = COALESCE($5, email),
+		    email = COALESCE($4, email),
 		    updated_at = now()
 		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
-		workspaceID, id, label, avatarURL, email)
+		workspaceID, id, label, email)
 	if err != nil {
 		return err
 	}
@@ -132,7 +131,7 @@ func (s *Store) ArchiveAccount(ctx context.Context, workspaceID, id uuid.UUID) e
 const accountSelect = `
 	SELECT id, workspace_id, provider_key, label, external_subject_hash, display_identity,
 	       secret_ref_id, connection_status, health_checked_at, last_error_code, last_error_at,
-	       quota_snapshot, created_by, archived_at, created_at, updated_at, avatar_url, email
+	       quota_snapshot, created_by, archived_at, created_at, updated_at, email
 	FROM muse_accounts`
 
 func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
@@ -141,7 +140,7 @@ func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
 	var quota []byte
 	err := row.Scan(&a.ID, &a.WorkspaceID, &a.ProviderKey, &a.Label, &a.ExternalSubjectHash,
 		&a.DisplayIdentity, &a.SecretRefID, &status, &a.HealthCheckedAt, &a.LastErrorCode,
-		&a.LastErrorAt, &quota, &a.CreatedBy, &a.ArchivedAt, &a.CreatedAt, &a.UpdatedAt, &a.AvatarURL, &a.Email)
+		&a.LastErrorAt, &quota, &a.CreatedBy, &a.ArchivedAt, &a.CreatedAt, &a.UpdatedAt, &a.Email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}

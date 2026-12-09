@@ -28,8 +28,6 @@ type HealthResult struct {
 	// ProfileName is the provider-reported profile/agent display name when
 	// the provider exposes it. Nil when unknown; never faked.
 	ProfileName *string
-	// AvatarURL is the provider-reported avatar (URL or data URL) when known.
-	AvatarURL *string
 	// Email is the provider-reported account email when known. Nil when
 	// unknown; never faked.
 	Email *string

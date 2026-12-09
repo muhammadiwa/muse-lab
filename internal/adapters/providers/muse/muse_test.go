@@ -128,7 +128,7 @@ func TestFetchProfileSkippedForNonDefaultBaseURL(t *testing.T) {
 	a := New()
 	a.baseURL = "http://127.0.0.1:1"
 	prof := a.FetchProfile(context.Background(), "session=valid")
-	if prof.Name != "" || prof.Avatar != "" {
+	if prof.Name != "" || prof.Email != "" {
 		t.Fatalf("expected empty profile for test server, got %+v", prof)
 	}
 }
