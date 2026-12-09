@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Bot, Users, MessagesSquare, Plug, Network, Workflow,
-  BookOpen, BarChart3, ShieldCheck, Settings, LogOut, Bell, Search, ChevronDown, ChevronRight, Boxes,
+  BookOpen, BarChart3, ShieldCheck, Settings, LogOut, Bell, Search, ChevronDown, ChevronRight, User,
 } from "lucide-react";
 import { useSession } from "../lib/session";
 import { clearTokens } from "../lib/auth";
@@ -67,8 +67,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (bellRef.current && !bellRef.current.contains(e.target as Node)) setBellOpen(false);
       if (userRef.current && !userRef.current.contains(e.target as Node)) setUserOpen(false);
     }
+    function onEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") { setBellOpen(false); setUserOpen(false); }
+    }
     document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
+    document.addEventListener("keydown", onEscape);
+    return () => {
+      document.removeEventListener("mousedown", onClickOutside);
+      document.removeEventListener("keydown", onEscape);
+    };
   }, []);
 
   function searchSubmit(e: React.FormEvent) {
@@ -165,47 +172,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
 
-        {/* bottom: user & workspace cards */}
-        <div className="relative z-10 p-3">
-          <div className="relative space-y-2">
-            <div className="relative" ref={userRef}>
-              <button
-                type="button"
-                onClick={() => setUserOpen((v) => !v)}
-                className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-surface p-2.5 text-left hover:bg-surface-muted"
-              >
-                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-700 text-xs font-bold text-white">
-                  {(user?.display_name ?? "?").split(" ").map((p) => p[0]).join("").slice(0, 2).toUpperCase()}
-                </span>
-                <span className="min-w-0 flex-1 leading-tight">
-                  <span className="block truncate text-[13px] font-bold text-text">{user?.display_name}</span>
-                  <span className="block truncate text-[11px] capitalize text-text-muted">{workspace?.role ?? "member"}</span>
-                </span>
-                <ChevronDown className="h-4 w-4 shrink-0 text-text-muted" />
-              </button>
-              {userOpen && (
-                <div className="absolute bottom-full left-0 z-30 mb-1 w-full rounded-xl border border-border bg-surface p-1.5 shadow-popover">
-                  <p className="px-2 py-1 text-[11px] text-text-muted">{user?.email}</p>
-                  <button type="button" onClick={logout} className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-danger hover:bg-danger/5">
-                    <LogOut className="h-3.5 w-3.5" /> Keluar
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => navigate("/")}
-              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-surface p-2.5 text-left hover:bg-surface-muted"
-            >
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-100 text-brand-700">
-                <Boxes className="h-4 w-4" />
-              </span>
-              <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-text">{workspace?.name ?? "—"}</span>
-              <ChevronDown className="h-4 w-4 shrink-0 text-text-muted" />
-            </button>
-          </div>
-        </div>
       </aside>
 
       {/* Main column */}
@@ -250,12 +216,52 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             )}
           </div>
-          <button type="button" onClick={() => setUserOpen((v) => !v)} className="flex cursor-pointer items-center gap-1.5 rounded-full border border-border p-1 pr-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-700 text-xs font-bold text-white">
-              {(user?.display_name ?? "?").slice(0, 1).toUpperCase()}
-            </span>
-            <ChevronDown className="h-3.5 w-3.5 text-text-muted" />
-          </button>
+          <div className="relative" ref={userRef}>
+            <button
+              type="button"
+              aria-label="Menu akun"
+              aria-haspopup="menu"
+              aria-expanded={userOpen}
+              onClick={() => setUserOpen((v) => !v)}
+              className="flex cursor-pointer items-center gap-1.5 rounded-full border border-border p-1 pr-2 transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+            >
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-700 text-xs font-bold text-white">
+                {(user?.display_name ?? "?").slice(0, 1).toUpperCase()}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 text-text-muted" />
+            </button>
+            {userOpen && (
+              <div role="menu" aria-label="Menu akun" className="absolute right-0 top-11 w-64 rounded-xl border border-border bg-surface p-1.5 shadow-popover">
+                <div className="flex items-center gap-2.5 px-2.5 py-2">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-700 text-xs font-bold text-white">
+                    {(user?.display_name ?? "?").split(" ").map((p) => p[0]).join("").slice(0, 2).toUpperCase()}
+                  </span>
+                  <span className="min-w-0 leading-tight">
+                    <span className="block truncate text-[13px] font-bold text-text">{user?.display_name}</span>
+                    <span className="block truncate text-[11px] text-text-muted">{user?.email}</span>
+                    <span className="block truncate text-[11px] capitalize text-text-muted">{workspace?.name ?? "—"} · {workspace?.role ?? "member"}</span>
+                  </span>
+                </div>
+                <div className="mx-2 my-1 border-t border-border" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { setUserOpen(false); navigate("/settings"); }}
+                  className="flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium text-text transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                >
+                  <User className="h-4 w-4 shrink-0 text-text-muted" /> Profil
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { setUserOpen(false); logout(); }}
+                  className="flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium text-danger transition-colors hover:bg-danger/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40"
+                >
+                  <LogOut className="h-4 w-4 shrink-0" /> Keluar
+                </button>
+              </div>
+            )}
+          </div>
         </header>
 
         <main className="relative min-w-0 flex-1">
