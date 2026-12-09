@@ -1,0 +1,636 @@
+# Rencana Implementasi Fitur Agent — BMAD
+
+Dokumen ini adalah plan implementasi lengkap fitur Agent untuk Muse Creative Lab. Plan ini ditulis sebagai turunan yang dapat diuji dari dokumen target dan bukti kode yang sudah dibuka pada workflow sebelumnya. Setiap klaim tentang kondisi sekarang menunjuk path file sumber. Setiap klaim tentang target menunjuk dokumen desain atau plan yang menjadi sumbernya.
+
+Status dokumen: plan, bukan bukti runtime. Klaim kode di bawah berarti handler sampai repository ter-wire lengkap di badan kode yang dibaca, bukan hasil eksekusi HTTP atau PostgreSQL live.
+
+## 1. Ringkasan eksekutif
+
+Fitur Agent belum selesai. Fondasi registry sudah nyata tetapi eksekusi belum terjangkau dari HTTP.
+
+Yang sudah jalan:
+
+- CRUD terbatas Agent: list, create, dan get tanpa PATCH atau DELETE (`internal/transport/http/router.go:79-85`).
+- Versioning immutable append-only dan publish dari draft menjadi ready (`internal/application/agent_usecase.go:126`, `internal/adapters/postgres/agent_repository.go:124`).
+- Binding primary dan fallback replace-all dengan validasi workspace dan satu primary aktif (`internal/application/agent_usecase.go:147`, `services/migrations/0012_agent_account_bindings.sql:12-18`).
+- Mock `Execute` dan `Cancel` berbadan nyata (`internal/adapters/providers/mock/mock.go:54`, `internal/adapters/providers/mock/mock.go:63`).
+
+Yang belum jalan:
+
+- Tidak ada caller yang memanggil `ProviderAdapter.Execute`, tidak ada route dispatch, stream, atau approval, sehingga mock tidak terjangkau via HTTP (`internal/application/agent_usecase.go:17-25`, `internal/transport/http/router.go:79-85`).
+- Muse `Execute` dan `Cancel` masih stub error dan `Capabilities` jujur false (`internal/adapters/providers/muse/muse.go:174-180`, `internal/adapters/providers/muse/muse.go:75-83`).
+- Skill hanya ada sebagai migrasi tanpa kode Go (`services/migrations/0011_agent_skills.sql:2-23`).
+- Frontend Agent berfungsi untuk list, create wizard, versi baru, publish, dan binding dari modal Agents, tetapi edit existing, pause atau resume, chat eksekusi, streaming, Gateway Node, dan MCP atau Skill manager belum ada (`apps/web/src/App.tsx:29-39`, `apps/web/src/pages/Agents.tsx:165-170`).
+
+Arti Agent yang menjadi dasar seluruh plan ini ada tiga lapis yang terpisah. Account adalah koneksi atau identitas provider. Agent adalah persona dan konfigurasi kerja yang versioned. Runtime adalah eksekusi sementara satu task atau run (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:6-12`). Satu akun tidak otomatis menjadi satu agent. Binding eksplisit menentukan agent boleh memakai akun mana.
+
+Urutan pengerjaan yang benar adalah menyelesaikan registry dan binding yang versioned, lalu runtime durable dengan mock, lalu streaming dan approval, lalu multi-agent, lalu Muse nyata sebagai feasibility gate. Urutan ini mengikuti milestone M1 sampai M5 pada roadmap (`muse-creative-lab-technical-docs/10_IMPLEMENTATION_ROADMAP.md:17-57`) dan urutan perbaikan DB, lalu API, lalu Orkestrasi, lalu MCP security, lalu Test, lalu Design UI (`docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:123-131`).
+
+Hasil akhir plan ini:
+
+1. Agent dapat dibuat, diedit melalui versi baru, diarsipkan, diklon, dan diuji tanpa mengubah versi yang sudah dipublish.
+2. Setiap eksekusi membekukan satu `agent_version_id` dan satu account binding eksplisit, lalu mencatatnya untuk audit.
+3. Task, run, dan event tersimpan durable sehingga restart worker tidak menghilangkan run dan tidak menggandakan side effect.
+4. Streaming ternormalisasi tersedia via WebSocket dengan replay berurutan per run.
+5. Approval polymorphic menjaga aksi sensitif dan tool MCP deny-by-default.
+6. Muse nyata hanya berjalan untuk akun non-CVM lewat jalur protokol yang didokumentasikan, sedangkan akun CVM dilaporkan unsupported secara jujur.
+
+## 2. Kondisi sekarang
+
+### 2.1 Backend — yang nyata dan ter-wire
+
+Endpoint Agent yang terdaftar hanya tujuh dan semuanya berada di grup protected: `GET /agents`, `POST /agents`, `GET /agents/{agentId}`, `POST` dan `GET /agents/{agentId}/versions`, `POST /agents/{agentId}/publish`, dan `PUT /agents/{agentId}/accounts` (`internal/transport/http/router.go:79-85`).
+
+List Agent diperkaya dari binding primary enabled dan `QuotaSnapshot` untuk `AccountLabel` dan `CapacityPercent` (`internal/transport/http/agent_controller.go:14`). Create Agent memvalidasi slug dengan regex dan panjang maksimal 64 serta display name wajib, lalu memulai status `AgentDraft` dan menulis audit `agent.created` (`internal/application/agent_usecase.go:36`).
+
+Create version bersifat append-only. `VersionNo` dihitung dari `len(existing) + 1`. Default yang dipasang adalah `ProviderKey=mock`, `ModelKey=mock-default`, `TimeoutSeconds=900`, `MaxConcurrency=1`, dan `ContextPolicy` berisi `max_messages:30`, lalu `ComputeConfigHash` dihitung (`internal/application/agent_usecase.go:86`). Publish membuka transaksi, memeriksa kepemilikan versi, menetapkan `active_version_id`, dan mengubah status menjadi `ready` (`internal/adapters/postgres/agent_repository.go:124`). Ini adalah satu-satunya transisi status Agent di kode.
+
+Set bindings memvalidasi setiap akun ada di workspace yang sama, role kosong menjadi fallback, lebih dari satu primary dibalas `ErrConflict`, dan `Enabled` selalu true karena input tidak memiliki field enabled (`internal/application/agent_usecase.go:147`). Repository melakukan replace-all dalam satu transaksi dan unique violation menjadi `ErrConflict` (`internal/adapters/postgres/agent_repository.go:183`). Basis data juga menjamin maksimal satu primary aktif lewat partial unique index (`services/migrations/0012_agent_account_bindings.sql:12-18`).
+
+Tabel pendukung sudah ada. Tabel `agents` memiliki status CHECK delapan nilai dan unique slug per workspace (`services/migrations/0009_agents.sql:2-19`). Tabel `agent_versions` memiliki unique `(agent_id, version_no)` dan FK `active_version_id` (`services/migrations/0010_agent_versions.sql:22-27`). Tabel `agent_skills` dan `agent_version_skills` sudah dibuat pada migrasi 0011 (`services/migrations/0011_agent_skills.sql:2-23`).
+
+Kontrak provider ada sebagai interface. `ExecuteRequest` membawa `AgentVersion`, `SystemPrompt`, dan `UserPrompt`. `ExecutionEvent` memiliki kind `meta`, `token`, `tool_call_req`, `tool_result`, `status`, `done`, dan `error` (`internal/ports/provider.go:52-83`).
+
+Mock benar-benar dapat mengeksekusi di level adapter. Prompt kosong menjadi error. Balasan di-chunk 12 karakter menjadi event token, lalu event done membawa usage. Cancel adalah no-op yang mengembalikan nil. Capabilities mock melaporkan stream dan cancel true (`internal/adapters/providers/mock/mock.go:54`).
+
+Muse sebagian nyata pada jalur koneksi. Connect dan HealthCheck berjalan lewat `authCheck` ke `/api/auth/check` dan pengambilan quota (`internal/adapters/providers/muse/muse.go:85-172`). Bagian eksekusi chat belum nyata.
+
+Hanya ada satu test Go bertema Agent, yaitu stabilitas config hash (`internal/domain/domain_test.go:26-37`). Tidak ada test untuk usecase Create, CreateVersion, Publish, SetBindings, controller, maupun repository Agent (`internal/domain/domain_test.go:26-37`).
+
+### 2.2 Backend — yang stub atau belum ada
+
+Muse `Execute` hanya mengembalikan error `not yet implemented` dan `Cancel` hanya mengembalikan error yang sama (`internal/adapters/providers/muse/muse.go:174-180`). Capabilities Muse melaporkan `SupportsStream=false`, `SupportsToolCalls=false`, dan `SupportsCancel=false` dengan hanya health check true (`internal/adapters/providers/muse/muse.go:75-83`).
+
+Tidak ada dispatch eksekusi yang terjangkau HTTP. `AgentUseCase` hanya bergantung pada `AgentRepository`, `AccountRepository`, dan `AuditService` tanpa `ProviderAdapter` (`internal/application/agent_usecase.go:17-25`). Pencarian `.Execute(` di internal kosong selain definisi interface dan badan adapter. Tidak ada route test, execute, stream, SSE, PATCH, DELETE, clone, heartbeat, skills, atau tools (`internal/transport/http/router.go:79-85`).
+
+Skill belum berfungsi selain tabel migrasi. Tidak ada struct domain Skill, method port, usecase, DTO, atau route skill (`services/migrations/0011_agent_skills.sql:2-23`). Interface `AgentRepository` hanya memiliki Create, Get, List Agent, Create, Get, List, Publish Version, dan Replace atau List Bindings tanpa Update, Delete, Clone, atau Heartbeat (`internal/ports/agent_repository.go:12-26`).
+
+Status Agent `idle`, `busy`, `degraded`, `error`, `disabled`, dan `archived` hanya konstanta domain dan CHECK basis data (`internal/domain/agents.go:15-24`). Tidak ada transisi untuk status-status itu selain draft dan ready. API version tidak mengekspos temperature, max output tokens, fallback policy, tool policy, context policy, dan system instruction tidak dikembalikan pada response (`internal/transport/http/agent_dto.go:40-57`).
+
+### 2.3 Frontend — yang berfungsi
+
+Route Agent hanya ada dua, yaitu `/agents` dan `/agents/new`, tanpa route edit atau detail (`apps/web/src/App.tsx:29-30`).
+
+List berfungsi dengan memanggil `/agents` dan `/accounts`, filter client-side untuk all, online, paused, dan draft, pencarian dari query URL, pagination enam item per halaman, dan toggle grid atau table (`apps/web/src/pages/Agents.tsx:32-53`, `apps/web/src/pages/Agents.tsx:99-174`).
+
+Create wizard satu halaman menampilkan stepper Identitas, Akun Muse, Persona, dan MCP & Skill, tetapi semua kartu selalu dirender dalam satu form yang sama (`apps/web/src/pages/AgentWizard.tsx:8`, `apps/web/src/pages/AgentWizard.tsx:85-137`). Create & Connect berurutan membuat agent, version dengan provider dan model mock yang di-hardcode, publish, lalu opsional satu binding primary (`apps/web/src/pages/AgentWizard.tsx:47-62`). Simpan Draft hanya memanggil `POST /agents` tanpa version, publish, atau binding (`apps/web/src/pages/AgentWizard.tsx:34-45`).
+
+Modal versi baru mengirim persona dan system instruction dengan provider dan model mock yang di-hardcode (`apps/web/src/pages/Agents.tsx:186-193`). Publish mengambil versi pertama dari GET versions lalu memanggil publish (`apps/web/src/pages/Agents.tsx:66-74`). Binding multi-akun primary dan fallback berfungsi dari modal Agents dengan `PUT /agents/{id}/accounts`, tetapi priority selalu 0 dan binding lama tidak di-prefill (`apps/web/src/pages/Agents.tsx:76-87`).
+
+### 2.4 Frontend — yang mati atau belum ada
+
+Edit agent existing tidak ada. Pause dan resume disabled dengan label M2. Menu Lainnya disabled. Open chat hanya menavigasi ke `/conversations` yang masih `ComingSoon` milestone M2 (`apps/web/src/pages/Agents.tsx:165-170`, `apps/web/src/App.tsx:32-39`, `apps/web/src/pages/ComingSoon.tsx:5-13`).
+
+Streaming belum ada karena tidak ada halaman chat eksekusi. Gateway Node berupa select disabled. Chip GitHub MCP, Slack MCP, dan Skill Base masih tampilan mati untuk M4 dan P2 (`apps/web/src/pages/AgentWizard.tsx:108-122`).
+
+Tab Agent Terhubung di Accounts hanya membaca `GET /accounts/{id}/bindings` dan menampilkannya read-only. Tidak ada bind atau unbind dari halaman Accounts (`apps/web/src/pages/Accounts.tsx:67-74`). Aksi unlink dan hapus di Accounts memutus sesi akun provider, bukan melepas binding agent ke akun (`apps/web/src/pages/Accounts.tsx:130-133`).
+
+## 3. Flow Agent target dan flow referensi
+
+### 3.1 Prinsip identitas target
+
+Agent adalah persona dan konfigurasi versioned. Account adalah koneksi provider. Runtime adalah satu run. Room adalah konteks kolaborasi dan membership (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:6-12`).
+
+Identitas agent berupa persona, system instruction, dan tool policy diinjeksi sebagai system prompt atau developer message. Identitas account berupa session, cookie, atau auth token dipegang adapter dan vault. Satu account boleh dipakai banyak agent sesuai concurrency policy. Satu agent boleh memiliki banyak account sebagai primary dan fallback. Setiap eksekusi memakai satu pasangan `(account, agent_version)` yang eksplisit dan tercatat (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:9-14`).
+
+Schema final merumuskan ini sebagai `agent_versions` immutable setelah publish, `agent_version_skills` yang terikat per versi, `agent_tool_bindings` per `agent_version_id`, dan `agent_account_bindings` dengan maksimal satu primary aktif (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:188-238`, `docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:152-165`). Tidak ada tabel session terpisah. Runtime direpresentasikan sebagai `tasks`, lalu `task_runs`, lalu `run_events` (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:15-55`).
+
+### 3.2 Flow create, version, dan publish target
+
+1. Owner membuat workspace dan menghubungkan akun Muse lewat metode yang diizinkan. Sistem melakukan health check dan menyimpan secret ke vault. Owner membuat agent dari template Manager, R&D, Product, atau QA, lalu mengikat akun dan model ke agent (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:141-147`).
+2. Agent dibuat sebagai draft dengan display name, slug, avatar, persona, role, binding, model, instruction, skills, tool policy, concurrency limit, timeout, dan fallback (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:50-56`).
+3. Perubahan konfigurasi menghasilkan versi baru. Versi yang sudah dipublish tidak diubah (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:53-54`, `docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:188-213`).
+4. Publish menetapkan versi aktif. Status Agent yang direncanakan adalah draft, ready, idle, busy, degraded, error, disabled, dan archived (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:53-54`). Status entity Agent berbeda dari lifecycle runtime pada bab 3.4.
+5. Dry-run dan test prompt tersedia sebelum publish atau sesudah publish tanpa side effect tool (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:50-56`).
+
+Endpoint target final adalah `GET` dan `POST /agents`, `GET`, `PATCH`, dan `DELETE /agents/{id}`, `POST /agents/{id}/clone`, `GET` dan `POST /agents/{id}/versions`, `POST /agents/{id}/publish`, `POST /agents/{id}/test`, `POST /agents/{id}/heartbeat`, `GET /agents/{id}/tasks`, `logs`, dan `metrics`, serta `PUT /agents/{id}/accounts`, `skills`, dan `tools` (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:86-107`).
+
+### 3.3 Flow bind target
+
+Binding ditambah lewat flow otorisasi resmi. Sistem mendukung health check, reconnect, disable, unlink, rotate manual, dan policy. Satu atau lebih account diikat ke agent sebagai primary dan fallback. Credential disimpan di vault terenkripsi dan UI hanya melihat metadata termask (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:58-64`).
+
+Resolusi binding bersifat deterministik. `workspace_concurrency`, `agent.max_concurrency`, dan `account_concurrency` default 1 untuk provider tanpa sesi paralel menjadi cap. Primary aktif dipilih lebih dahulu. Fallback hanya dipakai sesuai fallback policy dan priority bila primary gagal dengan alasan sah, bukan untuk menghindari quota atau rate limit (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:117-120`).
+
+Secret hanya berupa ciphertext envelope di `secret_references` dengan `secret_type='muse_cookie'`. Kolom plaintext tidak ada. Ciphertext tidak pernah dikirim ke frontend, log, trace, atau event (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:105-124`).
+
+### 3.4 Flow execute, stream, approval, dan cancel target
+
+Lifecycle runtime target adalah Queued, Validating, WaitingApproval bila policy mensyaratkan approval, Running, Streaming, lalu Succeeded, Failed, atau Cancelled. Failed dapat di-retry sebagai attempt baru yang kembali ke Queued (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:47-63`). Dokumen implementasi runtime memakai label yang hampir sama dengan Streaming kembali ke Running berlabel `tool result event` (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:83-99`).
+
+Langkah eksekusi target adalah sebagai berikut.
+
+1. Claim run lease secara atomik dengan heartbeat (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:101-111`).
+2. Muat immutable `agent_version`, account binding primary aktif, room membership, dan tool bindings (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:104-105`).
+3. Validasi permission, quota, concurrency cap, dan provider health (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:65-74`).
+4. Bangun context snapshot dengan ACL dan budget. Muat hanya konteks room dan file reference yang diizinkan. Terapkan `max_messages`, `max_files`, dan `include_room_summary`. Simpan `config_hash` dan input reference untuk audit (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:166-172`).
+5. Evaluasi approval policy. Bila perlu approval, run masuk WaitingApproval dan berhenti sebelum eksekusi sensitif (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:101-111`).
+6. Panggil adapter dan terima stream event ternormalisasi `meta`, `token`, `tool_call_req`, `tool_result`, `status`, `done`, dan `error` (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:44-59`).
+7. Tool call diteruskan ke MCP Gateway dan approval gate. Tool tidak dieksekusi langsung dari prompt (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:108-110`, `muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:161-169`).
+8. Persist event secara incremental via outbox dengan urutan terjaga per run (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:101-111`).
+9. Finalisasi state, release lease, catat usage saat event done, dan update agent presence. Heartbeat bukan klaim kapasitas (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:190`).
+
+Cancel memakai context cancellation dan kontrak `Capabilities.SupportsCancel` pada `ProviderAdapter.Cancel` (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:22-38`). Cancel yang diminta harus dipersisten agar crash-safe. Timeout berlaku per run dan per request (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:178-182`). Retry hanya untuk kegagalan transient dengan exponential backoff, jitter, max attempts default 3, dan Retry-After yang dihormati tanpa rotasi akun atau IP untuk evasi (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:178-182`).
+
+Approval target bersifat polymorphic dengan `resource_type` berupa run, tool invocation, atau workflow run. Statusnya adalah pending, approved, rejected, expired, dan cancelled (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:360-376`). MCP deny-by-default berarti tool harus masuk allowlist agent version, divalidasi schema, dibatasi timeout dan ukuran dan jumlah call, dan diblokir dari localhost, IP privat, link-local, serta metadata endpoint kecuali dinyatakan eksplisit (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:38-40`, `muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:161-169`).
+
+Streaming ke client target memakai WebSocket dengan handshake `POST /ws/ticket` sekali pakai berTTL sekitar 30 detik, lalu connect `/api/v1/ws?ticket=`. Envelope membawa `id`, `type`, `workspace_id`, `resource`, `sequence`, `occurred_at`, `correlation_id`, dan `data`. Event run meliputi started, progress, output delta, completed, failed, dan cancelled (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:234-277`). Endpoint run target meliputi `POST /tasks/{id}/run`, `cancel`, dan `retry`, `GET /runs/{runId}`, `GET /runs/{runId}/events`, serta `POST /runs/{runId}/cancel` dan `approve` (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:136-159`).
+
+Mode multi-agent target meliputi parallel dispatch, sequential review, A2A relay, dan mention routing (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:78-124`). Relay A2A membawa `message_id`, `correlation_id`, `task_id`, `room_id`, sender dan recipient agent, intent, hop count, max hops, TTL, dan payload reference. Hop yang melewati batas ditolak. Pesan kedaluwarsa tidak dieksekusi. `message_id` di-dedupe. Agent tidak boleh menaikkan permission penerima. Secret tidak boleh di-relay (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:89-115`).
+
+### 3.5 Flow referensi Muse — jalur protokol lightweight
+
+Referensi menjalankan Muse dalam dua jalur. Jalur pertama adalah protokol lightweight yang dipakai direct chat Muse dan grup bila protokol diizinkan. Jalurnya adalah cookie dari profil webview per akun, lalu `auth_check`, lalu wake dan lease VM serta token dan notary, lalu Noise WebSocket, lalu subscribe delta stream dan chat stream, lalu event `delta.text_append` mengalir sebagai streaming (`src-tauri/src/protocol_muse.rs:136-168`, `src-tauri/src/protocol_muse.rs:2094-2151`).
+
+Detail protokol referensi adalah sebagai berikut.
+
+- Konstanta origin adalah `https://muse.ai`. WebSocket default adalah `wss://hatch.metaaivm.com/v1/noise`. Pattern adalah `Noise_XX_25519_AESGCM_SHA256`. Cache kredensial berTTL 240 detik (`src-tauri/src/protocol_muse.rs:20-28`).
+- `auth_check` melakukan POST ke `/api/auth/check` dengan cookie header. Respons 401 atau 403 atau `ok` bukan true menjadi `NeedsAuth`. Error jaringan atau parse menjadi `FallbackWebView` (`src-tauri/src/protocol_muse.rs:136-168`).
+- `fetch_gateway_creds` melakukan wake lalu lease VM, membutuhkan status assigned, gateway URL, dan vmId atau vmName (`src-tauri/src/protocol_muse.rs:530-581`). Token gateway diambil dari `/api/hatch/token` (`src-tauri/src/protocol_muse.rs:583-598`).
+- Kredensial di-cache per hash SHA256 dari cookie dan proxy selama 240 detik (`src-tauri/src/protocol_muse.rs:800-833`).
+- Koneksi Noise memakai `snow` sebagai initiator XX dengan Msg1, Msg2, Msg3, lalu transport mode stateless (`src-tauri/src/protocol_muse.rs:1492-1546`).
+- Subscribe memakai `delta_stream:true`. Stream request membawa items, node id UUID baru, dan capabilities delta stream (`src-tauri/src/protocol_muse.rs:2094-2151`).
+- Event `delta.text_append` di-append ke teks balasan dan diteruskan ke progress channel dengan throttle (`src-tauri/src/protocol_muse.rs:1656-1679`).
+- Approval pada referensi diputuskan lewat koneksi Noise baru ke service sentinel, lalu streaming dilanjutkan (`src-tauri/src/protocol_muse.rs:2154-2245`).
+
+Pemilihan akun pada referensi memakai `AccountKey(provider_id, uuid)` yang menentukan profil webview, cookie, proxy, thread binding, dan transport per akun. Untuk Muse tidak ada konsep memilih agent. Satu akun adalah satu responden dan konteks dibangun manual dengan batas pesan dan snippet yang terpotong (`src-tauri/src/session_manager.rs:11280-11304`). Ini berbeda dari Muse Lab yang memisahkan Agent dari Account secara eksplisit.
+
+### 3.6 Flow referensi Muse — jalur WebView DOM dan hambatan CVM
+
+Jalur kedua adalah WebView DOM yang dipakai grup dan mode non-lightweight. Satu child webview dibuat per akun dengan profile directory `profiles/<uuid>`. Binding profil diverifikasi sebelum cookie dipakai agar akun tidak tertukar (`src-tauri/src/session_manager.rs:7653-7677`, `src-tauri/src/platform.rs:1025-1109`). JS injeksi mengisi composer memakai `execCommand insertText`, lalu mengklik tombol kirim (`src-tauri/src/session_manager.rs:2920-2954`). Hasil di-poll tiap 450 ms dari DOM (`src-tauri/src/session_manager.rs:24415-24492`).
+
+Probe referensi menyadap fetch `/api/auth/check` lewat init script dan menjalankan identity probe berkala untuk status login dan identitas (`src-tauri/src/session_manager.rs:347-399`, `src-tauri/src/session_manager.rs:19662-19696`).
+
+Hambatan keras pada referensi adalah CVM. Noise WebSocket hanya lolos untuk VM non-CVM. `notary_token` berprefix `delegation.` ditolak menjadi `FallbackWebView` dengan pesan CVM harus lewat web (`src-tauri/src/protocol_muse.rs:600-626`). Handshake yang Msg2-nya mengandung substring `confidential` juga ditolak menjadi `FallbackWebView` (`src-tauri/src/protocol_muse.rs:1492-1546`). Pada direct chat referensi, `FallbackWebView` berakhir sebagai Error, bukan pengiriman DOM otomatis. Fallback DOM hanya nyata pada jalur grup (`src-tauri/src/session_manager.rs:12203-12254`, `src-tauri/src/session_manager.rs:23433-23471`).
+
+Yang dapat ditransfer ke Muse Lab adalah pola outcome, rantai cookie ke auth check ke wake dan lease dan token dan notary, cache kredensial 240 detik per hash cookie dan proxy, subscribe delta stream dengan `delta.text_append` sebagai sumber streaming, approval decide dan resume, verifikasi binding profil sebelum memakai cookie akun, dan toggle lightweight sebagai pemisah mode. Yang tidak dapat ditransfer langsung adalah injeksi DOM dan polling WebView karena khusus desktop Tauri dan rapuh terhadap perubahan UI. Implementasi Noise dan protobuf berbasis crate `snow` juga perlu porting setara di Go.
+
+## 4. Gap analysis
+
+Tabel berikut membandingkan target dengan kondisi sekarang. Kolom terakhir menunjuk epic pada bab 6 yang menutup gap tersebut.
+
+| # | Area | Target | Sekarang | Epic |
+|---|---|---|---|---|
+| G-A1 | CRUD Agent | List, create, get, patch, delete atau archive, clone, heartbeat (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:86-107`) | Hanya list, create, get (`internal/transport/http/router.go:79-85`) | EP-01 |
+| G-A2 | Versioning | Immutable per versi dengan skill dan tool terikat per `agent_version_id`, `config_hash` lengkap (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:188-238`) | Append-only dan hash parsial tanpa temperature dan policy (`internal/application/agent_usecase.go:86`, `internal/domain/agents.go:67`) | EP-01 |
+| G-A3 | Skill dan Persona | `agent_skills` versioned dan `agent_version_skills` M2M, persona sebagai field versi untuk MVP (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:215-238`) | Hanya migrasi 0011 tanpa kode Go (`services/migrations/0011_agent_skills.sql:2-23`) | EP-01 |
+| G-A4 | Binding | Maks 1 primary aktif, fallback deterministik, enabled dapat dikontrol (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:152-165`) | Replace-all jalan, tetapi enabled selalu true dan priority dari UI selalu 0 (`internal/application/agent_usecase.go:147`, `apps/web/src/pages/Agents.tsx:76-87`) | EP-02 |
+| G-A5 | Eksekusi | Dispatch via task dan run dengan lease, context snapshot, dan provider behind interface (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:101-111`) | Tidak ada caller Execute dan tidak ada route eksekusi (`internal/application/agent_usecase.go:17-25`) | EP-03 |
+| G-A6 | Streaming | Event ternormalisasi persisten di `run_events` dan dipancarkan via WebSocket ticket dengan replay (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:234-277`) | Mock menghasilkan event di memori saja dan tidak ada WebSocket (`internal/adapters/providers/mock/mock.go:54`) | EP-04 |
+| G-A7 | Approval | Polymorphic untuk run, tool invocation, dan workflow run (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:360-376`) | Tidak ada tabel, usecase, atau route approval untuk Agent (`internal/transport/http/router.go:79-85`) | EP-05 |
+| G-A8 | Tool policy | `agent_tool_bindings` per versi, deny-by-default, limits dan approval mode (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:397-423`) | Tidak ada route atau usecase tools, UI menampilkan MCP belum ada (`apps/web/src/pages/Agents.tsx:108-109`) | EP-05 |
+| G-A9 | Multi-agent | Room, mention tervalidasi, A2A dengan hop, TTL, dan dedupe (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:89-124`) | `/conversations` masih ComingSoon M2 (`apps/web/src/App.tsx:32-39`) | EP-06 |
+| G-A10 | Muse nyata | Execute dan stream via Noise WS untuk akun non-CVM, CVM unsupported jujur (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:85-105`) | Execute dan Cancel stub, capabilities false (`internal/adapters/providers/muse/muse.go:174-180`) | EP-07 |
+| G-A11 | Frontend Agent | Detail dan edit, test atau dry-run, chat dan streaming, skill manager, binding dari Accounts | List dan create jalan, edit dan chat mati, binding Accounts read-only (`apps/web/src/pages/Accounts.tsx:67-74`) | EP-08 |
+| G-A12 | Lifecycle status | Transisi draft, ready, idle, busy, degraded, error, disabled, archived terdefinisi (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:53-54`) | Hanya draft dan ready yang pernah di-assign (`internal/domain/agents.go:15-24`) | EP-01, EP-09 |
+| G-A13 | Testing | AC teruji lintas tenant, secret leak, restart recovery, dan concurrency (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:96-102`) | Hanya satu test config hash (`internal/domain/domain_test.go:26-37`) | EP-09 dan semua epic |
+
+Gap historis yang dicatat dokumen pendukung selaras dengan tabel ini. Persona dan Skill belum versioned adalah G-01 HIGH. Endpoint Persona, Skill, Approval, dan Vault belum ada adalah G-05 HIGH. Identitas Agent versus Account pada provider call belum didefinisikan adalah G-14. Approvals run-only harus menjadi polymorphic adalah G-03 atau C-01. Semantik binding tumpang tindih adalah DB-08. Batas ledakan MCP belum ada adalah G-17 HIGH (`docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:12-28`, `docs/review-and-implementation/MASTER_AUDIT_REPORT.md:161-176`).
+
+## 5. Prinsip dan keputusan terbuka
+
+### 5.1 Prinsip yang tidak boleh dilanggar
+
+1. Account bukan Agent, Room bukan Process, dan Runtime adalah satu run. Agent adalah persona dan konfigurasi versioned yang terpisah dari koneksi provider (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:6-12`).
+2. `AgentVersion` yang sudah dipublish bersifat immutable. Perubahan menghasilkan versi baru (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:188-213`).
+3. Setiap eksekusi memuat satu `agent_version` immutable bersama satu account binding eksplisit dan mencatat keduanya (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:9-14`).
+4. Status Agent berbeda dari runtime lifecycle. Draft sampai archived adalah status entity. Queued sampai Cancelled adalah status run (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:53-54`, `muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:47-63`).
+5. Secret hanya ciphertext envelope. Plaintext tidak pernah ke frontend, log, trace, atau event (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:105-124`).
+6. `workspace_id` ada pada semua tabel tenant dan semua query Agent (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:3-9`).
+7. MCP deny-by-default. Tool hanya jalan bila terikat ke agent version yang aktif, lolos validasi schema, batas ukuran, timeout, dan jumlah call, serta lolos egress policy (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:161-169`).
+8. Cancel memakai context dan `Capabilities.SupportsCancel`. Adapter yang tidak mendukung cancel harus melaporkannya secara jujur (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:22-38`).
+9. Streaming adalah event ternormalisasi `ExecutionEvent`, bukan teks mentah provider (`internal/ports/provider.go:52-83`).
+10. Integrasi Muse hanya lewat jalur resmi atau didukung. Bila tidak tersedia, statusnya unsupported atau manual, tanpa mengarang endpoint dan tanpa teknik evasi (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:209-212`).
+
+### 5.2 Keputusan yang sudah resolved
+
+OD-01 resolved ke jalur cookie `muse.ai` menuju Hatch Noise WebSocket tanpa API publik. Pattern adalah `Noise_XX_25519_AESGCM_SHA256` dengan protobuf ke `wss://hatch.metaaivm.com/v1/noise`, dan eksekusi wajib berada di backend Go (`docs/review-and-implementation/OPEN_DECISIONS.md:7-13`, `docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:9-14`).
+
+OD-02 resolved ke vault envelope di PostgreSQL. Cookie disimpan sebagai ciphertext AES-256-GCM di `secret_references` dengan KEK di luar DB (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:182-189`).
+
+Persona sebagai field di `agent_versions` untuk MVP tanpa tabel personas terpisah adalah default OD-09 (`docs/review-and-implementation/OPEN_DECISIONS.md:17-36`). Tabel personas terpisah hanya P1 bila reuse lintas agent dibutuhkan (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:108-119`).
+
+### 5.3 Keputusan yang masih terbuka dan harus diselesaikan sebelum epic terkait dimulai
+
+- OD-03 browser automation dan CVM masih terbuka atau ditunda. Akun CVM tidak dapat memakai protokol. Capabilities wajib `supportsChat=false` untuk akun CVM. Fallback WebView hanya boleh lewat security review terpisah (`docs/review-and-implementation/OPEN_DECISIONS.md:7-13`, `docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:85-105`).
+- Identitas Agent versus Account pada provider call rinci masih menjadi gap G-14 dan audit A5. Prinsipnya sudah tertulis pada bab 3.1, tetapi bentuk injeksi per provider belum dispesifikasikan (`docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:16-28`, `docs/review-and-implementation/MASTER_AUDIT_REPORT.md:201-220`).
+- Request dan response body wajib untuk create, versions, publish, test, emulate, serta PUT accounts, skills, dan tools belum dirinci. Katalog final hanya memberi endpoint, permission, dan idempotency (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:86-107`).
+- Transisi lifecycle Agent dari draft sampai archived belum memiliki state diagram atau aturan transisi. Diagram yang ada adalah lifecycle run (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:47-63`).
+- Penomoran task M5 berbeda antar dokumen. Plan memakai M5-01 sampai M5-05 generik, sedangkan feasibility memakai M5-01 sampai M5-10 rinci (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:220-250`, `docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:234-247`). Plan ini memakai penomoran feasibility yang rinci sebagai acuan EP-07 dan menyebutkannya eksplisit.
+- Inkonsistensi permission RBAC pada FINAL_API perlu keputusan. Catatan single-user dan single-workspace tanpa RBAC bertabrakan dengan kolom permission Owner dan Admin pada tabel endpoint (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:60-84`).
+- Pilihan UUIDv7 pada klaim konvensi bertabrakan dengan `gen_random_uuid()` sebagai UUIDv4 pada implementasi PK (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:3-9`). Keputusan migrasi harus dipilih sekali sebelum EP-01 menyentuh skema baru.
+
+## 6. Epics
+
+Urutan epic mengikuti milestone M1 sampai M5. M1 adalah registry, versioning, dan binding. M2 adalah task, run, dan stream. M3 adalah multi-agent dan approval. M4 adalah approval tools sensitif. M5 adalah binding Muse nyata dan concurrency yang aman (`muse-creative-lab-technical-docs/10_IMPLEMENTATION_ROADMAP.md:24-57`). Hampir semua task tertulis berprioritas P0 kecuali dashboard M1-07 P1 dan cancel atau retry M2-09 P1. Audit menilai P0 untuk security, tenant, durable, dan MCP baseline, P1 untuk orchestration, workflow, approval, dan backup, serta P2 untuk canvas, knowledge, marketplace, dan desktop (`docs/review-and-implementation/MASTER_AUDIT_REPORT.md:93-105`).
+
+| Epic | Judul | Milestone | Dependensi | Exit outcome |
+|---|---|---|---|---|
+| EP-01 | Registry Agent Versioned dan Skill Versioned | M1 | Keputusan UUID dan body API | Agent dibuat, diedit via versi baru, diarsipkan, diklon, dan skill terikat per versi |
+| EP-02 | Binding Agent-Account Deterministik dan Egress | M1 dan M5 | EP-01 | Satu primary aktif, fallback deterministik, egress policy eksplisit |
+| EP-03 | Runtime Durable: Task, Run, Worker, dan Outbox | M2 | EP-01, EP-02 | Submit task mock berjalan, restart worker memulihkan run tanpa duplicate |
+| EP-04 | Streaming, Cancel, dan Retry Ternormalisasi | M2 | EP-03 | Event berurutan di `run_events`, WebSocket replay, cancel crash-safe |
+| EP-05 | Approval dan Tool Policy MCP Deny-by-Default | M3 dan M4 | EP-03 | Aksi sensitif menunggu approval polymorphic, tool di luar allowlist ditolak |
+| EP-06 | Multi-Agent: Room, Mention, dan A2A Relay | M3 | EP-03, EP-04, EP-05 | Empat agent mock kolaborasi traceable sebagai child runs |
+| EP-07 | Provider Muse Nyata via Noise WS Non-CVM | M5 | EP-03, EP-04, EP-02, dokumentasi CVM | Execute dan stream nyata untuk akun non-CVM, CVM unsupported jujur |
+| EP-08 | Frontend Agent Lengkap | M1 sampai M3 bertahap | API epic terkait | Detail dan edit, test, chat streaming, dan binding dua arah berfungsi |
+| EP-09 | Observability, Audit, Usage, dan Hardening QA | M1 sampai M6 | Semua epic | Logs, metrics, usage, audit, dan gate QA per epic terpenuhi |
+
+Urutan wajib adalah EP-01 dan EP-02 lebih dahulu, lalu EP-03, lalu EP-04 dan EP-05 secara bergantian, lalu EP-06, dengan EP-07 berjalan sebagai feasibility paralel setelah EP-03 siap dan EP-08 menyusul tiap API yang stabil. EP-09 bukan epic terakhir yang dikerjakan sekali jalan. EP-09 menempel pada setiap epic sebagai syarat keluar.
+
+## 7. Stories per epic dengan acceptance criteria teruji
+
+Setiap acceptance criteria ditulis sebagai Given, When, Then yang dapat diuji otomatis atau manual terstruktur. Prioritas memakai P0, P1, dan P2 dari dokumen sumber.
+
+### EP-01 — Registry Agent Versioned dan Skill Versioned
+
+Sumber target: M1 exit outcome membuat agent dan bind mock account tanpa secret leakage (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:11-20`). Task P0 yang relevan adalah migrasi agents, agent_versions, skills, dan bindings, registry plus immutable version plus publish, dan binding service (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:65-90`).
+
+#### S101 — Lengkapi CRUD Agent: PATCH, archive, clone (P0)
+
+Given workspace dengan agent ready, When client memanggil `PATCH /agents/{id}` dengan display name baru, Then response mengembalikan agent yang sama dengan display name baru dan slug tidak berubah kecuali diminta eksplisit dengan validasi unik per workspace.
+
+Given agent ready, When client memanggil `DELETE /agents/{id}` sebagai archive, Then `archived_at` terisi, list default tidak menampilkannya, dan get eksplisit mengembalikan status archived.
+
+Given agent sumber dengan versi aktif, When client memanggil `POST /agents/{id}/clone` dengan slug tujuan, Then agent baru dibuat dalam status draft dengan versi yang disalin sebagai draft baru dan tanpa binding yang menunjuk akun yang sudah tidak diizinkan.
+
+Dependensi: keputusan body API pada bab 5.3. Test: unit usecase, integrasi repository dengan testcontainers Postgres, dan tes konflik slug.
+
+#### S102 — Perketat immutable version dan config hash lengkap (P0)
+
+Given versi yang sudah dipublish, When ada upaya memperbarui baris versi itu lewat API atau repository, Then operasi ditolak dan isi versi tidak berubah.
+
+Given dua payload versi identik termasuk temperature, fallback policy, tool policy, context policy, dan egress ref, When hash dihitung dua kali, Then `config_hash` sama. Given satu field policy berubah, When hash dihitung ulang, Then hash berubah. Ini menutup kelemahan hash sekarang yang tidak mencakup temperature dan policy jsonb (`internal/domain/agents.go:67`).
+
+Given dua create version bersamaan untuk agent yang sama, When keduanya selesai, Then `version_no` unik terpenuhi tanpa duplikat dan tanpa error yang bocor sebagai 500 mentah. Ini menutup risiko `len(existing)+1` pada kode sekarang (`internal/application/agent_usecase.go:86`, `services/migrations/0010_agent_versions.sql:22-27`).
+
+#### S103 — Skill versioned CRUD dan binding per versi (P0)
+
+Given workspace tanpa skill, When client membuat skill lewat `POST /skills` dengan content reference non-executable, Then skill tersimpan sebagai draft dan dapat diaktifkan menjadi active.
+
+Given agent version draft, When client menghubungkan skill lewat `PUT /agents/{id}/skills` atau endpoint versi setara, Then relasi `agent_version_skills` tercipta per `agent_version_id` dengan enabled dan config. Given versi dipublish, When daftar skill versi aktif dimuat untuk eksekusi, Then hanya skill dari versi yang membeku yang ikut, bukan skill agent terkini.
+
+Menolak skill executable yang diklaim sebagai konten aman bila content reference bukan reference yang diizinkan. Menutup G-01 dan G-A3 (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:215-238`).
+
+#### S104 — Persona MVP sebagai field versi dan lifecycle Agent terdefinisi (P0)
+
+Given MVP, When persona dibuat, Then persona tersimpan sebagai field pada `agent_versions` dan tidak memerlukan tabel personas terpisah, sesuai OD-09 (`docs/review-and-implementation/OPEN_DECISIONS.md:17-36`).
+
+Given transisi status Agent yang diusulkan, When transisi tidak ada dalam state diagram yang disepakati pada bab 5.3, Then `CanTransition` menolak dan audit mencatat percobaan. Given transisi sah, Then status berubah dan event `agent.status.changed` diteruskan. Status yang harus didefinisikan adalah draft, ready, idle, busy, degraded, error, disabled, dan archived (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:53-54`, `internal/domain/agents.go:15-24`).
+
+#### S105 — Test dan dry-run Agent (P0)
+
+Given agent dengan versi aktif dan binding mock, When `POST /agents/{id}/test` dipanggil dengan prompt uji dan tanpa tool sensitif, Then hasil test mengembalikan event ternormalisasi dan usage mock tanpa membuat task permanen dan tanpa side effect tool.
+
+Given agent tanpa binding aktif, When test dipanggil, Then response adalah validation error yang menjelaskan binding hilang, bukan panic atau stub.
+
+Catatan: detail AC publish, test, dan dry-run pada dokumen sumber dinyatakan kurang detail (`docs/review-and-implementation/MASTER_AUDIT_REPORT.md:72-91`). Story ini sengaja menuliskan AC yang lebih rinci agar dapat diuji, dan kerinciannya harus disahkan pada review epic.
+
+### EP-02 — Binding Agent-Account Deterministik dan Egress
+
+Sumber target: binding primary dan fallback deterministik adalah AC M1 dengan exit cross-tenant QA-001 dan QA-002 serta secret leak QA-015 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:96-102`).
+
+#### S201 — Binding dengan enabled dan priority eksplisit (P0)
+
+Given agent dengan dua akun, When client melakukan `PUT /agents/{id}/accounts` dengan satu primary enabled dan satu fallback enabled dengan priority lebih besar, Then resolusi mengembalikan primary pertama. Given primary dinonaktifkan lewat enabled false, When resolusi dipanggil, Then fallback dengan priority terkecil yang enabled yang dipilih.
+
+Given upaya menetapkan dua primary enabled untuk agent yang sama, When request diproses, Then response adalah conflict dan binding lama tidak berubah. Basis data juga harus menolak melalui partial unique index (`services/migrations/0012_agent_account_bindings.sql:12-18`, `docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:152-165`). Ini menutup kelemahan enabled yang selalu true sekarang (`internal/application/agent_usecase.go:147`).
+
+Given account dari workspace lain, When binding dicoba, Then request ditolak sebagai tidak ditemukan atau invalid input tanpa membocorkan keberadaan akun lintas workspace.
+
+#### S202 — Egress policy eksplisit per akun (P0)
+
+Given akun dengan egress policy `fail_closed=true` dan allowed countries kosong, When health check berjalan dari region yang tidak diizinkan, Then status koneksi menjadi degraded dan eksekusi ditolak sebelum provider dipanggil. Given policy mengizinkan region asal, When health check berjalan, Then status menjadi connected.
+
+Field target adalah `egress_policy` berisi pinned, fail_closed, allowed_countries, expected_asn, dan note (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:130-150`). Versi lama belum memiliki kolom ini (`muse-creative-lab-technical-docs/03_DATABASE_DESIGN.md:59-71`).
+
+#### S203 — Rotate dan archive akun tanpa merusak binding (P0)
+
+Given akun terikat sebagai primary, When `POST /accounts/{id}/rotate` berhasil, Then secret reference menunjuk ciphertext baru dan binding tetap menunjuk akun yang sama. Given `DELETE /accounts/{id}`, Then akun ter-archive lunak, binding yang menunjuknya dinonaktifkan, dan resolusi melewati akun tersebut.
+
+Endpoint rotate dan archive adalah tambahan final di atas katalog lama (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:60-84`).
+
+### EP-03 — Runtime Durable: Task, Run, Worker, dan Outbox
+
+Sumber target: M2 exit outcome adalah submit task, mock stream, dan restart worker tidak menghilangkan run (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:11-20`). AC M2 meliputi stream tersimpan, restart worker pulih tanpa duplicate QA-005 dan QA-006, serta WebSocket reconnect tanpa duplicate UI item QA-020 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:136-142`).
+
+#### S301 — Task dan task_runs dengan versi membeku (P0)
+
+Given agent ready dengan binding primary, When `POST /tasks` dan `POST /tasks/{id}/run` dipanggil dengan idempotency key, Then satu task dan satu run tercipta dengan `agent_version_id` yang membeku pada versi aktif saat itu, `trace_id` terisi, dan status awal queued. Given request yang sama diulang dengan idempotency key yang sama, Then run yang sama dikembalikan tanpa run kedua.
+
+Skema target mewajibkan `agent_version_id` NOT NULL sebagai frozen version pada `task_runs`, dengan `parent_run_id` dan `workflow_run_id` opsional dan lease owner serta expiry untuk recovery (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:316-341`). Tabel `tasks` memiliki mode eksekusi single, parallel, sequential_review, dan a2a_relay (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:295-314`).
+
+#### S302 — Worker lease, heartbeat, dan AgentExecutor (P0)
+
+Given run queued, When worker melakukan claim atomik, Then satu worker menjadi owner lease dan worker lain tidak dapat mengklaim run yang sama. Given lease kedaluwarsa tanpa heartbeat, When worker lain mencoba mengambil alih, Then run dapat dipulihkan sesuai attempt policy tanpa mengeksekusi ulang side effect yang sudah persisten.
+
+Given run diklaim, When AgentExecutor berjalan, Then ia memuat immutable version, binding, membership, dan tool bindings, memvalidasi permission, quota, concurrency, dan health, membangun context snapshot, lalu memanggil adapter (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:101-111`).
+
+#### S303 — Dispatch mock end-to-end via HTTP (P0)
+
+Given mock adapter dengan chat nyata, When task mock dijalankan dari HTTP sampai selesai, Then run berakhir succeeded, output tersimpan, dan usage tercatat. Ini menutup fakta bahwa mock sekarang nyata di adapter tetapi tidak terjangkau HTTP karena tidak ada caller (`internal/adapters/providers/mock/mock.go:54`, `internal/application/agent_usecase.go:17-25`).
+
+Given worker dimatikan di tengah run mock dan dinyalakan lagi, When recovery berjalan, Then run dipulihkan tanpa duplicate side effect dan tanpa kehilangan event yang sudah persisten, sesuai QA-005 dan QA-006 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:136-142`).
+
+#### S304 — Context builder dengan ACL dan budget (P0)
+
+Given room dengan pesan yang tidak diizinkan untuk agent, When context dibangun, Then pesan terlarang tidak masuk snapshot dan tidak diajukan ke provider. Given jumlah pesan dan file melebihi policy, When context dibangun, Then truncation mengikuti `max_messages` dan `max_files` dan `config_hash` snapshot disimpan untuk audit (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:166-172`).
+
+### EP-04 — Streaming, Cancel, dan Retry Ternormalisasi
+
+#### S401 — Persist run_events berurutan dan replay (P0)
+
+Given run yang menghasilkan banyak event token, When events dibaca lewat `GET /runs/{runId}/events`, Then urutan `sequence_no` naik tanpa celah yang tidak dijelaskan dan unique `(run_id, sequence_no)` terjaga (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:343-354`).
+
+Given client terputus lalu reconnect setelah sequence N, When WebSocket dibuka kembali, Then client menerima event setelah N tanpa duplikat item UI, sesuai QA-020 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:136-142`).
+
+#### S402 — WebSocket ticket sekali pakai (P0)
+
+Given user terautentikasi, When `POST /ws/ticket` dipanggil, Then ticket sekali pakai berTTL sekitar 30 detik diterbitkan. Given ticket yang sama dipakai kedua kali atau sudah kedaluwarsa, When connect dicoba ke `/api/v1/ws`, Then koneksi ditolak. Token panjang tidak boleh ada di URL (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:234-277`).
+
+Given subscription ke run milik workspace lain, When koneksi terdaftar, Then event lintas workspace tidak pernah terkirim dan otorisasi per subscription gagal secara eksplisit.
+
+#### S403 — Cancel crash-safe dan retry hanya transient (P1 berdasar plan, naik P0 untuk kontrak)
+
+Prioritas sumber untuk cancel dan retry adalah M2-09 P1 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:136-142`). Kontraknya tetap harus P0 sebelum Muse nyata dibuka karena tanpa cancel yang persisten, run yang dibatalkan dapat hidup lagi setelah crash.
+
+Given run streaming pada provider yang mendukung cancel, When `POST /runs/{runId}/cancel` dipanggil, Then request cancel tersimpan persisten, context dibatalkan, adapter `Cancel` dipanggil bila `SupportsCancel=true`, dan status akhir adalah cancelled. Given provider tidak mendukung cancel, When cancel dipanggil, Then status dilaporkan tidak dapat dibatalkan secara kooperatif dan run ditandai sesuai kebijakan yang disepakati, bukan dilaporkan sukses palsu (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:22-38`).
+
+Given kegagalan transient, When retry berjalan, Then attempt baru dibuat dengan backoff dan jitter maksimal 3 sebagai default. Given kegagalan permanent, Then tidak ada retry otomatis. Retry-After dihormati tanpa rotasi akun atau IP untuk evasi (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:178-182`).
+
+### EP-05 — Approval dan Tool Policy MCP Deny-by-Default
+
+Sumber target: M3 AC meliputi approval pending lalu decide lalu eksekusi mengikuti keputusan pada Scenario 9 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:146-179`). M4 adalah MCP Gateway dan human approval untuk sensitive tools (`muse-creative-lab-technical-docs/10_IMPLEMENTATION_ROADMAP.md:24-57`).
+
+#### S501 — Approval polymorphic dan katalog (P0)
+
+Given run yang memerlukan approval, When policy mengevaluasinya, Then record approval tercipta dengan `resource_type=run`, status pending, risk level, dan action summary. Given tool invocation sensitif, When tool diminta, Then approval tercipta dengan `resource_type=tool_invocation` atas resource yang sama. Given workflow run, When approval diminta, Then resource type-nya workflow_run (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:360-376`).
+
+Given approval pending, When `PATCH /approvals/{id}` dengan decision approved dipanggil oleh owner workspace, Then run atau tool yang menunggu melanjutkan sesuai keputusan. Given decision rejected atau kedaluwarsa, Then eksekusi yang menunggu dibatalkan. Given approval dari workspace lain, When dicoba diputuskan, Then ditolak.
+
+Katalog target meliputi `GET /approvals` dengan filter status dan risk, `GET /approvals/{id}`, dan `PATCH /approvals/{id}` (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:136-159`).
+
+#### S502 — Tool bindings per versi dan deny-by-default (P0)
+
+Given agent version tanpa tool binding untuk tool X, When model meminta tool X, Then request ditolak sebelum gateway memanggil server mana pun. Given tool terikat dengan approval_mode always, When tool diminta, Then approval pending dibuat lebih dahulu. Given approval_mode never pada tool yang allowlisted, When tool diminta, Then tool dapat berjalan dalam limits yang terikat (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:397-423`).
+
+Tool `enabled` default false pada katalog dan binding per `(agent_version_id, tool_id)` adalah bentuk deny-by-default yang dituju (`docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:397-423`, `muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:161-169`).
+
+#### S503 — Explosion limit dan egress tool (P0)
+
+Given run dengan batas maksimum call tercapai, When tool call berikutnya tiba, Then call ditolak dan tercatat sebagai pelanggaran policy, bukan dijalankan dengan concurrency tambahan. Given target URL mengarah ke localhost, IP privat, link-local, atau metadata endpoint tanpa izin eksplisit, When gateway mencoba memanggilnya, Then call diblokir.
+
+Ini menutup G-17 HIGH tentang tidak adanya explosion limit MCP (`docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:16-28`).
+
+### EP-06 — Multi-Agent: Room, Mention, dan A2A Relay
+
+Sumber target: M3 objective adalah kolaborasi multi-agent dan human-in-the-loop. Task P0 meliputi orchestrator parallel, sequential, dan review, A2A router dengan hop, TTL, dedupe, dan loop, context builder ACL dan budget, serta execution tracer (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:146-179`).
+
+#### S601 — Room dan membership agent (P0)
+
+Given owner membuat room dengan member Manager, R&D, Product, dan QA, When task dikirim ke room, Then orchestrator membuat task dan child runs per agent penerima dengan atribusi sumber yang traceable. Given agent dikeluarkan dari room, When mention baru masuk, Then agent tersebut tidak lagi menjadi target (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:66-71`, `muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:149-156`).
+
+#### S602 — Mention routing tervalidasi (P0)
+
+Given pesan berisi `@Manager`, When resolver berjalan, Then target disimpan sebagai daftar agent ID tervalidasi pada metadata pesan, bukan string nama mentah. Given mention ambigu, When resolver tidak dapat memilih satu agent, Then UI meminta pemilihan pengguna dan tidak dispatch dari nama yang tidak tervalidasi (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:119-124`, `docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:136-142`).
+
+#### S603 — A2A relay dengan hop, TTL, dedupe, dan loop detection (P0)
+
+Given relay dengan hop_count mencapai max_hops, When relay berikutnya tiba, Then ditolak dan tercatat. Given TTL kedaluwarsa, Then pesan tidak dieksekusi. Given `message_id` yang sama dikirim dua kali, Then eksekusi hanya terjadi sekali. Given rantai correlation kembali ke agent yang sama dalam pola loop, Then relay dihentikan oleh loop detection (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:89-115`, `docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:146-179`).
+
+Given penerima dengan permission lebih rendah dari pengirim, When payload meminta eskalasi permission, Then eskalasi ditolak. Secret tidak boleh ada dalam payload relay.
+
+#### S604 — Parallel, sequential review, dan aggregator (P0)
+
+Given empat agent mock dengan tugas independen, When dispatch parallel berjalan, Then setiap child run memiliki status sendiri, batas concurrency workspace, account, dan provider dihormati, dan aggregator menghasilkan ringkasan dengan atribusi per agent (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:78-87`).
+
+Given sequential review, When stage pertama selesai, Then stage berikutnya menerima hanya hasil yang sudah disanitasi. Given review gagal, Then revisi berjalan dengan iterasi terbatas dan status child tetap traceable per stage (`muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:78-87`).
+
+Exit epic: empat agent mock berkolaborasi secara traceable sebagai child runs pada Scenario 5 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:146-179`).
+
+### EP-07 — Provider Muse Nyata via Noise WS Non-CVM
+
+Sumber target utama adalah feasibility §13 dengan task rinci M5-03 sampai M5-10 (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:234-247`). Plan generik M5 memakai M5-01 sampai M5-05 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:220-250`). Perbedaan penomoran itu dicatat pada bab 5.3 dan tidak boleh disembunyikan.
+
+#### S701 — Auth cookie ke gateway creds dengan klasifikasi outcome (P0)
+
+Given cookie yang valid, When adapter memvalidasi lewat `auth_check` lalu wake dan lease VM dan token dan notary, Then gateway creds diperoleh dan di-cache per hash cookie dan proxy selama 240 detik. Given `auth_check` mengembalikan 401 atau 403, Then outcome adalah NeedsAuth dan akun ditandai reconnect_required. Given jaringan gagal atau lease belum assigned yang dapat dipulihkan, Then outcome dibedakan antara Retryable dan Permanent sesuai klasifikasi error turn (`docs/review-and-implementation/FEATURE_ADOPTION_ANALYSIS_PART3.md:54-66`).
+
+Rantai referensi yang ditiru adalah cookie, auth_check, wake, lease-vm, token, notary, lalu Noise (`src-tauri/src/protocol_muse.rs:136-168`, `src-tauri/src/protocol_muse.rs:530-626`). Cookie diperoleh dari import manual write-only karena browser tidak dapat menangkap cookie cross-origin `muse.ai` akibat CORS dan SameSite (`docs/review-and-implementation/FEATURE_ADOPTION_ANALYSIS_PART3.md:7-21`).
+
+#### S702 — Noise transport dan chat execute dengan streaming (P0)
+
+Given gateway creds non-CVM, When adapter menjalankan handshake Noise XX dan subscribe delta stream lalu chat stream, Then event `delta.text_append` dipetakan menjadi `ExecutionEvent` kind token secara berurutan dan diteruskan ke `run_events` Muse Lab. Given stream diam tanpa teks sampai deadline, Then outcome fallback atau error yang jujur, bukan teks kosong yang dilaporkan sukses (`src-tauri/src/protocol_muse.rs:1492-1546`, `src-tauri/src/protocol_muse.rs:1930-2092`).
+
+Given adapter Muse saat ini masih stub (`internal/adapters/providers/muse/muse.go:174-180`), story ini hanya dapat ditutup setelah handler handshake dan framing protobuf Go tersedia di belakang `ProviderAdapter` dan lolos contract test. Browser tidak dapat melakukan Noise sehingga eksekusi wajib di backend Go (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:9-14`).
+
+#### S703 — Deteksi CVM dan capabilities jujur (P0, gate wajib)
+
+Given `notary_token` berawalan `delegation.`, When creds diambil, Then akun diklasifikasikan CVM, `supportsChat=false`, dan eksekusi protokol ditolak dengan pesan unsupported yang dapat ditindaklanjuti pengguna menuju web resmi. Given payload Msg2 mengandung substring `confidential`, When handshake berjalan, Then klasifikasi dan penolakan yang sama berlaku (`src-tauri/src/protocol_muse.rs:600-626`, `src-tauri/src/protocol_muse.rs:1492-1546`, `docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:85-105`).
+
+Given akun CVM, When UI menampilkan status, Then UI tidak menampilkan tombol execute protokol sebagai tersedia. Fallback WebView tidak dibangun sebagai bagian story ini karena OD-03 masih terbuka dan memerlukan security review terpisah (`docs/review-and-implementation/OPEN_DECISIONS.md:7-13`).
+
+#### S704 — Approval resolve dan resume pada jalur Muse (P0)
+
+Given activity approval pada stream Muse, When approval pending terdeteksi, Then run masuk WaitingApproval Muse Lab. Given approver memutuskan allow_once atau deny, When keputusan dikirim lewat service sentinel dan resume dijalankan, Then streaming dilanjutkan hanya bila keputusan mengizinkan dan run dicatat sebagai resumed (`src-tauri/src/protocol_muse.rs:2154-2245`, `src-tauri/src/protocol_muse.rs:1681-1719`).
+
+#### S705 — Health, quota, concurrency-safe binding, dan feature flag (P0)
+
+Given akun Muse terhubung, When health check dan quota RSC berjalan, Then status dan kapasitas tercermin pada list Agent tanpa membocorkan cookie (`internal/adapters/providers/muse/muse.go:124-172`). Given dua run bersamaan menunjuk akun yang sama dengan `account_concurrency=1`, When scheduler berjalan, Then hanya satu run yang memegang akun dalam satu waktu dan run lain menunggu atau dijadwalkan ulang sesuai policy (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:117-120`).
+
+Given protokol berubah atau endpoint `/api/hatch/*` rapuh, When feature flag Muse dinonaktifkan, Then provider Muse dilaporkan unsupported dan mock tetap menjadi jalur M0 sampai M4 yang aman (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:216-230`, `docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:102-106`).
+
+Exit epic memakai bahasa feasibility gate. Jalur resmi bekerja dengan test account, batasan didokumentasikan sebagai unsupported, dan tidak ada endpoint privat atau teknik evasi. Epic boleh ditutup dengan dokumentasi keterbatasan bila provider tidak mendukung, bukan dipaksa menjadi jalan (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:220-250`).
+
+### EP-08 — Frontend Agent Lengkap
+
+#### S801 — Detail Agent, edit via versi baru, pause dan resume (P0)
+
+Given agent pada list, When pengguna membuka detail, Then halaman menampilkan overview, config versi aktif, skills, tools, task history, logs, dan metrics sesuai katalog detail target (`muse-creative-lab-technical-docs/01_PRODUCT_REQUIREMENTS.md:50-56`). Given pengguna mengubah persona atau system instruction di detail, When perubahan disimpan, Then versi draft baru tercipta dan versi aktif tidak berubah sampai publish. Ini menutup ketiadaan route edit sekarang (`apps/web/src/App.tsx:29-30`).
+
+Given agent disabled, When pengguna menekan Resume setelah transisi status pada S104 disahkan, Then status berubah sesuai state diagram dan tombol Pause menjadi tersedia. Sebelum S104 disahkan, tombol Pause dan Resume tetap disabled secara jujur (`apps/web/src/pages/Agents.tsx:165-170`).
+
+#### S802 — Wizard create yang jujur dan dapat dipilih providernya (P0)
+
+Given pengguna membuka `/agents/new`, When memilih provider dan model, Then pilihan tersebut yang dikirim ke API, bukan mock yang di-hardcode (`apps/web/src/pages/Agents.tsx:186-193`, `apps/web/src/pages/AgentWizard.tsx:47-62`). Given Gateway Node tidak tersedia pada milestone ini, Then kontrol ditampilkan sebagai tidak tersedia dengan alasan, bukan sebagai pilihan yang tampak dapat berfungsi (`apps/web/src/pages/AgentWizard.tsx:108-122`).
+
+Given Simpan Draft, Then perilaku yang terlihat pada UI sama dengan perilaku API sesudah S101, yaitu draft agent tercipta dan pengguna kembali ke list dengan status draft yang benar (`apps/web/src/pages/AgentWizard.tsx:34-45`).
+
+#### S803 — Chat eksekusi dan streaming pada Conversations (P0 setelah EP-03 dan EP-04)
+
+Given route Conversations bukan lagi ComingSoon, When pengguna mengirim prompt ke agent, Then UI menampilkan status queued, streaming token berurutan, dan status akhir tanpa duplikat setelah reconnect. Given WebSocket terputus, When reconnect berjalan, Then UI melanjutkan dari sequence terakhir (`apps/web/src/App.tsx:32-39`, `apps/web/src/pages/ComingSoon.tsx:5-13`).
+
+#### S804 — Binding dua arah dari Agents dan Accounts (P0)
+
+Given pengguna membuka tab Agent Terhubung pada detail akun, When memilih bind atau unbind, Then perubahan yang sama tercermin pada modal binding dari sisi Agent dan pada resolusi binding berikut. Given akun tidak lagi terikat, When tab dimuat ulang, Then agent tidak lagi tampil sebagai terhubung (`apps/web/src/pages/Accounts.tsx:67-74`, `apps/web/src/pages/Agents.tsx:76-87`).
+
+#### S805 — Skill dan Persona manager pada wizard dan detail (P1 bertahap)
+
+Given pengguna membuka wizard pada milestone skill tersedia, When memilih skill dari daftar skill aktif workspace, Then pilihan tampil sebagai binding skill pada versi draft yang akan dibuat. Given skill belum tersedia, Then chip ditampilkan sebagai belum tersedia untuk milestone tersebut, bukan sebagai kontrol mati tanpa penjelasan (`apps/web/src/pages/AgentWizard.tsx:108-122`).
+
+### EP-09 — Observability, Audit, Usage, dan Hardening QA
+
+#### S901 — Logs, metrics, tasks, dan agent presence dari backend (P0 sebagian, P1 untuk dashboard ringkas)
+
+Given agent dengan run selesai dan gagal, When `GET /agents/{id}/tasks`, `logs`, dan `metrics` diminta, Then data berasal dari backend per workspace dan bukan angka statis frontend. Given dashboard summary pada M1-07 berprioritas P1, Then dashboard boleh menyusul setelah endpoint tasks dan logs stabil (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:86-107`, `docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:65-90`).
+
+#### S902 — Audit tanpa secret dan usage tercatat (P0)
+
+Given create, publish, binding, eksekusi, approval, dan cancel terjadi, When audit dibaca, Then setiap aksi memiliki actor, workspace, target, dan waktu, dan tidak ada cookie, ciphertext, atau plaintext yang muncul pada log, trace, event, maupun response frontend. Given run selesai, Then usage tercatat dari event done dan dapat direkonsiliasi dengan `run_events` (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:190`, `docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:105-124`).
+
+#### S903 — Heartbeat dan presence yang jujur (P1)
+
+Given service identity mengirim heartbeat, When `POST /agents/{id}/heartbeat` diterima, Then presence terakhir diperbarui tanpa mengubah status kapasitas. Given heartbeat berhenti, When presence dibaca setelah timeout yang disepakati, Then agent tidak lagi dilaporkan busy hanya karena heartbeat terakhir. Heartbeat bukan klaim berpikir atau kapasitas tak terbatas (`docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:209-212`).
+
+### Urutan dan dependensi antar story
+
+1. S104 state diagram Agent dan keputusan body API lebih dahulu karena S101, S201, dan S801 bergantung padanya.
+2. S101, S102, dan S103 berjalan berurutan dalam EP-01. S105 dapat berjalan paralel setelah S102.
+3. S201 dan S202 membangun fondasi EP-02. S203 menyusul setelah rotate akun stabil.
+4. S301, S302, S303, dan S304 adalah tulang punggung EP-03 dan tidak boleh dibalik.
+5. S401 dan S402 menyelesaikan EP-04 sebelum streaming frontend pada S803 dibuka.
+6. S501 lebih dahulu daripada S502 dan S503 karena S502 membutuhkan resource approval. S503 dapat paralel setelah S501.
+7. S601 dan S602 sebelum S603 dan S604 dalam EP-06.
+8. EP-07 feasibility, yaitu S701 dan S703, dapat dimulai paralel setelah EP-03 pada S303 menjadi hijau memakai mock. S702, S704, dan S705 menunggu EP-04 hijau.
+9. EP-08 mengikuti tiap API yang menjadi hijau, bukan dikerjakan sebagai satu big bang di akhir.
+10. EP-09 menempel sebagai syarat keluar pada setiap epic, bukan sebagai pekerjaan akhir.
+
+## 8. Strategi eksekusi Muse nyata vs mock
+
+### 8.1 Mock sebagai jalur utama M0 sampai M4
+
+Mock harus menjadi jalur yang lengkap lebih dahulu karena milestone M1 sampai M4 tidak bergantung pada provider nyata. Plan sumber menaruh Muse sebagai feasibility gate dan menyatakan mock menutupi M0 sampai M4 sebagai mitigasi risiko provider tidak menyediakan API resmi (`docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:102-106`).
+
+Mock sekarang sudah memiliki badan Execute, stream chunk, done dengan usage, Cancel no-op, dan Capabilities yang jujur (`internal/adapters/providers/mock/mock.go:54`). Yang hilang bukan adapter, melainkan caller dan route. EP-03 menutup itu dengan dispatch via task dan run. Karena itu urutan yang benar adalah menyelesaikan EP-03 memakai mock sebelum menilai EP-07.
+
+MVP realistis adalah 2 sampai 4 agent dengan satu room dan mock provider lebih dahulu bila M5 diperlakukan sebagai feasibility gate yang boleh berakhir unsupported (`docs/review-and-implementation/MASTER_AUDIT_REPORT.md:93-105`).
+
+### 8.2 Muse nyata hanya untuk akun non-CVM lewat Noise
+
+Jalur Muse nyata yang disahkan adalah cookie login web `muse.ai` menuju Hatch protocol Noise WebSocket tanpa API publik (`docs/review-and-implementation/OPEN_DECISIONS.md:7-13`). Adapter harus berada di backend Go sebagai protocol client karena browser tidak dapat menjalankan Noise (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:9-14`).
+
+Porting dari referensi Rust ke Go dipetakan pada feasibility §10, termasuk pemetaan fungsi kirim dan stream balasan referensi menjadi `adapter/chat.go` pada `Execute` Muse Lab (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:193-212`). Pola yang ditiru adalah rantai auth, creds, Noise, subscribe, dan stream pada bab 3.5. Pola yang tidak ditiru adalah injeksi DOM dan polling WebView.
+
+Syarat masuk EP-07 adalah EP-03 hijau memakai mock, EP-04 hijau untuk stream dan cancel, EP-02 hijau untuk binding dan egress, dan dokumentasi OD-03 diterima. Tanpa syarat itu, pekerjaan Noise akan membangun protokol di atas runtime yang belum durable.
+
+### 8.3 Klasifikasi outcome yang wajib dibedakan
+
+Adapter Muse harus mengembalikan klasifikasi yang dapat dipetakan ke status run dan status akun, bukan satu error generik. Klasifikasi yang dipakai referensi dan feasibility adalah sebagai berikut.
+
+| Outcome | Makna | Tindakan Muse Lab |
+|---|---|---|
+| Ok | Stream selesai dengan teks atau event done | Run succeeded, usage tercatat |
+| NeedsAuth | Cookie kosong atau `auth_check` 401 atau 403 | Akun menjadi reconnect_required, run gagal dengan alasan auth |
+| NeedsApproval | Activity approval terdeteksi pada stream | Run masuk WaitingApproval, resume hanya setelah keputusan |
+| FallbackWebView pada referensi | CVM, lease gagal, atau kondisi lain yang tidak dapat diproses protokol | Pada Muse Lab menjadi unsupported untuk CVM, dan retryable atau permanent sesuai sebab untuk sebab lain |
+| Retryable | Gagal sementara jaringan atau WS reset atau timeout | Retry dengan backoff dan jitter dalam batas attempt |
+| Permanent | Kegagalan yang tidak akan sembuh dengan retry yang sama | Run failed tanpa retry otomatis |
+
+Hasil referensi menunjukkan `ProtocolOutcome` dengan Ok, NeedsAuth, NeedsApproval, dan FallbackWebView sebagai kontrak bersama provider (`src-tauri/src/protocol_client.rs:21-38`). Klasifikasi error turn Muse Lab memakai NeedsAuth, NeedsApproval, Retryable, dan Permanent dengan retry hanya pada Retryable (`docs/review-and-implementation/FEATURE_ADOPTION_ANALYSIS_PART3.md:54-66`).
+
+### 8.4 Penanganan CVM
+
+Akun CVM tidak dapat diotomasi lewat protokol ini. Deteksinya ada dua, yaitu `notary_token` berprefix `delegation.` dan substring `confidential` pada payload Msg2 (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:85-105`). Pada deteksi itu, adapter wajib melaporkan `supportsChat=false` untuk akun tersebut.
+
+Konsekuensi produknya adalah sebagai berikut.
+
+1. UI tidak boleh menampilkan Muse sebagai tersedia untuk akun CVM.
+2. Pesan error harus mengarahkan pengguna ke web resmi untuk akun CVM, sejalan dengan perilaku referensi yang menyerah ke `FallbackWebView` dengan pesan CVM harus lewat web (`src-tauri/src/protocol_muse.rs:600-626`).
+3. Fallback WebView otomatis di Muse Lab tidak dibangun dalam plan ini. OD-03 masih terbuka dan browser automation memerlukan security review terpisah (`docs/review-and-implementation/OPEN_DECISIONS.md:7-13`, `docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:209-212`).
+4. Mekanisme bagaimana halaman web resmi meloloskan atestasi CVM tidak dibaca dari kode referensi dan karena itu tidak diklaim dalam plan ini. Referensi hanya terlihat menyerah ke FallbackWebView untuk kasus itu.
+
+### 8.5 Keputusan go atau no-go
+
+EP-07 memakai gerbang berikut. Bila satu saja gagal, EP-07 ditutup sebagai unsupported terdokumentasi dan pekerjaan berlanjut pada mock dan provider lain, bukan memaksa jalur privat atau evasi.
+
+- Handshake Noise dan framing protobuf Go lolos contract test terhadap fixture yang direkam dari perilaku protokol yang didokumentasikan.
+- Akun uji non-CVM menyelesaikan satu turn streaming sampai done dengan usage tercatat.
+- Akun uji CVM terdeteksi dan ditolak secara jujur pada kedua sinyal deteksi.
+- Cookie tidak pernah muncul pada log, event, trace, maupun response.
+- Turn yang dibatalkan berhenti sesuai kontrak cancel atau dilaporkan tidak mendukung cancel secara jujur.
+- Risiko protokol undocumented, cookie expiry, dan fragility endpoint `/api/hatch/*` terdokumentasi dengan feature flag dan prosedur rollback (`docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:216-230`).
+
+## 9. Rencana testing per epic
+
+Prinsip pengujian mengikuti DoD global sumber: setiap perubahan membawa migrasi, unit, integrasi, dan E2E yang relevan, tenant scoping teruji, log tanpa secret, UI states tercakup, dan dokumentasi diperbarui (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:323-335`). Gate milestone melarang lanjut bila AC belum terpenuhi, P0 masih ada, migrasi belum terverifikasi, tes keamanan kritis atau regresi gagal, atau dokumentasi belum diperbarui (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:323-335`).
+
+Kondisi sekarang lemah. Hanya ada satu test Go bertema Agent untuk config hash (`internal/domain/domain_test.go:26-37`). Semua rencana di bawah karena itu adalah pekerjaan baru, bukan daftar tes yang sudah ada.
+
+| Epic | Unit | Integrasi Postgres | Kontrak HTTP | E2E atau skenario | Khusus |
+|---|---|---|---|---|---|
+| EP-01 | Slug, hash lengkap, CanTransition, version_no race | Unique slug, unique version, FK active version, archive filter | PATCH, archive, clone, versions, publish, skills | Wizard create sampai publish | QA-001 dan QA-002 cross-tenant, QA-015 secret leak |
+| EP-02 | Resolusi primary dan fallback, egress decision | Partial unique satu primary, replace-all rollback | PUT accounts dengan enabled dan priority | Binding dari UI Agents | Konflik dua primary, akun lintas workspace |
+| EP-03 | Lease claim, context truncation, idempotency | Task, run, lease expiry, outbox urutan | POST tasks dan run, GET runs | Submit mock sampai succeeded | QA-005 dan QA-006 restart tanpa duplicate, concurrency duplicate dispatch |
+| EP-04 | Klasifikasi retry, cancel state | `run_events` unique sequence | GET events, cancel, retry, WS ticket | Stream UI dan reconnect | QA-020 reconnect tanpa duplikat, cancel setelah restart |
+| EP-05 | Policy approval, allowlist, limits | Approval polymorphic, tool bindings per versi | GET dan PATCH approvals, tool invoke | Scenario 9 approval decide lalu lanjut | Tool di luar allowlist, explosion limit, egress privat |
+| EP-06 | Hop, TTL, dedupe, loop, mention resolver | Child runs dan parent linkage | Rooms, messages, mention dispatch | Scenario 5 empat agent traceable | QA-011 dan QA-012 hop, TTL, loop |
+| EP-07 | Klasifikasi outcome, deteksi CVM, cache creds | Secret hanya ciphertext | Connect, health, execute test account | Satu turn non-CVM sampai done | Contract test Noise offline, CVM delegation, CVM confidential, cookie leak scan |
+| EP-08 | Filter, pagination, state UI | Bukan lapisan ini | Mock API contract pada client | Create, edit versi, binding dua arah, chat streaming | Reconnect UI, status disabled jujur |
+| EP-09 | Redaction helper | Audit query per workspace | Logs, metrics, tasks endpoint | Dashboard dari data backend | Secret leak corpus pada log dan event |
+
+Ketentuan tambahan per lapisan adalah sebagai berikut.
+
+1. Unit test wajib ada untuk setiap usecase baru pada EP-01, EP-02, EP-03, dan EP-05 karena saat ini tidak ada tes usecase Agent sama sekali (`internal/domain/domain_test.go:26-37`).
+2. Integrasi Postgres wajib memakai database asli, bukan mock repository, untuk EP-01 sampai EP-06 karena jaminan utama plan ini berada pada constraint basis data, lease, dan urutan event.
+3. Tes kontrak HTTP wajib memeriksa bahwa response version tidak membocorkan system instruction bila memang tidak dirancang untuk dikembalikan, dan bahwa tidak ada field secret pada response apa pun (`internal/transport/http/agent_dto.go:40-57`).
+4. Tes E2E wajib mencakup rantai create agent, version, publish, bind, submit task mock, stream, dan hasil tampil. Rantai create workspace, agent, account, room, task, MCP, dan workflow adalah E2E-01 sampai E2E-07 pada traceability (`docs/review-and-implementation/TRACEABILITY_MATRIX.md:50-58`).
+5. Tes keamanan wajib mencakup cross-tenant pada setiap endpoint baru, secret leak pada log dan event, approval lintas workspace, dan tool egress ke alamat privat. Ini adalah exit M1 QA-001, QA-002, dan QA-015 (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:96-102`).
+6. Tes regresi restart wajib mematikan worker di tengah run pada EP-03 dan mematikan koneksi WebSocket di tengah stream pada EP-04. Klaim durable tanpa tes restart tidak boleh diterima.
+
+## 10. Risiko dan mitigasi
+
+| Risiko | Kemungkinan dan dampak | Mitigasi dalam plan | Sumber |
+|---|---|---|---|
+| Provider tidak menyediakan API resmi untuk Muse | Probabilitas tinggi, dampak M5 gagal atau tertunda | Posisikan M5 sebagai feasibility gate, mock menutupi M0 sampai M4, EP-07 boleh ditutup unsupported | `docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:102-106` |
+| Protokol Hatch berubah karena undocumented | Endpoint dan framing dapat berubah sewaktu-waktu | Contract test, versioning protokol, feature flag, rollback ke mock | `docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:216-230` |
+| Akun CVM tidak dapat memakai protokol | Sebagian akun uji dapat berstatus CVM | Deteksi dua sinyal, `supportsChat=false`, pesan ke web resmi, tanpa fallback DOM otomatis | `docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:85-105` |
+| Cookie kedaluwarsa atau session only | Auth dapat gagal di tengah operasi | Klasifikasi NeedsAuth, status reconnect_required, rotate manual, cache creds pendek 240 detik | `src-tauri/src/protocol_muse.rs:20-28`, `docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:216-230` |
+| Concurrency sesi akun melebihi batas provider | Dua run memakai akun yang sama bersamaan | `account_concurrency` default 1, cap workspace dan agent, scheduler menghormati lease | `docs/review-and-implementation/AGENT_RUNTIME_IMPLEMENTATION.md:117-120` |
+| Duplikasi side effect setelah restart worker | Run dieksekusi ulang dari awal | Lease atomik, outbox persisten, idempotency key, attempt policy, QA-005 dan QA-006 | `docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:136-142` |
+| Kebocoran secret ke log, event, atau UI | Cookie atau ciphertext muncul di tempat yang salah | Hanya ciphertext di DB, redaction test, secret leak QA-015 sebagai gate | `docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:105-124` |
+| Ledakan tool call dan anak task | Model memanggil banyak tool atau relay tanpa batas | Explosion limit, max hops, TTL, dedupe, loop detection, fan-out terbatas | `docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:16-28`, `muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:89-115` |
+| Egress ke alamat internal melalui tool | Server-side request ke localhost atau metadata | Egress allowlist dan blokir alamat privat kecuali eksplisit | `muse-creative-lab-technical-docs/05_AGENT_ORCHESTRATION.md:161-169` |
+| Inkonsistensi dokumen sumber | Penomoran M5, permission RBAC, dan UUID saling bertabrakan | Keputusan eksplisit pada bab 5.3 sebelum epic terkait dimulai | `docs/review-and-implementation/FINAL_API_SPECIFICATION.md:60-84`, `docs/review-and-implementation/FINAL_DATABASE_DESIGN.md:3-9` |
+| Browser automation tergesa-gesa untuk CVM | Risiko keamanan dan kepatuhan tanpa review | OD-03 tetap terbuka, WebView hanya setelah security review terpisah | `docs/review-and-implementation/OPEN_DECISIONS.md:7-13` |
+| Frontend menampilkan fitur yang belum ada | UI terlihat selesai padahal API mati | Kontrol mati diganti label belum tersedia, tombol hanya aktif setelah API hijau | `apps/web/src/pages/AgentWizard.tsx:108-122` |
+
+Risiko operasional teratas yang sudah dicatat sumber adalah provider tanpa API resmi dengan probabilitas tinggi dan dampak M5 gagal atau tertunda, dengan mitigasi feasibility gate dan mock untuk M0 sampai M4. Risiko concurrency sesi akun berada pada probabilitas sedang dengan mitigasi account-level concurrency satu sebagai default (`docs/review-and-implementation/DOCUMENT_GAP_ANALYSIS.md:102-106`).
+
+## 11. Definition of Done
+
+Plan ini selesai dikerjakan bila seluruh butir berikut terpenuhi. Butir global mengikuti DoD sumber (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:323-335`) dan diperluas khusus untuk Agent.
+
+### 11.1 Definition of Done global
+
+1. Semua AC epic yang tercakup lulus pada tes otomatis dan, untuk EP-07 saja, pada satu akun uji manusia yang terdokumentasi.
+2. Migrasi basis data tervalidasi pada PostgreSQL bersih dan pada upgrade dari skema saat ini. Migrasi yang gagal tidak boleh diteruskan sebagai selesai.
+3. Unit, integrasi, kontrak HTTP, dan E2E untuk epic yang berubah menjadi hijau di CI. Tidak ada tes yang di-skip untuk menutupi kegagalan.
+4. Tenant scoping teruji lintas workspace untuk setiap endpoint dan query baru. QA-001 dan QA-002 lulus.
+5. Log, trace, event, audit, dan response frontend bebas secret. QA-015 lulus.
+6. Semua state UI tercakup, termasuk loading, kosong, error, disabled jujur, dan reconnect. Tidak ada kontrol yang tampak berfungsi padahal mati.
+7. Dokumentasi, runbook, dan catatan keterbatasan diperbarui. Keterbatasan CVM dan protokol tertulis pada dokumen yang dibaca pengguna.
+8. Tidak ada P0 atau P1 yang belum terselesaikan pada area yang diklaim selesai. P1 yang disengaja ditunda harus tercatat dengan alasan dan pemilik.
+9. Gate milestone dipatuhi. Tidak lanjut bila AC belum terpenuhi, P0 masih ada, migrasi belum terverifikasi, tes keamanan kritis atau regresi gagal, atau dokumentasi belum diperbarui (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:323-335`).
+
+### 11.2 Definition of Done khusus Agent per epic
+
+- EP-01 selesai bila CRUD lengkap, versi immutable dengan hash lengkap, skill terikat per versi, dan lifecycle Agent tertulis dan teruji. Exit M1 yang berbunyi agent dibuat, versioned, published, dan terikat tanpa secret leakage harus dapat didemonstrasikan (`docs/review-and-implementation/COMPLETE_IMPLEMENTATION_PLAN.md:96-102`).
+- EP-02 selesai bila resolusi binding deterministik pada tes konflik dan tes nonaktif, egress fail-closed teruji, dan rotate tidak merusak binding.
+- EP-03 selesai bila submit task mock dari HTTP selesai, restart worker memulihkan run tanpa duplicate pada QA-005 dan QA-006, dan context snapshot menghormati ACL.
+- EP-04 selesai bila `run_events` berurutan dapat di-replay, WebSocket ticket sekali pakai teruji, reconnect lulus QA-020, dan cancel yang diminta sebelum restart tetap berlaku sesudah restart.
+- EP-05 selesai bila approval pending lalu decide lalu eksekusi mengikuti keputusan pada Scenario 9, tool di luar allowlist ditolak, dan explosion limit menolak call berlebih.
+- EP-06 selesai bila empat agent mock berkolaborasi traceable pada Scenario 5, relay melawan hop, TTL, dan loop pada QA-011 dan QA-012, dan mention tidak pernah dispatch dari string mentah.
+- EP-07 selesai sebagai salah satu dari dua hasil yang sah. Hasil pertama adalah satu turn Muse nyata non-CVM selesai streaming sampai done dengan usage, approval resume bekerja, dan CVM ditolak jujur. Hasil kedua adalah EP-07 ditutup sebagai unsupported terdokumentasi dengan bukti contract test dan alasan go atau no-go pada bab 8.5. Hasil yang tidak sah adalah klaim Muse jalan berdasarkan stub atau berdasarkan tes yang hanya menjalankan mock.
+- EP-08 selesai bila alur create, edit via versi baru, publish, binding dua arah, test, dan chat streaming dapat dilakukan pengguna akhir tanpa menyentuh API secara manual, dan semua kontrol yang belum tersedia berlabel jujur.
+- EP-09 selesai bila logs, metrics, tasks, audit, dan usage berasal dari backend per workspace, heartbeat tidak disalahartikan sebagai kapasitas, dan seluruh gate QA pada bab 9 menjadi hijau.
+
+### 11.3 Hal yang secara eksplisit di luar Definition of Done plan ini
+
+- Browser automation dan fallback WebView otomatis untuk akun CVM. Itu adalah OD-03 yang masih terbuka dan membutuhkan security review terpisah, bukan pekerjaan diam-diam di dalam EP-07.
+- Tabel personas terpisah. MVP memakai persona sebagai field versi. Tabel terpisah hanya P1 bila reuse lintas agent benar-benar dibutuhkan (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:108-119`).
+- Canvas, knowledge, marketplace, dan desktop. Ketiganya adalah P2 yang dinilai tepat oleh audit dan tidak menjadi syarat selesai fitur Agent (`docs/review-and-implementation/MASTER_AUDIT_REPORT.md:93-105`).
+
+
+
+
+
+
