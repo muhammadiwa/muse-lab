@@ -160,7 +160,7 @@ func TestWSRunStreamIntegration(t *testing.T) {
 	wsSvc := application.NewWorkspaceUseCase(store, audit)
 	accountsSvc := application.NewAccountUseCase(store, store, store, v, mock.New(), audit)
 	agentsSvc := application.NewAgentUseCase(store, store, store, v, audit, mock.New())
-	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, audit, log)
+	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, store, store, audit, log)
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 	srv := NewServer(authSvc, wsSvc, accountsSvc, agentsSvc, runtimeSvc, dashSvc, tokens, log, func(ctx context.Context) error {
 		return pool.Ping(ctx)

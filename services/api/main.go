@@ -71,7 +71,7 @@ func run() error {
 	wsSvc := application.NewWorkspaceUseCase(store, audit)
 	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, mockAdapter)
 	agentsSvc := application.NewAgentUseCase(store, store, store, vaultAdapter, audit, museAdapter, mockAdapter)
-	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, audit, log)
+	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, store, store, audit, log)
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 
 	// Durable in-process worker: claims runs under lease, recovers after

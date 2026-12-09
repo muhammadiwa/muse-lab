@@ -57,6 +57,14 @@ type ExecuteRequest struct {
 	TimeoutSeconds int
 }
 
+// ToolCallRequest is a normalized model tool call from a provider stream.
+type ToolCallRequest struct {
+	ID        string
+	Name      string
+	ServerKey string // MCP server name when the provider scopes the call
+	Arguments map[string]any
+}
+
 // ExecutionEvent is a normalized provider stream event.
 type ExecutionEvent struct {
 	Kind  string // meta | token | tool_call_req | tool_result | status | done | error
@@ -66,6 +74,8 @@ type ExecutionEvent struct {
 	// RetryAfterSeconds is the provider-advised delay before a retry of a
 	// transient error event, when the provider supplied one (S403).
 	RetryAfterSeconds *int
+	// ToolCall carries the model-requested tool call on tool_call_req events.
+	ToolCall *ToolCallRequest
 }
 
 // ExecutionStream yields normalized events until completion.

@@ -154,6 +154,83 @@ func (m *noCancelMock) Execute(_ context.Context, req ports.ExecuteRequest) (por
 	return &slowStream{tokens: chunkRunes(reply, 12), delay: m.delay}, nil
 }
 
+// toolScriptProvider emits scripted tool_call_req events, then a normal
+// token reply and done, like a model that requests tools mid-turn.
+type toolScriptProvider struct {
+	*mock.Adapter
+	mu    sync.Mutex
+	calls []ports.ToolCallRequest
+}
+
+func (p *toolScriptProvider) ProviderKey() string { return "toolmock" }
+
+func (p *toolScriptProvider) setCalls(calls []ports.ToolCallRequest) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = calls
+}
+
+func (p *toolScriptProvider) Execute(_ context.Context, req ports.ExecuteRequest) (ports.ExecutionStream, error) {
+	if req.UserPrompt == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	p.mu.Lock()
+	calls := append([]ports.ToolCallRequest(nil), p.calls...)
+	p.mu.Unlock()
+	reply := fmt.Sprintf("[%s] Saya menerima tugas: %s", req.AgentVersion.PersonaName, req.UserPrompt)
+	return &toolScriptStream{calls: calls, tokens: chunkRunes(reply, 12)}, nil
+}
+
+type toolScriptStream struct {
+	calls    []ports.ToolCallRequest
+	tokens   []string
+	ci       int
+	ti       int
+	doneSent bool
+}
+
+func (s *toolScriptStream) Next(ctx context.Context) (ports.ExecutionEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.ExecutionEvent{}, err
+	}
+	if s.ci < len(s.calls) {
+		tc := s.calls[s.ci]
+		s.ci++
+		return ports.ExecutionEvent{Kind: "tool_call_req", ToolCall: &tc}, nil
+	}
+	if s.ti < len(s.tokens) {
+		t := s.tokens[s.ti]
+		s.ti++
+		return ports.ExecutionEvent{Kind: "token", Text: t}, nil
+	}
+	if !s.doneSent {
+		s.doneSent = true
+		return ports.ExecutionEvent{Kind: "done", Usage: map[string]any{
+			"input_units": 1, "output_units": len(s.tokens),
+		}}, nil
+	}
+	return ports.ExecutionEvent{}, errors.New("EOF")
+}
+
+// recordingHandler counts gateway executions and echoes the text argument.
+type recordingHandler struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (h *recordingHandler) ExecuteTool(_ context.Context, req ports.ToolExecutionRequest) (map[string]any, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls++
+	return map[string]any{"echo": req.Arguments["text"]}, nil
+}
+
+func (h *recordingHandler) callCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.calls
+}
+
 // Integration coverage for EP-03 (S301-S304) against a real database:
 // idempotent submit, lease claim race, mock dispatch end-to-end, restart
 // recovery without duplicate events, attempt exhaustion, ACL snapshot,
@@ -182,9 +259,16 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 	flaky := &flakyMock{Adapter: mock.New(), key: "flaky", failTimes: 2, code: "rate_limited", retrySecs: &retryOne}
 	perm := &flakyMock{Adapter: mock.New(), key: "permfail", failTimes: 1 << 30, code: "unauthorized"}
 	nocancel := &noCancelMock{Adapter: mock.New(), delay: 40 * time.Millisecond}
-	agents := NewAgentUseCase(store, store, store, v, audit, mock.New(), slow, flaky, perm, nocancel)
-	accounts := NewAccountUseCase(store, store, store, v, mock.New(), audit, slow, flaky, perm, nocancel)
-	runtimeSvc := NewRuntimeUseCase(store, agents, audit, log)
+	toolProv := &toolScriptProvider{Adapter: mock.New()}
+	agents := NewAgentUseCase(store, store, store, v, audit, mock.New(), slow, flaky, perm, nocancel, toolProv)
+	accounts := NewAccountUseCase(store, store, store, v, mock.New(), audit, slow, flaky, perm, nocancel, toolProv)
+	runtimeSvc := NewRuntimeUseCase(store, agents, store, store, audit, log)
+	echoH := &recordingHandler{}
+	guardedH := &recordingHandler{}
+	fetchH := &recordingHandler{}
+	runtimeSvc.RegisterToolHandler("echo", echoH)
+	runtimeSvc.RegisterToolHandler("guarded", guardedH)
+	runtimeSvc.RegisterToolHandler("fetch", fetchH)
 
 	var wsID, userID uuid.UUID
 	if err := pool.QueryRow(ctx, `SELECT w.id, w.created_by FROM workspaces w WHERE w.created_by IS NOT NULL LIMIT 1`).Scan(&wsID, &userID); err != nil {
@@ -874,6 +958,452 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 		}
 		if _, _, err := runtimeSvc.RetryRun(ctx, wsID, userID, runE2E.ID, ""); !errors.Is(err, domain.ErrConflict) {
 			t.Fatalf("retry succeeded run err = %v, want ErrConflict", err)
+		}
+	}
+
+	// --- EP-05 ---
+
+	drain("w-drain-ep05-0")
+
+	mkServer := func(name string) *domain.MCPServer {
+		srv, err := runtimeSvc.CreateMCPServer(ctx, CreateMCPServerInput{
+			WorkspaceID: wsID, UserID: userID, Name: name + "-" + suffix,
+			Transport: "http", Endpoint: "http://127.0.0.1:9",
+		})
+		if err != nil {
+			t.Fatalf("create server %s: %v", name, err)
+		}
+		return srv
+	}
+	mkTool := func(srv *domain.MCPServer, toolName, risk string, enabled bool) *domain.MCPTool {
+		tool, err := runtimeSvc.CreateMCPTool(ctx, CreateMCPToolInput{
+			WorkspaceID: wsID, UserID: userID, ServerID: srv.ID, ToolName: toolName, RiskLevel: risk,
+		})
+		if err != nil {
+			t.Fatalf("create tool %s: %v", toolName, err)
+		}
+		if tool.Enabled {
+			t.Fatalf("tool %s created enabled, want deny-by-default false", toolName)
+		}
+		if enabled {
+			on := true
+			tool, err = runtimeSvc.UpdateMCPTool(ctx, UpdateMCPToolInput{
+				WorkspaceID: wsID, UserID: userID, ToolID: tool.ID, Enabled: &on,
+			})
+			if err != nil {
+				t.Fatalf("enable tool %s: %v", toolName, err)
+			}
+		}
+		return tool
+	}
+	toolAgent := func(name, persona string, toolPolicy map[string]any, bindings []VersionToolInput) (*domain.Agent, *domain.AgentVersion) {
+		a, err := agents.Create(ctx, CreateAgentInput{
+			WorkspaceID: wsID, UserID: userID, Slug: slugOf(name), DisplayName: name,
+		})
+		if err != nil {
+			t.Fatalf("create tool agent %s: %v", name, err)
+		}
+		ver, err := agents.CreateVersion(ctx, CreateVersionInput{
+			WorkspaceID: wsID, UserID: userID, AgentID: a.ID,
+			PersonaName: persona, SystemInstruction: "sys", ProviderKey: "toolmock", ToolPolicy: toolPolicy,
+		})
+		if err != nil {
+			t.Fatalf("create tool version %s: %v", name, err)
+		}
+		if len(bindings) > 0 {
+			if _, err := runtimeSvc.SetVersionTools(ctx, wsID, userID, a.ID, ver.ID, bindings); err != nil {
+				t.Fatalf("bind tools %s: %v", name, err)
+			}
+		}
+		if err := agents.Publish(ctx, wsID, userID, a.ID, ver.ID); err != nil {
+			t.Fatalf("publish tool agent %s: %v", name, err)
+		}
+		bindAccount(a.ID, "toolmock")
+		return a, ver
+	}
+	findInvocation := func(runID uuid.UUID, toolCallID string) *domain.ToolInvocation {
+		inv, err := store.GetInvocationByToolCall(ctx, wsID, runID, toolCallID)
+		if err != nil {
+			t.Fatalf("get invocation %s: %v", toolCallID, err)
+		}
+		return inv
+	}
+	runToolOnce := func(agentID uuid.UUID, prompt string) *RunDetail {
+		_, r, _, serr := runtimeSvc.SubmitTask(ctx, SubmitTaskInput{
+			WorkspaceID: wsID, UserID: userID, AgentID: agentID,
+			Input: map[string]any{"prompt": prompt},
+		})
+		if serr != nil {
+			t.Fatalf("runToolOnce submit: %v", serr)
+		}
+		return waitDone(r.ID, "w-tool")
+	}
+	attemptParked := func(agentID uuid.UUID, prompt string, resourceType domain.ApprovalResourceType) (*domain.TaskRun, *domain.Approval, bool) {
+		_, runP, _, serr := runtimeSvc.SubmitTask(ctx, SubmitTaskInput{
+			WorkspaceID: wsID, UserID: userID, AgentID: agentID,
+			Input: map[string]any{"prompt": prompt},
+		})
+		if serr != nil {
+			t.Fatalf("attemptParked submit: %v", serr)
+		}
+		processed, perr := runtimeSvc.ProcessNext(ctx, "w-park")
+		if perr != nil || !processed {
+			return nil, nil, false
+		}
+		d, derr := runtimeSvc.GetRunDetail(ctx, wsID, runP.ID)
+		if derr != nil || d.Run.Status != domain.RunWaitingApproval {
+			return nil, nil, false
+		}
+		if resourceType == domain.ApprovalResourceRun {
+			appr, aerr := store.GetApprovalByResource(ctx, wsID, domain.ApprovalResourceRun, runP.ID)
+			if aerr != nil {
+				return nil, nil, false
+			}
+			return runP, appr, true
+		}
+		st := string(domain.ApprovalPending)
+		rt := string(domain.ApprovalResourceToolInvocation)
+		list, lerr := store.ListApprovals(ctx, wsID, &st, nil, &rt)
+		if lerr != nil {
+			return nil, nil, false
+		}
+		for i := range list {
+			inv, ierr := store.GetToolInvocation(ctx, wsID, list[i].ResourceID)
+			if ierr == nil && inv.RunID != nil && *inv.RunID == runP.ID {
+				return runP, &list[i], true
+			}
+		}
+		return nil, nil, false
+	}
+
+	// S502: tool call without binding is denied by default (and recorded).
+	srvA := mkServer("ep05-a")
+	mkTool(srvA, "echo", "low", true)
+	agentDeny, _ := toolAgent("ep03-deny", "Deny Persona", nil, nil)
+	toolProv.setCalls([]ports.ToolCallRequest{
+		{ID: "deny-1", Name: "echo", ServerKey: srvA.Name, Arguments: map[string]any{"text": "x", "api_key": "supersecret"}},
+	})
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			before := echoH.callCount()
+			d := runToolOnce(agentDeny.ID, "tolak tool tanpa binding")
+			if d.Run.Status != domain.RunSucceeded {
+				continue
+			}
+			inv := findInvocation(d.Run.ID, "deny-1")
+			if inv.Status != domain.InvocationDenied || inv.ErrorCode == nil || *inv.ErrorCode != "no_binding" || !inv.Violation {
+				t.Fatalf("deny invocation = %+v, want denied/no_binding violation", inv)
+			}
+			if echoH.callCount() != before {
+				t.Fatalf("handler executed on denied call")
+			}
+			if inv.InputRedacted["api_key"] != "[redacted]" {
+				t.Fatalf("input not redacted: %v", inv.InputRedacted)
+			}
+			okSec = true
+		}
+		if !okSec {
+			t.Fatalf("deny-by-default section never succeeded")
+		}
+	}
+
+	// S502: bound tool with approval_mode never executes via gateway.
+	srvB := mkServer("ep05-b")
+	echoToolB := mkTool(srvB, "echo", "low", true)
+	agentNever, _ := toolAgent("ep03-never", "Never Persona", nil, []VersionToolInput{
+		{ToolID: echoToolB.ID, ApprovalMode: "never"},
+	})
+	toolProv.setCalls([]ports.ToolCallRequest{
+		{ID: "never-1", Name: "echo", ServerKey: srvB.Name, Arguments: map[string]any{"text": "halo"}},
+	})
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			before := echoH.callCount()
+			d := runToolOnce(agentNever.ID, "panggil echo")
+			if d.Run.Status != domain.RunSucceeded {
+				continue
+			}
+			inv := findInvocation(d.Run.ID, "never-1")
+			if inv.Status != domain.InvocationSucceeded {
+				t.Fatalf("never invocation = %+v, want succeeded", inv)
+			}
+			if echoH.callCount() != before+1 {
+				t.Fatalf("handler calls delta = %d, want 1", echoH.callCount()-before)
+			}
+			if inv.OutputRedacted["echo"] != "halo" {
+				t.Fatalf("output_redacted = %v, want echo=halo", inv.OutputRedacted)
+			}
+			okSec = true
+		}
+		if !okSec {
+			t.Fatalf("bound-never section never succeeded")
+		}
+	}
+
+	// S502: catalog-disabled tool is denied even when bound.
+	srvC := mkServer("ep05-c")
+	echoToolC := mkTool(srvC, "echo", "low", false)
+	agentDisabled, _ := toolAgent("ep03-disabled", "Disabled Persona", nil, []VersionToolInput{
+		{ToolID: echoToolC.ID, ApprovalMode: "never"},
+	})
+	toolProv.setCalls([]ports.ToolCallRequest{
+		{ID: "dis-1", Name: "echo", ServerKey: srvC.Name, Arguments: map[string]any{"text": "x"}},
+	})
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			before := echoH.callCount()
+			d := runToolOnce(agentDisabled.ID, "tool nonaktif")
+			if d.Run.Status != domain.RunSucceeded {
+				continue
+			}
+			inv := findInvocation(d.Run.ID, "dis-1")
+			if inv.ErrorCode == nil || *inv.ErrorCode != "tool_disabled" {
+				t.Fatalf("disabled invocation = %+v, want tool_disabled", inv)
+			}
+			if echoH.callCount() != before {
+				t.Fatalf("handler executed for disabled tool")
+			}
+			okSec = true
+		}
+		if !okSec {
+			t.Fatalf("disabled-tool section never succeeded")
+		}
+	}
+
+	// S501/S502: approval_mode always parks the run; reject cancels it.
+	srvD := mkServer("ep05-d")
+	guardedTool := mkTool(srvD, "guarded", "high", true)
+	agentGuard, _ := toolAgent("ep03-guard", "Guard Persona", nil, []VersionToolInput{
+		{ToolID: guardedTool.ID, ApprovalMode: "always"},
+	})
+	toolProv.setCalls([]ports.ToolCallRequest{
+		{ID: "guard-1", Name: "guarded", ServerKey: srvD.Name, Arguments: map[string]any{"text": "rahasia"}},
+	})
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			runP, appr, parked := attemptParked(agentGuard.ID, "butuh izin", domain.ApprovalResourceToolInvocation)
+			if !parked {
+				drain("w-guard-drain")
+				continue
+			}
+			before := guardedH.callCount()
+			decided, derr := runtimeSvc.DecideApproval(ctx, wsID, userID, appr.ID, "rejected", nil)
+			if derr != nil {
+				t.Fatalf("decide reject: %v", derr)
+			}
+			if decided.Status != domain.ApprovalRejected {
+				t.Fatalf("decided status = %s, want rejected", decided.Status)
+			}
+			d, _ := runtimeSvc.GetRunDetail(ctx, wsID, runP.ID)
+			if d.Run.Status != domain.RunCancelled {
+				t.Fatalf("rejected run = %s, want cancelled", d.Run.Status)
+			}
+			inv := findInvocation(runP.ID, "guard-1")
+			if inv.Status != domain.InvocationDenied || guardedH.callCount() != before {
+				t.Fatalf("rejected invocation = %+v handlerDelta=%d, want denied without execution", inv, guardedH.callCount()-before)
+			}
+			okSec = true
+		}
+		if !okSec {
+			t.Fatalf("guard reject path never parked")
+		}
+	}
+	// S501/S502: approval resumes the run and the tool executes once.
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			runP, appr, parked := attemptParked(agentGuard.ID, "butuh izin juga", domain.ApprovalResourceToolInvocation)
+			if !parked {
+				drain("w-guard-drain2")
+				continue
+			}
+			before := guardedH.callCount()
+			if _, derr := runtimeSvc.DecideApproval(ctx, wsID, userID, appr.ID, "approved", nil); derr != nil {
+				t.Fatalf("decide approve: %v", derr)
+			}
+			d := waitDone(runP.ID, "w-guard")
+			if d.Run.Status != domain.RunSucceeded {
+				continue
+			}
+			inv := findInvocation(runP.ID, "guard-1")
+			if inv.Status != domain.InvocationSucceeded || guardedH.callCount() != before+1 {
+				t.Fatalf("approved invocation = %+v handlerDelta=%d, want succeeded with 1 call", inv, guardedH.callCount()-before)
+			}
+			okSec = true
+		}
+		if !okSec {
+			t.Fatalf("guard approve path never succeeded")
+		}
+	}
+
+	// S501: run-level approval gate (require_run_approval policy).
+	agentGate, _ := toolAgent("ep03-rungate", "Gate Persona", map[string]any{"require_run_approval": true}, nil)
+	toolProv.setCalls(nil)
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			runP, appr, parked := attemptParked(agentGate.ID, "tolong kerjakan", domain.ApprovalResourceRun)
+			if !parked {
+				drain("w-gate-drain")
+				continue
+			}
+			if appr.ResourceType != domain.ApprovalResourceRun || appr.Status != domain.ApprovalPending {
+				t.Fatalf("gate approval = %+v, want pending run approval", appr)
+			}
+			if _, derr := runtimeSvc.DecideApproval(ctx, wsID, userID, appr.ID, "approved", nil); derr != nil {
+				t.Fatalf("gate approve: %v", derr)
+			}
+			d := waitDone(runP.ID, "w-gate")
+			if d.Run.Status == domain.RunSucceeded {
+				okSec = true
+			}
+		}
+		if !okSec {
+			t.Fatalf("run gate approve path never succeeded")
+		}
+	}
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			runP, appr, parked := attemptParked(agentGate.ID, "jangan kerjakan", domain.ApprovalResourceRun)
+			if !parked {
+				drain("w-gate-drain2")
+				continue
+			}
+			if _, derr := runtimeSvc.DecideApproval(ctx, wsID, userID, appr.ID, "rejected", nil); derr != nil {
+				t.Fatalf("gate reject: %v", derr)
+			}
+			d, _ := runtimeSvc.GetRunDetail(ctx, wsID, runP.ID)
+			if d.Run.Status == domain.RunCancelled {
+				okSec = true
+			}
+		}
+		if !okSec {
+			t.Fatalf("run gate reject path never cancelled")
+		}
+	}
+
+	// S503: explosion limit denies the next call as a policy violation.
+	agentBoom, _ := toolAgent("ep03-boom", "Boom Persona", map[string]any{"max_tool_calls": float64(1)}, []VersionToolInput{
+		{ToolID: echoToolB.ID, ApprovalMode: "never"},
+	})
+	toolProv.setCalls([]ports.ToolCallRequest{
+		{ID: "boom-1", Name: "echo", ServerKey: srvB.Name, Arguments: map[string]any{"text": "satu"}},
+		{ID: "boom-2", Name: "echo", ServerKey: srvB.Name, Arguments: map[string]any{"text": "dua"}},
+	})
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			before := echoH.callCount()
+			d := runToolOnce(agentBoom.ID, "ledakan tool")
+			if d.Run.Status != domain.RunSucceeded {
+				continue
+			}
+			inv1 := findInvocation(d.Run.ID, "boom-1")
+			inv2 := findInvocation(d.Run.ID, "boom-2")
+			if inv1.Status != domain.InvocationSucceeded {
+				t.Fatalf("boom-1 = %+v, want succeeded", inv1)
+			}
+			if inv2.Status != domain.InvocationDenied || inv2.ErrorCode == nil || *inv2.ErrorCode != "explosion_limit" || !inv2.Violation {
+				t.Fatalf("boom-2 = %+v, want denied explosion_limit violation", inv2)
+			}
+			if echoH.callCount() != before+1 {
+				t.Fatalf("handler delta = %d, want 1", echoH.callCount()-before)
+			}
+			okSec = true
+		}
+		if !okSec {
+			t.Fatalf("explosion section never succeeded")
+		}
+	}
+
+	// S503: private/link-local egress targets are blocked before execution.
+	srvG := mkServer("ep05-g")
+	fetchTool := mkTool(srvG, "fetch", "low", true)
+	agentFetch, _ := toolAgent("ep03-fetch", "Fetch Persona", nil, []VersionToolInput{
+		{ToolID: fetchTool.ID, ApprovalMode: "never"},
+	})
+	toolProv.setCalls([]ports.ToolCallRequest{
+		{ID: "fetch-1", Name: "fetch", ServerKey: srvG.Name, Arguments: map[string]any{"url": "http://169.254.169.254/latest/meta-data"}},
+	})
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			before := fetchH.callCount()
+			d := runToolOnce(agentFetch.ID, "ambil metadata")
+			if d.Run.Status != domain.RunSucceeded {
+				continue
+			}
+			inv := findInvocation(d.Run.ID, "fetch-1")
+			if inv.ErrorCode == nil || *inv.ErrorCode != "egress_blocked" || !inv.Violation {
+				t.Fatalf("fetch invocation = %+v, want egress_blocked violation", inv)
+			}
+			if fetchH.callCount() != before {
+				t.Fatalf("handler executed on blocked egress")
+			}
+			okSec = true
+		}
+		if !okSec {
+			t.Fatalf("egress section never succeeded")
+		}
+	}
+
+	// S502: approval_mode auto gates high-risk tools.
+	srvH := mkServer("ep05-h")
+	guardedToolH := mkTool(srvH, "guarded", "high", true)
+	agentAuto, _ := toolAgent("ep03-auto", "Auto Persona", nil, []VersionToolInput{
+		{ToolID: guardedToolH.ID, ApprovalMode: "auto"},
+	})
+	toolProv.setCalls([]ports.ToolCallRequest{
+		{ID: "auto-1", Name: "guarded", ServerKey: srvH.Name, Arguments: map[string]any{"text": "x"}},
+	})
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			runP, appr, parked := attemptParked(agentAuto.ID, "auto gate", domain.ApprovalResourceToolInvocation)
+			if !parked {
+				drain("w-auto-drain")
+				continue
+			}
+			if _, derr := runtimeSvc.DecideApproval(ctx, wsID, userID, appr.ID, "rejected", nil); derr != nil {
+				t.Fatalf("auto cleanup decide: %v", derr)
+			}
+			d, _ := runtimeSvc.GetRunDetail(ctx, wsID, runP.ID)
+			if d.Run.Status == domain.RunCancelled {
+				okSec = true
+			}
+		}
+		if !okSec {
+			t.Fatalf("auto high-risk gate never parked")
+		}
+	}
+
+	// S501: deciding another workspace's approval fails as not found.
+	{
+		okSec := false
+		for i := 0; i < 5 && !okSec; i++ {
+			runP, appr, parked := attemptParked(agentGate.ID, "lintas workspace", domain.ApprovalResourceRun)
+			if !parked {
+				drain("w-xws-drain")
+				continue
+			}
+			if _, err := runtimeSvc.DecideApproval(ctx, uuid.New(), userID, appr.ID, "approved", nil); !errors.Is(err, domain.ErrNotFound) {
+				t.Fatalf("cross-workspace decide err = %v, want ErrNotFound", err)
+			}
+			if _, derr := runtimeSvc.DecideApproval(ctx, wsID, userID, appr.ID, "rejected", nil); derr != nil {
+				t.Fatalf("cleanup decide: %v", derr)
+			}
+			d, _ := runtimeSvc.GetRunDetail(ctx, wsID, runP.ID)
+			if d.Run.Status == domain.RunCancelled {
+				okSec = true
+			}
+		}
+		if !okSec {
+			t.Fatalf("cross-workspace section never parked")
 		}
 	}
 

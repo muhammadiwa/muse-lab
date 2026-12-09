@@ -104,6 +104,21 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Post("/runs/{runId}/retry", s.handleRetryRun)
 			protected.Post("/ws/ticket", s.handleIssueWSTicket)
 
+			protected.Get("/approvals", s.handleListApprovals)
+			protected.Get("/approvals/{approvalId}", s.handleGetApproval)
+			protected.Patch("/approvals/{approvalId}", s.handleDecideApproval)
+
+			protected.Post("/mcp/servers", s.handleCreateMCPServer)
+			protected.Get("/mcp/servers", s.handleListMCPServers)
+			protected.Get("/mcp/servers/{serverId}", s.handleGetMCPServer)
+			protected.Patch("/mcp/servers/{serverId}", s.handleUpdateMCPServer)
+			protected.Delete("/mcp/servers/{serverId}", s.handleDeleteMCPServer)
+			protected.Get("/mcp/servers/{serverId}/tools", s.handleListMCPTools)
+			protected.Post("/mcp/servers/{serverId}/tools", s.handleCreateMCPTool)
+			protected.Patch("/mcp/tools/{toolId}", s.handleUpdateMCPTool)
+			protected.Get("/mcp/invocations", s.handleListInvocations)
+			protected.Put("/agents/{agentId}/tools", s.handleSetAgentTools)
+
 			protected.Get("/skills", s.handleListSkills)
 			protected.Post("/skills", s.handleCreateSkill)
 			protected.Get("/skills/{skillId}", s.handleGetSkill)

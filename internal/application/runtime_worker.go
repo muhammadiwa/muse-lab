@@ -3,10 +3,13 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
@@ -143,34 +146,10 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 	if caps, cerr := provider.Capabilities(ctx); cerr == nil {
 		supportsCancel = caps.SupportsCancel
 	}
-	plain, err := u.agents.credentialForAccount(ctx, acc)
-	if err != nil {
-		return fail("credential_error", "")
-	}
 
-	skillRefs := []string{}
-	if skills, serr := u.agents.ListVersionSkills(ctx, run.WorkspaceID, version.ID); serr == nil {
-		for _, sk := range skills {
-			if sk.Enabled {
-				skillRefs = append(skillRefs, sk.SkillSlug)
-			}
-		}
-	}
-	built := buildContext(version, run.AgentID, task.Input, skillRefs)
-	if strings.TrimSpace(built.UserPrompt) == "" {
-		return fail("empty_input", "")
-	}
-	if err := u.runtime.TransitionRun(ctx, run.WorkspaceID, run.ID, owner, ports.RunTransition{
-		Status: domain.RunRunning, InputSnapshot: built.Snapshot,
-	}); err != nil {
-		return err
-	}
-
-	// Cancellation (S403): a persisted cancel request is observed by a
-	// poll goroutine that cancels the execution context and invokes the
-	// adapter Cancel hook once when the provider supports it. Providers
-	// without cooperative cancel still stop at the next stream boundary
-	// because the execution context is cancelled here.
+	// Cancellation helpers (S403): a persisted cancel request ends the
+	// run cancelled; the poll goroutine below cancels the execution
+	// context and invokes the adapter Cancel hook when supported.
 	isCancelRequested := func() bool {
 		cur, gerr := u.runtime.GetRun(ctx, run.WorkspaceID, run.ID)
 		return gerr == nil && cur.CancelRequestedAt != nil
@@ -196,6 +175,75 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		_ = u.runtime.ReleaseRunLease(releaseCtx, run.WorkspaceID, run.ID, owner)
 		return nil
 	}
+	if isCancelRequested() {
+		return cancelledFinish()
+	}
+
+	// Run-level approval gate (S501): when the version policy requires
+	// approval, the run parks in waiting_approval until decided. An
+	// approved gate falls through; rejected/expired cancels.
+	if policyBool(version.ToolPolicy, "require_run_approval") {
+		appr, gerr := u.approvals.GetApprovalByResource(ctx, run.WorkspaceID, domain.ApprovalResourceRun, run.ID)
+		if gerr != nil && !errors.Is(gerr, domain.ErrNotFound) {
+			return fail("validation_error", "")
+		}
+		if appr == nil {
+			expiresAt := time.Now().Add(approvalTTL)
+			newAppr := &domain.Approval{
+				ID:                 uuid.New(),
+				WorkspaceID:        run.WorkspaceID,
+				ResourceType:       domain.ApprovalResourceRun,
+				ResourceID:         run.ID,
+				RequestedByAgentID: &run.AgentID,
+				ActionSummary:      fmt.Sprintf("Persetujuan eksekusi run oleh agen %s", version.PersonaName),
+				RiskLevel:          policyRisk(version.ToolPolicy, "approval_risk"),
+				Status:             domain.ApprovalPending,
+				ExpiresAt:          &expiresAt,
+			}
+			if cerr := u.approvals.CreateApproval(ctx, newAppr); cerr != nil {
+				return fail("validation_error", "")
+			}
+			return u.runtime.ParkRunForApproval(ctx, run.WorkspaceID, run.ID, owner)
+		}
+		switch appr.Status {
+		case domain.ApprovalApproved:
+			// Gate satisfied; proceed to execution.
+		case domain.ApprovalPending:
+			if approvalOverdue(appr) {
+				return cancelledFinish()
+			}
+			return u.runtime.ParkRunForApproval(ctx, run.WorkspaceID, run.ID, owner)
+		default:
+			return cancelledFinish()
+		}
+	}
+
+	plain, err := u.agents.credentialForAccount(ctx, acc)
+	if err != nil {
+		return fail("credential_error", "")
+	}
+
+	skillRefs := []string{}
+	if skills, serr := u.agents.ListVersionSkills(ctx, run.WorkspaceID, version.ID); serr == nil {
+		for _, sk := range skills {
+			if sk.Enabled {
+				skillRefs = append(skillRefs, sk.SkillSlug)
+			}
+		}
+	}
+	built := buildContext(version, run.AgentID, task.Input, skillRefs)
+	if strings.TrimSpace(built.UserPrompt) == "" {
+		return fail("empty_input", "")
+	}
+	if err := u.runtime.TransitionRun(ctx, run.WorkspaceID, run.ID, owner, ports.RunTransition{
+		Status: domain.RunRunning, InputSnapshot: built.Snapshot,
+	}); err != nil {
+		return err
+	}
+
+	// Poll for persisted cancel requests (S403): on observation, invoke
+	// the adapter Cancel hook once when supported and cancel the
+	// execution context so the stream stops at the next boundary.
 	if isCancelRequested() {
 		return cancelledFinish()
 	}
@@ -239,9 +287,11 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		if serr != nil {
 			outcome = u.classifyStop(ctx, execCtx, run, &leaseLost, serr)
 		} else {
-			outcome = u.consumeStream(ctx, execCtx, owner, run, stream, &leaseLost)
+			outcome = u.consumeStream(ctx, execCtx, owner, run, version, stream, &leaseLost)
 		}
 		switch outcome.kind {
+		case outcomeParked:
+			return u.runtime.ParkRunForApproval(ctx, run.WorkspaceID, run.ID, owner)
 		case outcomeDone:
 			if isCancelRequested() {
 				return cancelledFinish()
@@ -291,6 +341,7 @@ const (
 	outcomeCancelled streamOutcomeKind = "cancelled"
 	outcomeLost      streamOutcomeKind = "lost"
 	outcomeShutdown  streamOutcomeKind = "shutdown"
+	outcomeParked    streamOutcomeKind = "parked"
 )
 
 type streamOutcome struct {
@@ -333,9 +384,12 @@ func (u *RuntimeUseCase) classifyStop(ctx, execCtx context.Context, run *domain.
 // stream prefix is skipped so no event is duplicated after recovery.
 // Persisted error events do not count toward the skip prefix: a retry
 // execution starts a fresh provider stream whose first events are not a
-// replay of the previous failure. A skipped done event (persisted by a
-// worker that died before finalizing) completes the run immediately.
-func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner string, run *domain.TaskRun, stream ports.ExecutionStream, leaseLost *atomic.Bool) streamOutcome {
+// replay of the previous failure. Synthetic tool_result events also do
+// not count: they are produced by the gateway, not the provider stream.
+// A skipped done event (persisted by a worker that died before
+// finalizing) completes the run immediately. Tool calls are evaluated by
+// the gateway in both the replayed prefix and the live stream (S502).
+func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner string, run *domain.TaskRun, version *domain.AgentVersion, stream ports.ExecutionStream, leaseLost *atomic.Bool) streamOutcome {
 	existing, err := u.runtime.ListRunEvents(ctx, run.WorkspaceID, run.ID)
 	if err != nil {
 		return streamOutcome{kind: outcomeFailed, code: "internal_error"}
@@ -343,7 +397,7 @@ func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner strin
 	seq := int64(len(existing))
 	var skipLeft int64
 	for _, e := range existing {
-		if e.EventType != "error" {
+		if e.EventType != "error" && e.EventType != "tool_result" {
 			skipLeft++
 		}
 	}
@@ -357,6 +411,21 @@ func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner strin
 			skipLeft--
 			if ev.Kind == "done" {
 				return streamOutcome{kind: outcomeDone, usage: ev.Usage}
+			}
+			if ev.Kind == "tool_call_req" && ev.ToolCall != nil {
+				res := u.handleToolCall(ctx, run, version, *ev.ToolCall)
+				if res.failInternal {
+					return streamOutcome{kind: outcomeFailed, code: "internal_error"}
+				}
+				if res.park {
+					return streamOutcome{kind: outcomeParked}
+				}
+				if res.payload != nil {
+					seq++
+					if _, aerr := u.runtime.AppendRunEvent(ctx, run.WorkspaceID, run.ID, seq, "tool_result", res.payload); aerr != nil {
+						return streamOutcome{kind: outcomeFailed, code: "internal_error"}
+					}
+				}
 			}
 			continue
 		}
@@ -374,8 +443,31 @@ func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner strin
 		if ev.RetryAfterSeconds != nil {
 			payload["retry_after_seconds"] = *ev.RetryAfterSeconds
 		}
+		if ev.ToolCall != nil {
+			payload["tool"] = ev.ToolCall.Name
+			payload["tool_call_id"] = ev.ToolCall.ID
+			if redacted := redactMap(ev.ToolCall.Arguments); redacted != nil {
+				payload["arguments"] = redacted
+			}
+		}
 		if _, aerr := u.runtime.AppendRunEvent(ctx, run.WorkspaceID, run.ID, seq, ev.Kind, payload); aerr != nil {
 			return streamOutcome{kind: outcomeFailed, code: "internal_error"}
+		}
+		if ev.Kind == "tool_call_req" && ev.ToolCall != nil {
+			res := u.handleToolCall(ctx, run, version, *ev.ToolCall)
+			if res.failInternal {
+				return streamOutcome{kind: outcomeFailed, code: "internal_error"}
+			}
+			if res.park {
+				return streamOutcome{kind: outcomeParked}
+			}
+			if res.payload != nil {
+				seq++
+				if _, aerr := u.runtime.AppendRunEvent(ctx, run.WorkspaceID, run.ID, seq, "tool_result", res.payload); aerr != nil {
+					return streamOutcome{kind: outcomeFailed, code: "internal_error"}
+				}
+			}
+			continue
 		}
 		if ev.Kind == "token" && !streaming {
 			streaming = true

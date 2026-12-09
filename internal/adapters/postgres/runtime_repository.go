@@ -320,6 +320,7 @@ func (s *Store) TransitionRun(ctx context.Context, workspaceID, runID uuid.UUID,
 		        WHEN $3 = 'succeeded' THEN 'succeeded'
 		        WHEN $3 = 'failed' THEN 'failed'
 		        WHEN $3 = 'cancelled' THEN 'cancelled'
+		        WHEN $3 = 'waiting_approval' THEN 'waiting_approval'
 		        WHEN $3 IN ('running','streaming') AND status = 'queued' THEN 'running'
 		        ELSE status
 		    END,
@@ -437,6 +438,79 @@ func (s *Store) CancelQueuedRun(ctx context.Context, workspaceID, runID uuid.UUI
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// --- Approval parking (EP-05) ---
+
+// guardedRunTransition moves a run from one status to another in a single
+// tx with parent-task sync and an outbox row. owner, when non-nil, guards
+// the update to the current lease holder.
+func (s *Store) guardedRunTransition(ctx context.Context, workspaceID, runID uuid.UUID, fromStatus, toStatus, taskStatus string, owner *string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	terminal := toStatus == string(domain.RunSucceeded) || toStatus == string(domain.RunFailed) || toStatus == string(domain.RunCancelled)
+	var taskID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		UPDATE task_runs
+		SET status = $3,
+		    finished_at = CASE WHEN $4 THEN now() ELSE finished_at END,
+		    lease_owner = CASE WHEN $5 THEN NULL ELSE lease_owner END,
+		    lease_expires_at = CASE WHEN $5 THEN NULL ELSE lease_expires_at END,
+		    updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND status = $6
+		  AND ($7::text IS NULL OR lease_owner = $7)
+		RETURNING task_id`,
+		workspaceID, runID, toStatus, terminal, true, fromStatus, owner).Scan(&taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE tasks
+		SET status = $3,
+		    completed_at = CASE WHEN $4 THEN now() WHEN $3 = 'queued' THEN NULL ELSE completed_at END,
+		    updated_at = now()
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, taskID, taskStatus, terminal); err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"status": toStatus, "task_id": taskID.String(), "run_id": runID.String(),
+	})
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
+		VALUES ('task_run', $1, $2, $3)`, runID, "run."+toStatus, payload); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) ParkRunForApproval(ctx context.Context, workspaceID, runID uuid.UUID, owner string) error {
+	// Parked from validating (gate before start) or running/streaming
+	// (tool approval): lease-guarded per source status via two attempts.
+	for _, from := range []domain.RunStatus{domain.RunValidating, domain.RunRunning, domain.RunStreaming} {
+		err := s.guardedRunTransition(ctx, workspaceID, runID, string(from), string(domain.RunWaitingApproval), string(domain.TaskWaitingApproval), &owner)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, domain.ErrConflict) {
+			return err
+		}
+	}
+	return domain.ErrConflict
+}
+
+func (s *Store) ResumeRunFromApproval(ctx context.Context, workspaceID, runID uuid.UUID) error {
+	return s.guardedRunTransition(ctx, workspaceID, runID, string(domain.RunWaitingApproval), string(domain.RunQueued), string(domain.TaskQueued), nil)
+}
+
+func (s *Store) CancelWaitingRun(ctx context.Context, workspaceID, runID uuid.UUID) error {
+	return s.guardedRunTransition(ctx, workspaceID, runID, string(domain.RunWaitingApproval), string(domain.RunCancelled), string(domain.TaskCancelled), nil)
 }
 
 var _ ports.RuntimeRepository = (*Store)(nil)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,17 +25,27 @@ type RuntimeUseCase struct {
 	audit   *AuditService
 	log     *slog.Logger
 	tickets *WSTicketService
+
+	approvals ports.ApprovalRepository
+	tools     ports.ToolPolicyRepository
+
+	toolMu       sync.RWMutex
+	toolHandlers map[string]ports.ToolHandler
 }
 
 func NewRuntimeUseCase(
 	runtime ports.RuntimeRepository,
 	agents *AgentUseCase,
+	approvals ports.ApprovalRepository,
+	tools ports.ToolPolicyRepository,
 	audit *AuditService,
 	log *slog.Logger,
 ) *RuntimeUseCase {
 	return &RuntimeUseCase{
 		runtime: runtime, agents: agents, audit: audit, log: log,
-		tickets: NewWSTicketService(30 * time.Second),
+		approvals: approvals, tools: tools,
+		tickets:      NewWSTicketService(30 * time.Second),
+		toolHandlers: make(map[string]ports.ToolHandler),
 	}
 }
 

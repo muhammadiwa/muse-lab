@@ -62,6 +62,14 @@ type RuntimeRepository interface {
 	// in sequence order (replay cursor, S401/QA-020).
 	ListRunEventsAfter(ctx context.Context, workspaceID, runID uuid.UUID, after int64) ([]domain.RunEvent, error)
 
+	// ParkRunForApproval moves a leased run to waiting_approval and
+	// releases its lease so no worker claims it while approval is pending.
+	ParkRunForApproval(ctx context.Context, workspaceID, runID uuid.UUID, owner string) error
+	// ResumeRunFromApproval returns a waiting_approval run to queued.
+	ResumeRunFromApproval(ctx context.Context, workspaceID, runID uuid.UUID) error
+	// CancelWaitingRun terminally cancels a waiting_approval run.
+	CancelWaitingRun(ctx context.Context, workspaceID, runID uuid.UUID) error
+
 	// RequestCancel persists a cancellation request idempotently; the
 	// executing worker observes it and ends the run cancelled (S403).
 	RequestCancel(ctx context.Context, workspaceID, runID, userID uuid.UUID) (*domain.TaskRun, error)
