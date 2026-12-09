@@ -20,6 +20,7 @@ func (s *Server) handleDashboardSummary(w http.ResponseWriter, r *http.Request) 
 		ID           string  `json:"id"`
 		Name         string  `json:"name"`
 		Role         *string `json:"role,omitempty"`
+		Description  *string `json:"description,omitempty"`
 		Persona      string  `json:"persona"`
 		Status       string  `json:"status"`
 		AccountLabel *string `json:"account_label,omitempty"`
@@ -28,7 +29,7 @@ func (s *Server) handleDashboardSummary(w http.ResponseWriter, r *http.Request) 
 	for _, p := range sum.Presence {
 		presence = append(presence, presenceResponse{
 			ID: p.Agent.ID.String(), Name: p.Agent.DisplayName, Role: p.Agent.RoleKey,
-			Persona: p.PersonaName, Status: string(p.Status), AccountLabel: p.AccountLabel,
+			Description: p.Agent.Description, Persona: p.PersonaName, Status: string(p.Status), AccountLabel: p.AccountLabel,
 		})
 	}
 	accounts := make([]accountResponse, 0, len(sum.Accounts))

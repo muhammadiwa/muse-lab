@@ -180,6 +180,7 @@ export interface DashboardPresence {
   id: string;
   name: string;
   role?: string;
+  description?: string;
   persona: string;
   status: string;
   account_label?: string;

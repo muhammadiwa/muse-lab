@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Bot, Users, MessagesSquare, Plug, Network, Workflow,
-  BookOpen, BarChart3, ShieldCheck, Settings, LogOut, Bell, Search, ChevronDown, Boxes,
+  BookOpen, BarChart3, ShieldCheck, Settings, LogOut, Bell, Search, ChevronDown, ChevronRight, Boxes,
 } from "lucide-react";
 import { useSession } from "../lib/session";
 import { clearTokens } from "../lib/auth";
@@ -91,8 +91,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-20 hidden w-[264px] flex-col border-r border-border bg-surface md:flex">
         <div className="flex h-16 items-center gap-2.5 px-5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-700 text-white">
-            <Boxes className="h-5 w-5" />
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-700">
+            <svg viewBox="0 0 28 24" className="h-5 w-6" aria-hidden="true">
+              <path d="M4 20 L9.5 5 L14 13 L18.5 5 L24 20" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </span>
           <span className="leading-tight">
             <span className="block text-[15px] font-extrabold text-text">Muse Lab</span>
@@ -131,9 +133,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* bottom: decorative wave + user & workspace cards */}
         <div className="relative p-3">
-          <svg className="pointer-events-none absolute -left-6 bottom-0 h-28 w-40 opacity-60" viewBox="0 0 160 112" fill="none" aria-hidden="true">
-            <path d="M0 60C30 40 60 70 90 56C120 42 140 30 160 40V112H0Z" fill="#DDF5E6" />
-            <path d="M0 84C40 70 80 96 120 84C140 78 150 74 160 78V112H0Z" fill="#B9EBCB" opacity="0.6" />
+          <svg className="pointer-events-none absolute -left-10 bottom-0 h-44 w-64 opacity-70" viewBox="0 0 256 176" fill="none" aria-hidden="true">
+            <path d="M0 96C48 64 96 112 144 88C192 64 224 48 256 64V176H0Z" fill="#DDF5E6" />
+            <path d="M0 136C64 112 128 152 192 132C224 122 240 116 256 122V176H0Z" fill="#B9EBCB" opacity="0.6" />
           </svg>
           <div className="relative space-y-2">
             <div className="relative" ref={userRef}>
@@ -181,8 +183,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <header className="sticky top-0 z-10 flex h-14 items-center gap-3 border-b border-border bg-surface px-5 sm:px-8">
           <p className="hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted sm:flex">
             AI AGENT PLATFORM
-            <ChevronDown className="h-3 w-3 -rotate-90" />
-            <span className="text-text">{(workspace?.name ?? "").toUpperCase()}</span>
+            <ChevronRight className="h-3 w-3" />
+            <span className="font-bold text-text">{(workspace?.name ?? "").toUpperCase()}</span>
           </p>
           <form onSubmit={searchSubmit} className="ml-auto flex w-full max-w-sm items-center gap-2 rounded-full border border-border bg-surface-muted px-3.5 py-2">
             <Search className="h-4 w-4 shrink-0 text-text-muted" />
