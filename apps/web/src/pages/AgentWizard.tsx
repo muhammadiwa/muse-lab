@@ -1,22 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Check } from "lucide-react";
 import { api, type Account, type Agent, type McpServer, type McpTool, type Skill } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, Checkbox, Input, StatusPill } from "../components/ui";
 
-const SECTIONS = [
-  { id: "wiz-sec-identitas", label: "Identitas" },
-  { id: "wiz-sec-akun", label: "Akun Muse" },
-  { id: "wiz-sec-persona", label: "Persona" },
-  { id: "wiz-sec-tools", label: "MCP & Skill" },
-];
-
-// Role presets mirror the Stitch wizard design. Selecting one fills the
-// role_key and the Role / Jabatan field; the agent name stays free text.
-const ROLE_PRESETS = [
-  "QA", "Manager", "R&D", "Product", "Security",
-  "Developer", "Analyst", "Creative", "DevOps", "Support",
+// True wizard: exactly one step is rendered at a time. Step 1 identity,
+// step 2 Muse account binding plus persona instruction, step 3 MCP tools,
+// skills, and approval modes. Production agents always execute through the
+// muse provider on a bound Muse account, so there is no provider or model
+// choice to make here.
+const STEPS = [
+  { key: "identitas", label: "Identitas" },
+  { key: "akun", label: "Akun Muse & Persona" },
+  { key: "tools", label: "MCP, Skill & Approval" },
 ];
 
 const APPROVAL_OPTIONS = [
@@ -42,16 +39,12 @@ export function AgentWizard() {
   const { workspace } = useSession();
   const navigate = useNavigate();
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [activeSection, setActiveSection] = useState(SECTIONS[0].id);
+  const [stepIdx, setStepIdx] = useState(0);
 
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
-  const [rolePreset, setRolePreset] = useState("");
   const [desc, setDesc] = useState("");
   const [accountId, setAccountId] = useState("");
-  const [provider, setProvider] = useState("mock");
-  const [model, setModel] = useState("mock-default");
-  const [persona, setPersona] = useState("");
   const [instruction, setInstruction] = useState("");
   const [skillCatalog, setSkillCatalog] = useState<Skill[]>([]);
   const [skillChecked, setSkillChecked] = useState<Record<string, boolean>>({});
@@ -62,7 +55,6 @@ export function AgentWizard() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [createdAgentId, setCreatedAgentId] = useState("");
-  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     if (!workspace) return;
@@ -84,35 +76,6 @@ export function AgentWizard() {
       .catch(() => setToolCatalog([]));
   }, [workspace]);
 
-  // Stepper follows the section currently in view while scrolling.
-  useEffect(() => {
-    const els = SECTIONS.map((s) => document.getElementById(s.id)).filter((el): el is HTMLElement => el !== null);
-    if (els.length === 0) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) if (e.isIntersecting) setActiveSection(e.target.id);
-      },
-      { rootMargin: "-30% 0px -55% 0px" },
-    );
-    els.forEach((el) => obs.observe(el));
-    return () => obs.disconnect();
-  }, []);
-
-  function goSection(id: string) {
-    setActiveSection(id);
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
-
-  function changeProvider(next: string) {
-    setProvider(next);
-    setModel(next === "mock" ? "mock-default" : "");
-  }
-
-  function pickRolePreset(preset: string) {
-    setRolePreset(preset);
-    setRole(preset);
-  }
-
   function changeDefaultApproval(mode: string) {
     setDefaultApproval(mode);
     setToolSelections((prev) => {
@@ -122,48 +85,56 @@ export function AgentWizard() {
     });
   }
 
-  // validate returns field errors; requireFull is true for publish flow.
-  function validate(requireFull: boolean): Record<string, string> {
+  // Field errors per step. Step 0 needs the agent name, step 1 needs the
+  // persona instruction when a version must be created.
+  function stepErrors(idx: number, requireInstruction: boolean): Record<string, string> {
     const errs: Record<string, string> = {};
-    if (!name.trim()) errs.name = "Nama agent wajib diisi.";
-    const withVersion = requireFull || (persona.trim() !== "" && instruction.trim() !== "");
-    if (withVersion && !persona.trim()) errs.persona = "Nama persona wajib diisi.";
-    if (withVersion && !instruction.trim()) errs.instruction = "Instruksi persona wajib diisi.";
-    if (withVersion && provider === "muse" && !model.trim()) errs.model = "Model key wajib diisi untuk provider muse.";
+    if (idx === 0 && !name.trim()) errs.name = "Nama agent wajib diisi.";
+    if (idx === 1 && requireInstruction && !instruction.trim()) errs.instruction = "Instruksi persona wajib diisi.";
     return errs;
   }
 
-  function showErrors(errs: Record<string, string>): boolean {
-    if (Object.keys(errs).length === 0) return false;
-    setErrors(errs);
-    const firstField = errs.name ? "wiz-name" : errs.model ? "wiz-model" : errs.persona ? "wiz-persona" : "wiz-instruction";
-    const section = SECTIONS.find((s) => document.getElementById(firstField)?.closest(`#${s.id}`)) ?? SECTIONS[0];
-    goSection(section.id);
-    document.getElementById(firstField)?.focus({ preventScroll: true });
-    return true;
+  function focusField(field: string) {
+    document.getElementById(field)?.focus();
+  }
+
+  function nextStep() {
+    const errs = stepErrors(stepIdx, true);
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs);
+      focusField(errs.name ? "wiz-name" : "wiz-instruction");
+      return;
+    }
+    setStepIdx((i) => Math.min(i + 1, STEPS.length - 1));
+  }
+
+  function goStep(idx: number) {
+    setStepIdx(idx);
+    setError("");
   }
 
   // buildAgent runs identity, version, skill/tool/account bindings, then
   // publish last so a mid-flow failure leaves a recoverable draft instead
   // of a published agent with missing bindings. createdAgentId is kept so
   // a retry after partial failure continues on the detail page instead of
-  // creating a duplicate agent.
+  // creating a duplicate agent. The persona name is the agent name; there
+  // is no separate persona naming step.
   async function buildAgent(publishIt: boolean): Promise<string> {
     const agent = await api.post<Agent>("/agents", {
       slug: slugify(name),
       display_name: name.trim(),
       description: desc.trim(),
-      role_key: rolePreset || role.trim(),
+      role_key: role.trim(),
     });
     setCreatedAgentId(agent.id);
 
-    const withVersion = publishIt || (persona.trim() !== "" && instruction.trim() !== "");
+    const withVersion = publishIt || instruction.trim() !== "";
     if (withVersion) {
       const version = await api.post<{ id: string }>(`/agents/${agent.id}/versions`, {
-        persona_name: persona.trim(),
+        persona_name: name.trim(),
         system_instruction: instruction.trim(),
-        provider_key: provider,
-        model_key: model.trim() || "mock-default",
+        provider_key: "muse",
+        model_key: "muse-default",
       });
       const chosenSkills = Object.entries(skillChecked)
         .filter(([, on]) => on)
@@ -189,7 +160,13 @@ export function AgentWizard() {
 
   async function saveDraft() {
     setError("");
-    if (showErrors(validate(false))) return;
+    const errs = stepErrors(0, false);
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs);
+      goStep(0);
+      focusField("wiz-name");
+      return;
+    }
     setBusy("draft");
     try {
       const id = await buildAgent(false);
@@ -201,14 +178,24 @@ export function AgentWizard() {
     }
   }
 
-  async function createAndConnect(e: React.FormEvent) {
-    e.preventDefault();
+  // No type=submit button is ever rendered in the footer: the last-step
+  // action is a plain button, and form submission (Enter key) routes to
+  // nextStep or createAndConnect depending on the current step.
+  async function createAndConnect() {
     setError("");
     if (createdAgentId) {
       navigate(`/agents/${createdAgentId}`);
       return;
     }
-    if (showErrors(validate(true))) return;
+    for (let i = 0; i < STEPS.length; i++) {
+      const errs = stepErrors(i, true);
+      if (Object.keys(errs).length > 0) {
+        setErrors(errs);
+        setStepIdx(i);
+        focusField(errs.name ? "wiz-name" : "wiz-instruction");
+        return;
+      }
+    }
     setBusy("connect");
     try {
       await buildAgent(true);
@@ -220,10 +207,11 @@ export function AgentWizard() {
     }
   }
 
-  const ready = Boolean(name.trim() && persona.trim() && instruction.trim() && (provider !== "muse" || model.trim()));
+  const ready = Boolean(name.trim() && instruction.trim());
   const selectedTools = toolCatalog.filter((o) => toolSelections[o.tool.id]?.enabled);
   const selectedSkills = skillCatalog.filter((s) => skillChecked[s.id]);
   const selectedAccount = accounts.find((a) => a.id === accountId);
+  const isLastStep = stepIdx === STEPS.length - 1;
 
   return (
     <div>
@@ -238,13 +226,15 @@ export function AgentWizard() {
         <Button variant="secondary" loading={busy === "draft"} onClick={() => { void saveDraft(); }}>Simpan Draft</Button>
       </div>
 
-      {/* stepper: anchor navigation to each section on this page */}
-      <nav aria-label="Langkah pembuatan agent" className="mb-6 grid grid-cols-2 gap-2 lg:grid-cols-4">
-        {SECTIONS.map((s, i) => (
-          <button key={s.id} type="button" onClick={() => goSection(s.id)} aria-current={activeSection === s.id ? "step" : undefined}
-            className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${activeSection === s.id ? "border-brand-700 bg-brand-50" : "border-border bg-surface hover:bg-surface-muted"}`}>
-            <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${activeSection === s.id ? "bg-brand-700 text-white" : "bg-surface-muted text-text-muted"}`}>{i + 1}</span>
-            <span className={`text-[13px] font-semibold ${activeSection === s.id ? "text-brand-800" : "text-text"}`}>{s.label}</span>
+      {/* stepper: jump between steps; only the active step is rendered */}
+      <nav aria-label="Langkah pembuatan agent" className="mb-6 grid grid-cols-3 gap-2">
+        {STEPS.map((s, i) => (
+          <button key={s.key} type="button" onClick={() => goStep(i)} aria-current={stepIdx === i ? "step" : undefined}
+            className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${stepIdx === i ? "border-brand-700 bg-brand-50" : "border-border bg-surface hover:bg-surface-muted"}`}>
+            <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${stepIdx === i ? "bg-brand-700 text-white" : i < stepIdx ? "bg-brand-100 text-brand-800" : "bg-surface-muted text-text-muted"}`}>
+              {i < stepIdx ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : i + 1}
+            </span>
+            <span className={`text-[13px] font-semibold ${stepIdx === i ? "text-brand-800" : "text-text"}`}>{s.label}</span>
           </button>
         ))}
       </nav>
@@ -264,37 +254,25 @@ export function AgentWizard() {
       )}
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <form ref={formRef} noValidate onSubmit={(e) => { void createAndConnect(e); }} className="space-y-6 lg:col-span-2">
-          <section id="wiz-sec-identitas" className="scroll-mt-24">
+        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void createAndConnect(); } }} className="space-y-6 lg:col-span-2">
+          {stepIdx === 0 && (
             <Card className="space-y-4">
-              <h2 className="text-[15px] font-bold text-text">1. Identitas &amp; Role</h2>
-              <div>
-                <p className="mb-2 text-[13px] font-semibold text-text">Pilih Role</p>
-                <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Preset role">
-                  {ROLE_PRESETS.map((r) => (
-                    <button key={r} type="button" role="radio" aria-checked={rolePreset === r} onClick={() => pickRolePreset(r)}
-                      className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-[13px] font-semibold transition-colors ${rolePreset === r ? "border-brand-700 bg-brand-700 text-white" : "border-border bg-surface text-text hover:bg-surface-muted"}`}>
-                      {r}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <h2 className="text-[15px] font-bold text-text">Identitas Agent</h2>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input id="wiz-name" label="Nama Agent" value={name} error={errors.name}
                   onChange={(v) => { setName(v); setErrors((p) => ({ ...p, name: undefined })); }}
                   placeholder="Security Auditor" />
-                <Input id="wiz-role" label="Role / Jabatan" value={role}
-                  onChange={(v) => { setRole(v); if (v !== rolePreset) setRolePreset(""); }}
+                <Input id="wiz-role" label="Role / Jabatan" value={role} onChange={setRole}
                   placeholder="Compliance & Policy Guard" />
               </div>
               <Input id="wiz-desc" label="Deskripsi" value={desc} onChange={setDesc}
                 placeholder="Audit setiap perubahan konfigurasi sebelum dieksekusi agent lain." />
             </Card>
-          </section>
+          )}
 
-          <section id="wiz-sec-akun" className="scroll-mt-24">
+          {stepIdx === 1 && (
             <Card className="space-y-4">
-              <h2 className="text-[15px] font-bold text-text">2. Akun Muse Agent &amp; Provider</h2>
+              <h2 className="text-[15px] font-bold text-text">Akun Muse &amp; Persona</h2>
               {accounts.length === 0 ? (
                 <div className="rounded-lg bg-surface-muted p-3.5 text-[13px] text-text-muted">
                   Belum ada akun Muse di workspace.{" "}
@@ -316,44 +294,23 @@ export function AgentWizard() {
                   </select>
                 </div>
               )}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="wiz-provider" className="mb-0.5 block text-[13px] font-semibold text-text">Provider Eksekusi</label>
-                  <select id="wiz-provider" value={provider} onChange={(e) => changeProvider(e.target.value)} className={selectCls}>
-                    <option value="mock">mock (lokal, untuk pengujian)</option>
-                    <option value="muse">muse (akun Muse terhubung)</option>
-                  </select>
-                </div>
-                <Input id="wiz-model" label="Model key" value={model} error={errors.model}
-                  onChange={(v) => { setModel(v); setErrors((p) => ({ ...p, model: undefined })); }}
-                  placeholder={provider === "mock" ? "mock-default" : "mis. claude-sonnet"} />
-              </div>
-              <p className="text-[12px] text-text-muted">Provider muse mengeksekusi lewat akun Muse yang diikat ke agent ini. Provider mock hanya untuk pengujian lokal dan tidak memakai akun.</p>
-            </Card>
-          </section>
-
-          <section id="wiz-sec-persona" className="scroll-mt-24">
-            <Card className="space-y-4">
-              <h2 className="text-[15px] font-bold text-text">3. Persona</h2>
-              <Input id="wiz-persona" label="Nama Persona" value={persona} error={errors.persona}
-                onChange={(v) => { setPersona(v); setErrors((p) => ({ ...p, persona: undefined })); }}
-                placeholder="Manager" />
               <div>
                 <label htmlFor="wiz-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">Instruksi Persona</label>
+                <p className="mb-1.5 text-[12px] text-text-muted">Instruksi ini menjadi persona agent. Nama persona mengikuti nama agent.</p>
                 <textarea id="wiz-instruction" value={instruction}
                   onChange={(e) => { setInstruction(e.target.value); setErrors((p) => ({ ...p, instruction: undefined })); }}
-                  rows={5} placeholder="Kamu adalah coordinator yang mendelegasikan tugas ke agent lain dan memeriksa hasilnya sebelum melapor."
+                  rows={6} placeholder="Kamu adalah coordinator yang mendelegasikan tugas ke agent lain dan memeriksa hasilnya sebelum melapor."
                   aria-invalid={errors.instruction ? true : undefined}
                   aria-describedby={errors.instruction ? "wiz-instruction-error" : undefined}
                   className={`w-full rounded-md border bg-surface px-3.5 py-2.5 text-sm text-text focus:outline-none focus:ring-2 ${errors.instruction ? "border-danger focus:ring-danger/30" : "border-border hover:border-brand-700/40 focus:border-brand-700 focus:ring-brand-700/20"}`} />
                 {errors.instruction && <p id="wiz-instruction-error" className="mt-1 text-xs text-danger">{errors.instruction}</p>}
               </div>
             </Card>
-          </section>
+          )}
 
-          <section id="wiz-sec-tools" className="scroll-mt-24">
+          {stepIdx === 2 && (
             <Card className="space-y-5">
-              <h2 className="text-[15px] font-bold text-text">4. MCP Tools, Skills &amp; Approval</h2>
+              <h2 className="text-[15px] font-bold text-text">MCP Tools, Skills &amp; Approval</h2>
 
               <div>
                 <p className="text-[13px] font-semibold text-text">Mode approval default</p>
@@ -417,13 +374,22 @@ export function AgentWizard() {
                 )}
               </div>
             </Card>
-          </section>
+          )}
 
           <div className="flex gap-2">
             <Button variant="secondary" onClick={() => navigate("/agents")}>Batal</Button>
-            <Button type="submit" loading={busy === "connect"} className="flex-1">
-              <Check className="h-4 w-4" /> {createdAgentId ? "Lanjutkan ke Halaman Detail" : "Buat & Hubungkan Agent"}
-            </Button>
+            <div className="flex flex-1 justify-end gap-2">
+              {stepIdx > 0 && (
+                <Button variant="secondary" onClick={() => goStep(stepIdx - 1)}>Kembali</Button>
+              )}
+              {!isLastStep ? (
+                <Button onClick={nextStep}>Berikutnya</Button>
+              ) : (
+                <Button loading={busy === "connect"} onClick={() => { void createAndConnect(); }}>
+                  <Check className="h-4 w-4" /> {createdAgentId ? "Lanjutkan ke Halaman Detail" : "Buat & Hubungkan Agent"}
+                </Button>
+              )}
+            </div>
           </div>
         </form>
 
@@ -441,8 +407,7 @@ export function AgentWizard() {
             <p className="mt-3 text-[13px] text-text-muted">{role.trim() || "Role / jabatan"}</p>
             <div className="mt-4 space-y-2 rounded-lg bg-surface-muted p-3 text-[13px]">
               <div className="flex justify-between gap-3"><span className="text-text-muted">Akun Muse</span><span className="font-semibold text-text">{selectedAccount ? selectedAccount.label : "belum dipilih"}</span></div>
-              <div className="flex justify-between gap-3"><span className="text-text-muted">Provider</span><span className="font-semibold text-text">{provider} · {model.trim() || "—"}</span></div>
-              <div className="flex justify-between gap-3"><span className="text-text-muted">Persona</span><span className="font-semibold text-text">{persona.trim() || "—"}</span></div>
+              <div className="flex justify-between gap-3"><span className="text-text-muted">Persona</span><span className="font-semibold text-text">{name.trim() || "—"}</span></div>
               <div className="flex justify-between gap-3"><span className="text-text-muted">Approval default</span><span className="font-semibold text-text">{APPROVAL_OPTIONS.find((o) => o.value === defaultApproval)?.label ?? defaultApproval}</span></div>
             </div>
             {(selectedTools.length > 0 || selectedSkills.length > 0) && (
@@ -461,5 +426,4 @@ export function AgentWizard() {
     </div>
   );
 }
-
 

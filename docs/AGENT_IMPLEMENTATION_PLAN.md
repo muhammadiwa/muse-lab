@@ -750,6 +750,17 @@ Wizard "Buat Agent" ditulis ulang mengikuti konten design asli `docs/qa/stitch/0
 - Halaman Manajemen Agent diselaraskan dengan `03-agents.html`: judul dan subjudul design, hitungan akun terhubung yang nyata, kartu dengan avatar di kiri nama dan role, bar Kapasitas berlabel "terpakai", baris Sesi/Akun label-kiri nilai-kanan dari state backend nyata. Chip MCP tools dari design tidak ditampilkan karena endpoint list agent tidak memuat data tools per agent; tidak ada data yang dibuat-buat.
 - Verifikasi: `npm run build` hijau; Playwright E2E wizard PASS (stepper scroll nyata, validasi inline pada submit kosong, preview approval berubah, agent terbuat lewat UI dengan status published dan tepat satu versi, tanpa duplikat, tanpa overflow horizontal di viewport 390px) dengan inspeksi screenshot.
 
+### 12.14 Wizard 3 step sungguhan tanpa mock dan tanpa nama persona terpisah (2026-12-10)
+
+Koreksi atas 12.13 berdasarkan kajian ulang alur produksi:
+
+- Wizard kini benar-benar bertahap: tepat satu step ter-render dalam satu waktu (1 Identitas, 2 Akun Muse & Persona, 3 MCP, Skill & Approval) dengan tombol Berikutnya/Kembali dan validasi per step. Pola section bertumpuk satu halaman ditinggalkan karena bukan wizard.
+- Preset role dihapus; cukup input teks Role/Jabatan bebas.
+- Pilihan Provider Eksekusi mock/muse dan input Model key dihapus dari wizard dan dari form versi baru di halaman detail. Produksi hanya memakai provider muse pada akun Muse terikat; adapter muse tidak membaca model_key sama sekali (terverifikasi di kode), dan dispatch runtime mengambil provider dari akun, bukan dari versi. Versi yang dibuat wizard selalu `provider_key: "muse"`, `model_key: "muse-default"` sebagai label internal. Adapter mock di backend tetap ada untuk pengujian internal dan tidak lagi terekspos di UI.
+- Field Nama Persona dihapus di wizard dan form versi baru detail. `persona_name` selalu nama agent; yang membedakan persona adalah instruksi persona itu sendiri.
+- Bug nyata ditemukan saat verifikasi browser: tombol Berikutnya ikut men-submit form karena tombol footer diganti dari type=button menjadi type=submit pada klik yang sama (submitter tercatat sebagai tombol yang baru dirender). Perbaikan: tidak ada tombol type=submit di footer wizard; aksi akhir adalah tombol biasa, dan submit form lewat Enter dirutekan per step (Berikutnya di step awal, buat agent di step akhir).
+- Verifikasi: `npm run build` hijau; Playwright E2E PASS (step lain tersembunyi di tiap step, validasi inline menghalangi Berikutnya, Kembali mempertahankan input, tidak ada kata mock maupun Nama Persona di wizard, agent terpublikasi dengan tepat satu versi provider muse dan persona_name sama dengan nama agent, tanpa overflow horizontal di 390px) dengan inspeksi screenshot tiap step.
+
 
 
 

@@ -23,7 +23,6 @@ const TABS: { key: Tab; label: string }[] = [
 ];
 
 const PAUSABLE = new Set(["ready", "idle", "busy", "degraded", "error"]);
-const PROVIDERS = ["mock", "muse"] as const;
 
 function fmtDate(iso?: string): string {
   if (!iso) return "—";
@@ -37,8 +36,6 @@ function eventSnippet(ev: RunEventRow): string {
   const s = JSON.stringify(p);
   return s.length > 180 ? s.slice(0, 180) + "…" : s;
 }
-
-const selectCls = "h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20";
 
 export function AgentDetail() {
   const { agentId = "" } = useParams();
@@ -67,11 +64,9 @@ export function AgentDetail() {
   const [bindingRoles, setBindingRoles] = useState<Record<string, string>>({});
   const [bindingPriority, setBindingPriority] = useState<Record<string, number>>({});
 
-  // new version draft form
-  const [draftPersona, setDraftPersona] = useState("");
+  // new version draft form (persona name follows the agent name, provider
+  // is always muse on the bound account; neither is asked again)
   const [draftInstruction, setDraftInstruction] = useState("");
-  const [draftProvider, setDraftProvider] = useState<string>("mock");
-  const [draftModel, setDraftModel] = useState("mock-default");
   const [draftTemp, setDraftTemp] = useState("");
   const [draftMaxTokens, setDraftMaxTokens] = useState("");
 
@@ -368,10 +363,7 @@ export function AgentDetail() {
                     }, "Versi diterbitkan sebagai versi aktif.")}>Publish versi ini</Button>
                   )}
                   <Button variant="secondary" onClick={() => {
-                    setDraftPersona(fullVersion.persona_name);
                     setDraftInstruction(fullVersion.system_instruction);
-                    setDraftProvider(fullVersion.provider_key);
-                    setDraftModel(fullVersion.model_key);
                     setDraftTemp(fullVersion.temperature != null ? String(fullVersion.temperature) : "");
                     setDraftMaxTokens(fullVersion.max_output_tokens != null ? String(fullVersion.max_output_tokens) : "");
                   }}>Jadikan dasar versi baru</Button>
@@ -387,8 +379,9 @@ export function AgentDetail() {
               e.preventDefault();
               void runBusy("new-version", async () => {
                 const body: Record<string, unknown> = {
-                  persona_name: draftPersona, system_instruction: draftInstruction,
-                  provider_key: draftProvider, model_key: draftModel || "mock-default",
+                  persona_name: (agent?.display_name ?? "").trim() || "Persona",
+                  system_instruction: draftInstruction,
+                  provider_key: "muse", model_key: "muse-default",
                 };
                 if (draftTemp.trim() !== "") body.temperature = Number(draftTemp);
                 if (draftMaxTokens.trim() !== "") body.max_output_tokens = Number(draftMaxTokens);
@@ -397,20 +390,11 @@ export function AgentDetail() {
                 loadVersions();
               }, "Versi draft dibuat. Publish untuk mengaktifkannya.");
             }}>
-              <Input id="draft-persona" label="Nama Persona" value={draftPersona} onChange={setDraftPersona} required />
               <div>
-                <label htmlFor="draft-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">System Instruction</label>
-                <textarea id="draft-instruction" value={draftInstruction} onChange={(e) => setDraftInstruction(e.target.value)} rows={5} required
+                <label htmlFor="draft-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">Instruksi Persona</label>
+                <p className="mb-1.5 text-[12px] text-text-muted">Nama persona mengikuti nama agent ({agent?.display_name ?? "—"}). Versi baru selalu berjalan lewat provider muse pada akun terikat.</p>
+                <textarea id="draft-instruction" value={draftInstruction} onChange={(e) => setDraftInstruction(e.target.value)} rows={5}
                   className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
-              </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="draft-provider" className="mb-0.5 block text-[13px] font-semibold text-text">Provider</label>
-                  <select id="draft-provider" value={draftProvider} onChange={(e) => setDraftProvider(e.target.value)} className={selectCls}>
-                    {PROVIDERS.map((p) => <option key={p} value={p}>{p}</option>)}
-                  </select>
-                </div>
-                <Input id="draft-model" label="Model key" value={draftModel} onChange={setDraftModel} placeholder={draftProvider === "mock" ? "mock-default" : "mis. claude-sonnet"} />
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input id="draft-temp" label="Temperature (opsional)" type="number" value={draftTemp} onChange={setDraftTemp} placeholder="0.7" />
