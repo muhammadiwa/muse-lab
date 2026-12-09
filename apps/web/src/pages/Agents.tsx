@@ -104,7 +104,7 @@ export function Agents() {
           <Pill active={filter === "draft"} onClick={() => setFilter("draft")}>Draft ({agents.filter((a) => a.status === "draft").length})</Pill>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[12px] text-text-muted">{accounts.length} Akun Muse · Sesi OAuth</span>
+          <span className="text-[12px] text-text-muted">{accounts.length} Akun Muse · Session Cookie</span>
           <button type="button" onClick={() => setView("grid")} className={`cursor-pointer rounded-lg border p-2 ${view === "grid" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Grid"><Grid className="h-4 w-4" /></button>
           <button type="button" onClick={() => setView("table")} className={`cursor-pointer rounded-lg border p-2 ${view === "table" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Tabel"><List className="h-4 w-4" /></button>
         </div>

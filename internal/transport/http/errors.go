@@ -58,6 +58,8 @@ func mapError(err error) (int, string, string) {
 		return http.StatusNotFound, "NOT_FOUND", "Resource tidak ditemukan"
 	case errors.Is(err, domain.ErrConflict):
 		return http.StatusConflict, "CONFLICT", "Konflik data"
+	case errors.Is(err, domain.ErrProviderUnreachable):
+		return http.StatusBadGateway, "PROVIDER_UNREACHABLE", "Gagal menghubungi server muse.ai"
 	default:
 		return http.StatusInternalServerError, "INTERNAL", "Kesalahan internal"
 	}

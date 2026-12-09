@@ -8,7 +8,6 @@ import (
 
 type connectAccountRequest struct {
 	ProviderKey string `json:"provider_key"`
-	Label       string `json:"label"`
 	Credential  string `json:"credential"`
 }
 
@@ -22,6 +21,8 @@ type accountResponse struct {
 	ProviderKey      string          `json:"provider_key"`
 	Label            string          `json:"label"`
 	DisplayIdentity  *string         `json:"display_identity,omitempty"`
+	AvatarURL        *string         `json:"avatar_url,omitempty"`
+	Email            *string         `json:"email,omitempty"`
 	ConnectionStatus string          `json:"connection_status"`
 	HealthCheckedAt  *string         `json:"health_checked_at,omitempty"`
 	Quota            map[string]any  `json:"quota,omitempty"`
@@ -32,12 +33,17 @@ type accountResponse struct {
 }
 
 type accountBindingResponse struct {
-	AgentID string `json:"agent_id"`
-	Role    string `json:"role"`
-	Enabled bool   `json:"enabled"`
+	AgentID   string `json:"agent_id"`
+	AgentName string `json:"agent_name"`
+	Role      string `json:"role"`
+	Enabled   bool   `json:"enabled"`
 }
 
 type rotateCredentialRequest struct {
+	Credential string `json:"credential"`
+}
+
+type reconnectAccountRequest struct {
 	Credential string `json:"credential"`
 }
 
@@ -47,6 +53,8 @@ func toAccountResponse(a *domain.MuseAccount) accountResponse {
 		ProviderKey:      a.ProviderKey,
 		Label:            a.Label,
 		DisplayIdentity:  a.DisplayIdentity,
+		AvatarURL:        a.AvatarURL,
+		Email:            a.Email,
 		ConnectionStatus: string(a.ConnectionStatus),
 		Quota:            a.QuotaSnapshot,
 		LastError:        a.LastErrorCode,

@@ -38,8 +38,7 @@ func (a *Adapter) Connect(_ context.Context, in ports.ConnectInput) (ports.Conne
 	}
 	sum := sha256.Sum256([]byte(in.Credential))
 	hash := hex.EncodeToString(sum[:])
-	display := "mock-" + in.Label
-	return ports.ConnectionMetadata{ExternalSubjectHash: &hash, DisplayIdentity: &display}, nil
+	return ports.ConnectionMetadata{ExternalSubjectHash: &hash}, nil
 }
 
 func (a *Adapter) HealthCheck(_ context.Context, acc *domain.MuseAccount) (ports.HealthResult, error) {

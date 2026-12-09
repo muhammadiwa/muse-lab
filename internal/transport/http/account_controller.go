@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -76,7 +78,6 @@ func (s *Server) handleConnectAccount(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID: ws,
 		UserID:      uid,
 		ProviderKey: req.ProviderKey,
-		Label:       req.Label,
 		Credential:  req.Credential,
 	})
 	if err != nil {
@@ -156,12 +157,31 @@ func (s *Server) handleAccountReconnect(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	updated, err := s.accounts.Reconnect(r.Context(), ws, acc.ID)
+	uid, _ := UserID(r.Context())
+	var req reconnectAccountRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	updated, err := s.accounts.Reconnect(r.Context(), ws, uid, acc.ID, req.Credential)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.accountResponseWithHint(r.Context(), updated))
+}
+
+func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	acc, ws, ok := s.accountFromURL(w, r)
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	if err := s.accounts.Delete(r.Context(), ws, uid, acc.ID); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handleAccountDisconnect(w http.ResponseWriter, r *http.Request) {
@@ -200,9 +220,19 @@ func (s *Server) handleAccountBindings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	agents, _ := s.agents.List(r.Context(), ws)
+	names := map[string]string{}
+	for _, a := range agents {
+		names[a.ID.String()] = a.DisplayName
+	}
 	out := make([]accountBindingResponse, 0, len(bindings))
 	for _, b := range bindings {
-		out = append(out, accountBindingResponse{AgentID: b.AgentID.String(), Role: string(b.Role), Enabled: b.Enabled})
+		out = append(out, accountBindingResponse{
+			AgentID:   b.AgentID.String(),
+			AgentName: names[b.AgentID.String()],
+			Role:      string(b.Role),
+			Enabled:   b.Enabled,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bindings": out})
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/postgres"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/mock"
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/muse"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/security"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/vault"
 	"github.com/muse-lab/muse-creative-lab/internal/application"
@@ -62,11 +63,12 @@ func run() error {
 		return err
 	}
 
+	museAdapter := muse.New()
 	mockAdapter := mock.New()
 
 	authSvc := application.NewAuthUseCase(store, hasher, tokens, audit)
 	wsSvc := application.NewWorkspaceUseCase(store, audit)
-	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, mockAdapter, audit)
+	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, mockAdapter)
 	agentsSvc := application.NewAgentUseCase(store, store, audit)
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 

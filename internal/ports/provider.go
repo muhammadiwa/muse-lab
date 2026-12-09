@@ -22,12 +22,26 @@ type HealthResult struct {
 	ErrorCode    string
 	QuotaPercent *int
 	QuotaText    *string
+	// DisplayIdentity is the provider-reported identity (e.g. email) when the
+	// provider exposes it during the check. Nil when unknown; never faked.
+	DisplayIdentity *string
+	// ProfileName is the provider-reported profile/agent display name when
+	// the provider exposes it. Nil when unknown; never faked.
+	ProfileName *string
+	// AvatarURL is the provider-reported avatar (URL or data URL) when known.
+	AvatarURL *string
+	// Email is the provider-reported account email when known. Nil when
+	// unknown; never faked.
+	Email *string
+	// Detail carries normalized provider-reported account detail beyond the
+	// headline quota (e.g. plan label/value/subtext, resets_at epoch seconds,
+	// topup balance). Keys are adapter-defined; values must be JSON-safe.
+	Detail map[string]any
 }
 
 // ConnectInput carries the credential material supplied by the user.
 type ConnectInput struct {
 	ProviderKey string
-	Label       string
 	Credential  string // e.g. cookie header; never logged, never returned
 }
 
@@ -68,6 +82,20 @@ type ProviderAdapter interface {
 	Execute(ctx context.Context, req ExecuteRequest) (ExecutionStream, error)
 	Cancel(ctx context.Context, executionID string) error
 	Disconnect(ctx context.Context, account *domain.MuseAccount) error
+}
+
+type providerCredKey struct{}
+
+// WithProviderCredential attaches a decrypted credential to ctx for a single
+// provider call (e.g. HealthCheck). Never log or persist this context value.
+func WithProviderCredential(ctx context.Context, cred string) context.Context {
+	return context.WithValue(ctx, providerCredKey{}, cred)
+}
+
+// ProviderCredential extracts the transient credential from ctx, if present.
+func ProviderCredential(ctx context.Context) (string, bool) {
+	v, ok := ctx.Value(providerCredKey{}).(string)
+	return v, ok && v != ""
 }
 
 // Vault encrypts/decrypts secret material. Ciphertext and wrapped key are

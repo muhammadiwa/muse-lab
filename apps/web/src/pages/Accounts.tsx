@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, PowerOff, Trash2 } from "lucide-react";
 import { api, type Account, type AccountBinding, type AccountUsage, type ActivityItem } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
-import { Button, Card, Input, Modal, StatusPill } from "../components/ui";
+import { Button, Card, Modal, StatusPill } from "../components/ui";
 
 type Filter = "all" | "active" | "limit";
 type Tab = "overview" | "agents" | "quota" | "session" | "log";
@@ -25,8 +26,25 @@ function authType(provider: string): string {
   return provider === "mock" ? "Mock Credential" : "Session Cookie";
 }
 
+function AccountAvatar({ acc, index }: { acc: Account; index: number }) {
+  if (acc.avatar_url) {
+    return <img src={acc.avatar_url} alt="" className="h-9 w-9 rounded-lg object-cover" />;
+  }
+  return <span className={`flex h-9 w-9 items-center justify-center rounded-lg text-sm font-bold ${AVATAR_BG[index % AVATAR_BG.length]}`}>{acc.label.slice(0, 1).toUpperCase()}</span>;
+}
+
+function formatReset(epochSec: number): string {
+  const d = new Date(epochSec * 1000);
+  const diffMs = d.getTime() - Date.now();
+  if (diffMs <= 0) return d.toLocaleString("id-ID");
+  const mins = Math.round(diffMs / 60000);
+  const rel = mins < 60 ? `${mins} menit lagi` : mins < 1440 ? `${Math.round(mins / 60)} jam lagi` : `${Math.round(mins / 1440)} hari lagi`;
+  return `${d.toLocaleString("id-ID")} (${rel})`;
+}
+
 export function Accounts() {
   const { workspace } = useSession();
+  const [searchParams] = useSearchParams();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -37,10 +55,11 @@ export function Accounts() {
   const [usage, setUsage] = useState<AccountUsage | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [open, setOpen] = useState(false);
-  const [label, setLabel] = useState("");
   const [credential, setCredential] = useState("");
   const [rotateOpen, setRotateOpen] = useState(false);
   const [rotateCred, setRotateCred] = useState("");
+  const [reconnectTarget, setReconnectTarget] = useState<Account | null>(null);
+  const [reconnectCred, setReconnectCred] = useState("");
   const [busy, setBusy] = useState("");
 
   const load = useCallback(() => {
@@ -50,38 +69,52 @@ export function Accounts() {
       .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
   }, [workspace]);
 
+  const loadDetail = useCallback((id: string) => {
+    api.get<Account>(`/accounts/${id}`).then(setDetail).catch(() => setDetail(null));
+    api.get<{ bindings: AccountBinding[] }>(`/accounts/${id}/bindings`).then((r) => setBindings(r.bindings)).catch(() => setBindings([]));
+    api.get<AccountUsage>(`/accounts/${id}/usage`).then(setUsage).catch(() => setUsage(null));
+    api.get<{ activity: ActivityItem[] }>(`/activity?resource_id=${encodeURIComponent(id)}&limit=50`)
+      .then((r) => setActivity(r.activity))
+      .catch(() => setActivity([]));
+  }, []);
+
   useEffect(load, [load]);
 
   // Load full detail (incl. masked hint), bindings, usage, and account log.
   useEffect(() => {
     if (!selectedId) { setDetail(null); return; }
-    api.get<Account>(`/accounts/${selectedId}`).then(setDetail).catch(() => setDetail(null));
-    api.get<{ bindings: AccountBinding[] }>(`/accounts/${selectedId}/bindings`).then((r) => setBindings(r.bindings)).catch(() => setBindings([]));
-    api.get<AccountUsage>(`/accounts/${selectedId}/usage`).then(setUsage).catch(() => setUsage(null));
-    api.get<{ activity: ActivityItem[] }>("/activity?limit=50")
-      .then((r) => setActivity(r.activity.filter((a) => a.resource_id === selectedId)))
-      .catch(() => setActivity([]));
-  }, [selectedId]);
+    loadDetail(selectedId);
+  }, [selectedId, loadDetail]);
+
+  const query = (searchParams.get("q") ?? "").trim().toLowerCase();
 
   const filtered = useMemo(() => {
     let list = accounts;
     if (filter === "active") list = list.filter((a) => a.connection_status === "connected");
     if (filter === "limit") list = list.filter((a) => (a.quota?.percent_used ?? 0) >= 80);
+    if (query) {
+      list = list.filter((a) =>
+        a.label.toLowerCase().includes(query) ||
+        (a.email ?? "").toLowerCase().includes(query) ||
+        (a.display_identity ?? "").toLowerCase().includes(query),
+      );
+    }
     return list;
-  }, [accounts, filter]);
+  }, [accounts, filter, query]);
 
   const activeCount = accounts.filter((a) => a.connection_status === "connected").length;
   const limitCount = accounts.filter((a) => (a.quota?.percent_used ?? 0) >= 80).length;
   const totalAgents = accounts.reduce((s, a) => s + a.bound_count, 0);
-  const avgQuota = accounts.length ? Math.round(accounts.reduce((s, a) => s + (a.quota?.percent_used ?? 0), 0) / accounts.length) : 0;
+  const withQuota = accounts.filter((a) => a.quota?.percent_used != null);
+  const avgQuota = withQuota.length ? Math.round(withQuota.reduce((s, a) => s + (a.quota?.percent_used ?? 0), 0) / withQuota.length) : null;
   const onlinePct = accounts.length ? Math.round((activeCount / accounts.length) * 100) : 0;
 
   async function connect(e: React.FormEvent) {
     e.preventDefault();
     setError(""); setBusy("connect");
     try {
-      const acc = await api.post<Account>("/accounts/connect", { provider_key: "mock", label, credential });
-      setOpen(false); setLabel(""); setCredential("");
+      const acc = await api.post<Account>("/accounts/connect", { credential });
+      setOpen(false); setCredential("");
       setSelectedId(acc.id); setTab("overview");
       load();
     } catch (err) { setError(err instanceof Error ? err.message : "Gagal menghubungkan"); }
@@ -94,7 +127,7 @@ export function Accounts() {
       await api.post(`/accounts/${id}/${action}`);
       if (action === "disconnect") setSelectedId(null);
       load();
-      if (selectedId === id) api.get<Account>(`/accounts/${id}`).then(setDetail).catch(() => {});
+      if (selectedId === id && action !== "disconnect") loadDetail(id);
     } catch (err) { setError(err instanceof Error ? err.message : `Aksi ${action} gagal`); }
     finally { setBusy(""); }
   }
@@ -107,6 +140,7 @@ export function Accounts() {
       const acc = await api.post<Account>(`/accounts/${selectedId}/rotate`, { credential: rotateCred });
       setDetail(acc); setRotateOpen(false); setRotateCred("");
       load();
+      loadDetail(selectedId);
     } catch (err) { setError(err instanceof Error ? err.message : "Rotasi gagal"); }
     finally { setBusy(""); }
   }
@@ -116,21 +150,55 @@ export function Accounts() {
     void act(id, "disconnect");
   }
 
+  function openReconnect(acc: Account) {
+    setReconnectTarget(acc);
+    setReconnectCred("");
+  }
+
+  async function submitReconnect(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reconnectTarget) return;
+    setError(""); setBusy(reconnectTarget.id + "reconnect");
+    try {
+      const cred = reconnectCred.trim();
+      const acc = await api.post<Account>(`/accounts/${reconnectTarget.id}/reconnect`, cred ? { credential: cred } : {});
+      if (selectedId === reconnectTarget.id) {
+        setDetail(acc);
+        loadDetail(reconnectTarget.id);
+      }
+      setReconnectTarget(null);
+      setReconnectCred("");
+      load();
+    } catch (err) { setError(err instanceof Error ? err.message : "Reconnect gagal"); }
+    finally { setBusy(""); }
+  }
+
+  async function removeAccount(id: string) {
+    if (!window.confirm("Hapus akun ini dari daftar? Kredensial di vault akan dicabut dan akun diarsipkan.")) return;
+    setError(""); setBusy(id + "delete");
+    try {
+      await api.del(`/accounts/${id}`);
+      if (selectedId === id) setSelectedId(null);
+      load();
+    } catch (err) { setError(err instanceof Error ? err.message : "Gagal menghapus akun"); }
+    finally { setBusy(""); }
+  }
+
   return (
     <div>
       <PageHeader
         title="Manajemen Akun Muse"
-        description="Kelola banyak akun Muse, atur kuota sesi OAuth, dan distribusikan ke seluruh agent aktif."
+        description="Kelola banyak akun Muse, pantau kuota & kesehatan cookie sesi, dan distribusikan ke seluruh agent aktif."
         actions={<Button onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> Tambah Akun Muse</Button>}
       />
 
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Kpi label="Total Akun" value={String(accounts.length)} right={<span className="text-[12px] text-text-muted">Enterprise Pool</span>} />
+        <Kpi label="Total Akun" value={String(accounts.length)} right={<span className="text-[12px] text-text-muted">Pool Akun Muse</span>} />
         <Kpi label="Akun Aktif" value={String(activeCount)} right={<span className="rounded-full bg-brand-100 px-2 py-0.5 text-[11px] font-semibold text-brand-800">{onlinePct}% Online</span>} />
         <Kpi label="Agent Terhubung" value={String(totalAgents)} right={<span className="text-[12px] text-text-muted">Terdistribusi</span>} />
-        <Kpi label="Total Pemakaian" value={`${avgQuota}%`} right={<span className="text-[12px] text-text-muted">rata-rata kuota</span>} />
+        <Kpi label="Total Pemakaian" value={avgQuota == null ? "—" : `${avgQuota}%`} right={<span className="text-[12px] text-text-muted">rata-rata kuota</span>} />
       </div>
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
@@ -139,11 +207,6 @@ export function Accounts() {
           <Chip active={filter === "active"} onClick={() => setFilter("active")}>Aktif ({activeCount})</Chip>
           <Chip active={filter === "limit"} onClick={() => setFilter("limit")}>Mendekati Batas ({limitCount})</Chip>
         </div>
-        <select aria-label="Filter autentikasi" className="cursor-pointer rounded-full border border-border bg-surface px-3 py-1.5 text-[13px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30">
-          <option>Semua Autentikasi</option>
-          <option>Mock Credential</option>
-          <option>Session Cookie</option>
-        </select>
       </div>
 
       <Card className="mt-4 overflow-x-auto p-0">
@@ -168,20 +231,24 @@ export function Accounts() {
                 <tr key={a.id} onClick={() => { setSelectedId(a.id); setTab("overview"); }} className={`cursor-pointer border-b border-border last:border-0 ${selectedId === a.id ? "bg-brand-50" : "hover:bg-surface-muted/60"}`}>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
-                      <span className={`flex h-9 w-9 items-center justify-center rounded-lg text-sm font-bold ${AVATAR_BG[i % AVATAR_BG.length]}`}>{a.label.slice(0, 1).toUpperCase()}</span>
+                      <AccountAvatar acc={a} index={i} />
                       <span className="font-bold text-text">{a.label}</span>
                     </div>
                   </td>
                   <td className="px-4 py-3">
-                    <p className="text-text">{a.display_identity ?? "—"}</p>
+                    <p className="text-text">{a.email ?? a.display_identity ?? "—"}</p>
                     <p className="text-[11px] text-text-muted">{authType(a.provider_key)}</p>
                   </td>
                   <td className="px-4 py-3"><StatusPill status={a.connection_status} /></td>
-                  <td className="px-4 py-3 text-text">{a.quota?.text ?? "—"}</td>
+                  <td className="px-4 py-3">
+                    {a.quota?.plan_label && <p className="font-semibold text-text">{a.quota.plan_label}</p>}
+                    <p className="text-text">{a.quota?.text ?? a.quota?.plan_value ?? "—"}</p>
+                    {a.quota?.plan_subtext && <p className="text-[11px] text-text-muted">{a.quota.plan_subtext}</p>}
+                  </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
                       <div className="h-1.5 w-24 rounded-full bg-surface-muted"><div className={`h-1.5 rounded-full ${(a.quota?.percent_used ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${a.quota?.percent_used ?? 0}%` }} /></div>
-                      <span className="text-[12px] text-text-muted">{a.quota?.percent_used ?? 0}%</span>
+                      <span className="text-[12px] text-text-muted">{a.quota?.percent_used != null ? `${a.quota.percent_used}%` : a.quota?.state === "UNLIMITED" ? "∞" : "—"}</span>
                     </div>
                   </td>
                   <td className="px-4 py-3 text-text-muted">{a.bound_count} Agent</td>
@@ -189,8 +256,9 @@ export function Accounts() {
                   <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <div className="flex gap-1">
                       <IconBtn title="Health check" loading={busy === a.id + "health-check"} onClick={() => act(a.id, "health-check")}><Zap className="h-3.5 w-3.5" /></IconBtn>
-                      <IconBtn title="Reconnect" loading={busy === a.id + "reconnect"} onClick={() => act(a.id, "reconnect")}><RotateCw className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Reconnect" loading={busy === a.id + "reconnect"} onClick={() => openReconnect(a)}><RotateCw className="h-3.5 w-3.5" /></IconBtn>
                       <IconBtn title="Putuskan (unlink)" onClick={() => unlink(a.id)}><Link2Off className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Hapus akun" loading={busy === a.id + "delete"} onClick={() => void removeAccount(a.id)}><Trash2 className="h-3.5 w-3.5 text-danger" /></IconBtn>
                     </div>
                   </td>
                 </tr>
@@ -204,13 +272,14 @@ export function Accounts() {
         <Card className="mt-4 p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
             <div className="flex items-center gap-3">
+              <AccountAvatar acc={detail} index={0} />
               <h3 className="text-[16px] font-bold text-text">Detail Akun: {detail.label}</h3>
               <code className="rounded-md bg-surface-muted px-2 py-0.5 text-[11px] text-text-muted">acc_{detail.id.slice(0, 12)}</code>
             </div>
             <button type="button" onClick={() => setSelectedId(null)} className="cursor-pointer rounded-md p-1 text-text-muted hover:bg-surface-muted" aria-label="Tutup detail"><X className="h-4 w-4" /></button>
           </div>
           <div className="flex gap-1 overflow-x-auto border-b border-border px-5">
-            {([["overview", "Overview"], ["agents", "Agent Terhubung"], ["quota", "Kuota & Pemakaian"], ["session", "Sesi OAuth"], ["log", "Log Aktivitas"]] as const).map(([key, lbl]) => (
+            {([["overview", "Overview"], ["agents", "Agent Terhubung"], ["quota", "Kuota & Pemakaian"], ["session", "Sesi & Kredensial"], ["log", "Log Aktivitas"]] as const).map(([key, lbl]) => (
               <button key={key} type="button" onClick={() => setTab(key)} className={`whitespace-nowrap cursor-pointer border-b-2 px-3 py-2.5 text-[13px] font-semibold ${tab === key ? "border-brand-700 text-brand-700" : "border-transparent text-text-muted hover:text-text"}`}>{lbl}</button>
             ))}
           </div>
@@ -219,6 +288,7 @@ export function Accounts() {
               <div className="grid gap-4 lg:grid-cols-3">
                 <div className="rounded-xl bg-surface-muted p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Identitas & Kredensial</p>
+                  {detail.email && <p className="mt-2 text-sm font-semibold text-text">{detail.email}</p>}
                   <p className="mt-2 text-sm text-text">{detail.display_identity ?? "—"}</p>
                   <div className="mt-2 flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2">
                     <code className="text-[12px] text-text-muted">{detail.masked_hint ?? "••••"}</code>
@@ -235,7 +305,7 @@ export function Accounts() {
                 <div className="rounded-xl bg-surface-muted p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Agent Terhubung ({bindings.length})</p>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {bindings.length === 0 ? <span className="text-[12px] text-text-muted">Belum ada agent.</span> : bindings.map((b) => (<span key={b.agent_id} className="rounded-md border border-border bg-surface px-2 py-0.5 text-[12px] font-semibold capitalize text-text">{b.role}</span>))}
+                    {bindings.length === 0 ? <span className="text-[12px] text-text-muted">Belum ada agent.</span> : bindings.map((b) => (<span key={b.agent_id} className="rounded-md border border-border bg-surface px-2 py-0.5 text-[12px] font-semibold text-text">{b.agent_name || b.agent_id.slice(0, 8)} <span className="capitalize text-text-muted">({b.role})</span></span>))}
                   </div>
                 </div>
               </div>
@@ -243,29 +313,45 @@ export function Accounts() {
             {tab === "agents" && (
               bindings.length === 0
                 ? <p className="text-sm text-text-muted">Belum ada agent yang terhubung dari akun ini.</p>
-                : <ul className="space-y-2 text-sm">{bindings.map((b) => (<li key={b.agent_id} className="flex justify-between"><span className="font-semibold text-text">{b.agent_id.slice(0, 8)}</span><span className="capitalize text-text-muted">{b.role}</span></li>))}</ul>
+                : <ul className="space-y-2 text-sm">{bindings.map((b) => (<li key={b.agent_id} className="flex justify-between"><span className="font-semibold text-text">{b.agent_name || b.agent_id.slice(0, 8)}</span><span className="capitalize text-text-muted">{b.role}</span></li>))}</ul>
             )}
             {tab === "quota" && (
-              <div className="max-w-md">
+              <div className="max-w-md space-y-3">
                 <div className="flex items-center gap-3">
                   <div className="h-2 flex-1 rounded-full bg-surface-muted"><div className={`h-2 rounded-full ${(usage?.quota?.percent_used ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${usage?.quota?.percent_used ?? 0}%` }} /></div>
-                  <span className="text-sm font-bold text-text">{usage?.quota?.percent_used ?? 0}%</span>
+                  <span className="text-sm font-bold text-text">{usage?.quota?.percent_used != null ? `${usage.quota.percent_used}%` : usage?.quota?.state === "UNLIMITED" ? "∞" : "—"}</span>
                 </div>
-                <p className="mt-2 text-[12px] text-text-muted">{usage?.quota?.text ?? "Kuota provider."} · sumber: {usage?.source ?? "—"}</p>
+                <p className="text-[12px] text-text-muted">{usage?.quota?.text ?? "Kuota provider."} · sumber: {usage?.source ?? "—"}{usage?.checked_at ? ` · diperbarui ${relTime(usage.checked_at)}` : ""}</p>
+                {usage?.quota?.plan_label && (
+                  <p className="text-sm"><span className="text-text-muted">Paket:</span> <span className="font-semibold text-text">{usage.quota.plan_label}</span>{usage.quota.plan_subtext ? <span className="text-text-muted"> · {usage.quota.plan_subtext}</span> : null}</p>
+                )}
+                {usage?.quota?.resets_at ? (
+                  <p className="text-sm"><span className="text-text-muted">Reset kuota:</span> <span className="font-semibold text-text">{formatReset(usage.quota.resets_at)}</span></p>
+                ) : null}
+                {usage?.quota?.extra_label && (
+                  <div className="rounded-xl bg-surface-muted p-3">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">{usage.quota.extra_label}</p>
+                    <p className="mt-1 text-sm text-text">{usage.quota.extra_value ?? "—"}{usage.quota.extra_subtext ? <span className="text-text-muted"> · {usage.quota.extra_subtext}</span> : null}</p>
+                    {usage.quota.extra_used_percent != null && <p className="text-[12px] text-text-muted">{usage.quota.extra_used_percent}% terpakai</p>}
+                  </div>
+                )}
               </div>
             )}
             {tab === "session" && (
               <div className="space-y-3">
                 <div className="grid gap-3 text-sm sm:grid-cols-2">
-                  <p>Provider: <span className="font-semibold text-text">{detail.provider_key}</span></p>
                   <p>Metode: <span className="font-semibold text-text">{authType(detail.provider_key)}</span></p>
                   <p>Status: <span className="font-semibold capitalize text-text">{detail.connection_status.replace(/_/g, " ")}</span></p>
                   <p>Masked: <code className="font-semibold text-text">{detail.masked_hint ?? "••••"}</code></p>
                 </div>
-                <div className="flex gap-2">
-                  <Button variant="secondary" loading={busy === detail.id + "reconnect"} onClick={() => act(detail.id, "reconnect")}><RotateCw className="h-4 w-4" /> Reconnect</Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" loading={busy === detail.id + "reconnect"} onClick={() => openReconnect(detail)}><RotateCw className="h-4 w-4" /> Reconnect</Button>
                   <Button variant="secondary" onClick={() => setRotateOpen(true)}><Lock className="h-4 w-4" /> Rotasi Kredensial</Button>
+                  {detail.connection_status === "connected" && (
+                    <Button variant="secondary" loading={busy === detail.id + "disable"} onClick={() => act(detail.id, "disable")}><PowerOff className="h-4 w-4" /> Nonaktifkan</Button>
+                  )}
                   <Button variant="secondary" className="text-danger" onClick={() => unlink(detail.id)}><Link2Off className="h-4 w-4" /> Putuskan</Button>
+                  <Button variant="secondary" className="text-danger" loading={busy === detail.id + "delete"} onClick={() => void removeAccount(detail.id)}><Trash2 className="h-4 w-4" /> Hapus</Button>
                 </div>
               </div>
             )}
@@ -280,11 +366,19 @@ export function Accounts() {
 
       <Modal open={open} title="Hubungkan Akun Muse" onClose={() => setOpen(false)}>
         <form onSubmit={connect} className="space-y-4">
-          <Input id="acc-label" label="Label" value={label} onChange={setLabel} placeholder="Muse-Prod-01" required />
+          <p className="text-[12px] text-text-muted">Cukup tempel cookie. Nama dan email akun diambil langsung dari akun Muse.</p>
           <div>
-            <label htmlFor="acc-cred" className="mb-0.5 block text-[13px] font-semibold text-text">Kredensial (cookie / token)</label>
-            <textarea id="acc-cred" value={credential} onChange={(e) => setCredential(e.target.value)} rows={3} required placeholder="Tempel credential provider (write-only, tidak ditampilkan lagi)" className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
-            <p className="mt-1 text-[11px] text-text-muted">M1 memakai mock provider. Integrasi Muse asli (M5) memakai jalur resmi.</p>
+            <label htmlFor="acc-cred" className="mb-0.5 block text-[13px] font-semibold text-text">Cookie Sesi Muse.ai</label>
+            <textarea
+              id="acc-cred"
+              value={credential}
+              onChange={(e) => setCredential(e.target.value)}
+              rows={3}
+              required
+              placeholder="Tempel header Cookie dari sesi login muse.ai (write-only, terenkripsi)"
+              className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+            />
+            <p className="mt-1 text-[11px] text-text-muted">Backend memvalidasi langsung ke muse.ai/api/auth/check dan menyimpan cookie terenkripsi (envelope).</p>
           </div>
           <Button type="submit" loading={busy === "connect"} className="w-full">Hubungkan</Button>
         </form>
@@ -297,6 +391,24 @@ export function Accounts() {
             <textarea id="rot-cred" value={rotateCred} onChange={(e) => setRotateCred(e.target.value)} rows={3} required className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
           </div>
           <Button type="submit" loading={busy === "rotate"} className="w-full">Rotasi</Button>
+        </form>
+      </Modal>
+
+      <Modal open={reconnectTarget !== null} title={`Sambungkan Ulang: ${reconnectTarget?.label ?? ""}`} onClose={() => setReconnectTarget(null)}>
+        <form onSubmit={submitReconnect} className="space-y-4">
+          <div>
+            <label htmlFor="rec-cred" className="mb-0.5 block text-[13px] font-semibold text-text">Cookie / Kredensial Baru (opsional)</label>
+            <textarea
+              id="rec-cred"
+              value={reconnectCred}
+              onChange={(e) => setReconnectCred(e.target.value)}
+              rows={3}
+              placeholder="Tempel cookie baru jika sesi expired, atau kosongkan untuk memvalidasi ulang kredensial tersimpan"
+              className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+            />
+            <p className="mt-1 text-[11px] text-text-muted">Backend memvalidasi ulang ke provider serta memperbarui identitas, status, dan kuota terbaru ke database.</p>
+          </div>
+          <Button type="submit" loading={reconnectTarget ? busy === reconnectTarget.id + "reconnect" : false} className="w-full">Sambungkan Ulang</Button>
         </form>
       </Modal>
     </div>

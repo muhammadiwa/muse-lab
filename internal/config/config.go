@@ -28,9 +28,11 @@ type Config struct {
 	CORSAllowedOrigins []string
 }
 
-// Load reads configuration from the environment. It fails fast on missing
-// production-critical settings to avoid a misconfigured boot.
+// Load reads configuration from the environment (after loading `.env` if
+// present without overriding existing environment variables). It fails fast on
+// missing production-critical settings to avoid a misconfigured boot.
 func Load() (Config, error) {
+	loadDotEnv(".env")
 	c := Config{
 		AppEnv:              getEnv("APP_ENV", "local"),
 		LogLevel:            getEnv("LOG_LEVEL", "info"),
@@ -49,7 +51,7 @@ func Load() (Config, error) {
 	}
 	if c.AuthSecret == "" {
 		if c.AppEnv == "local" || c.AppEnv == "test" {
-			c.AuthSecret = "local-dev-only-insecure-secret"
+			c.AuthSecret = "local-dev-only-insecure-secret-012345"
 		} else {
 			return Config{}, fmt.Errorf("AUTH_SECRET is required in non-local environments")
 		}
@@ -68,6 +70,28 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func loadDotEnv(path string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if k != "" && os.Getenv(k) == "" {
+			_ = os.Setenv(k, v)
+		}
+	}
 }
 
 func parseDurationEnv(key string, fallback time.Duration) time.Duration {

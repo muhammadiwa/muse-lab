@@ -95,6 +95,7 @@ export const api = {
     request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) }),
   put: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "PUT", body: JSON.stringify(body ?? {}) }),
+  del: <T>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 
 // --- Types ---
@@ -120,14 +121,34 @@ export interface AuthResponse {
   user: User;
 }
 
+export interface QuotaSnapshot {
+  percent_used?: number;
+  text?: string;
+  plan_label?: string;
+  plan_value?: string;
+  plan_subtext?: string;
+  plan_used_percent?: number;
+  state?: string;
+  quota_status?: string;
+  resets_at?: number;
+  extra_label?: string | null;
+  extra_value?: string | null;
+  extra_subtext?: string | null;
+  extra_used_percent?: number | null;
+  topup_balance?: number;
+  topup_total?: number;
+}
+
 export interface Account {
   id: string;
   provider_key: string;
   label: string;
   display_identity?: string;
+  avatar_url?: string;
+  email?: string;
   connection_status: string;
   health_checked_at?: string;
-  quota?: { percent_used?: number; text?: string };
+  quota?: QuotaSnapshot;
   last_error?: string;
   masked_hint?: string;
   bound_agents: { id: string; name: string }[];
@@ -136,6 +157,7 @@ export interface Account {
 
 export interface AccountBinding {
   agent_id: string;
+  agent_name?: string;
   role: string;
   enabled: boolean;
 }
@@ -143,8 +165,9 @@ export interface AccountBinding {
 export interface AccountUsage {
   account_id: string;
   provider: string;
-  quota?: { percent_used?: number; text?: string };
+  quota?: QuotaSnapshot;
   source: string;
+  checked_at?: string;
 }
 
 export interface Agent {

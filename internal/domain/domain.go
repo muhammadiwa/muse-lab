@@ -12,8 +12,9 @@ var (
 	ErrNotFound        = errors.New("not found")
 	ErrConflict        = errors.New("conflict")
 	ErrInvalidInput    = errors.New("invalid input")
-	ErrUnauthenticated = errors.New("unauthenticated")
-	ErrForbidden       = errors.New("forbidden")
+	ErrUnauthenticated     = errors.New("unauthenticated")
+	ErrForbidden           = errors.New("forbidden")
+	ErrProviderUnreachable = errors.New("provider unreachable")
 )
 
 // UserStatus is a user account's lifecycle state.

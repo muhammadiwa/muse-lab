@@ -69,6 +69,7 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Get("/accounts", s.handleListAccounts)
 			protected.Post("/accounts/connect", s.handleConnectAccount)
 			protected.Get("/accounts/{accountId}", s.handleGetAccount)
+			protected.Delete("/accounts/{accountId}", s.handleDeleteAccount)
 			protected.Post("/accounts/{accountId}/health-check", s.handleAccountHealthCheck)
 			protected.Post("/accounts/{accountId}/reconnect", s.handleAccountReconnect)
 			protected.Post("/accounts/{accountId}/disable", s.handleAccountDisable)

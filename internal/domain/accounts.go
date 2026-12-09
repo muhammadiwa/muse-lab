@@ -34,7 +34,7 @@ func (s ConnectionStatus) CanTransition(next ConnectionStatus) bool {
 	case ConnReconnectReq:
 		return next == ConnConnected || next == ConnDisconnected || next == ConnArchived
 	case ConnDisconnected:
-		return next == ConnPendingAuth || next == ConnArchived
+		return next == ConnPendingAuth || next == ConnConnected || next == ConnReconnectReq || next == ConnArchived
 	case ConnArchived:
 		return false
 	}
@@ -67,6 +67,8 @@ type MuseAccount struct {
 	Label               string
 	ExternalSubjectHash *string
 	DisplayIdentity     *string
+	AvatarURL           *string
+	Email               *string
 	SecretRefID         *uuid.UUID
 	ConnectionStatus    ConnectionStatus
 	HealthCheckedAt     *time.Time
