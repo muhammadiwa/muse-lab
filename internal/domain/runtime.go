@@ -141,6 +141,15 @@ type RunEvent struct {
 	CreatedAt   time.Time
 }
 
+// AgentRunMetrics aggregates run outcomes for one agent (EP-08 detail
+// view; read model over task_runs, no separate counters table).
+type AgentRunMetrics struct {
+	TotalRuns  int
+	ByStatus   map[string]int
+	TasksCount int
+	LastRunAt  *time.Time
+}
+
 // OutboxEvent is a durable publisher row written in the same transaction
 // as the aggregate state change it describes.
 type OutboxEvent struct {

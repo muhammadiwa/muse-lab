@@ -14,6 +14,7 @@ type AgentRepository interface {
 	GetAgent(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Agent, error)
 	ListAgents(ctx context.Context, workspaceID uuid.UUID) ([]domain.Agent, error)
 	UpdateAgent(ctx context.Context, workspaceID, id uuid.UUID, slug, displayName, description, roleKey *string) error
+	UpdateAgentStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.AgentStatus) error
 	ArchiveAgent(ctx context.Context, workspaceID, id uuid.UUID) error
 
 	CreateSkill(ctx context.Context, s *domain.Skill) error

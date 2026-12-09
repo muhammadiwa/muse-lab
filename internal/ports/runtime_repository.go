@@ -62,6 +62,11 @@ type RuntimeRepository interface {
 	// in sequence order (replay cursor, S401/QA-020).
 	ListRunEventsAfter(ctx context.Context, workspaceID, runID uuid.UUID, after int64) ([]domain.RunEvent, error)
 
+	// Agent-scoped read models for the agent detail view (EP-08).
+	ListTasksByAgent(ctx context.Context, workspaceID, agentID uuid.UUID, limit int) ([]domain.Task, error)
+	ListAgentRunEvents(ctx context.Context, workspaceID, agentID uuid.UUID, limit int) ([]domain.RunEvent, error)
+	AgentRunMetrics(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.AgentRunMetrics, error)
+
 	// ParkRunForApproval moves a leased run to waiting_approval and
 	// releases its lease so no worker claims it while approval is pending.
 	ParkRunForApproval(ctx context.Context, workspaceID, runID uuid.UUID, owner string) error

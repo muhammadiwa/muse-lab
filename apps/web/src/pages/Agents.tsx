@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Bot, Plus, Play, Pause, MessagesSquare, Settings, MoreHorizontal, Grid, List, Link2, GitCommitVertical,
+  Bot, Plus, Play, Pause, MessagesSquare, Settings, Grid, List, Link2, GitCommitVertical, Sparkles,
 } from "lucide-react";
 import { api, type Account, type Agent, type AgentVersion } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
-import { Button, Card, Input, Modal, StatusPill } from "../components/ui";
+import { Button, Card, Modal, StatusPill } from "../components/ui";
 
 const PER_PAGE = 6;
 
@@ -23,9 +23,6 @@ export function Agents() {
   const [view, setView] = useState<"grid" | "table">("grid");
   const [page, setPage] = useState(1);
 
-  const [versionFor, setVersionFor] = useState<Agent | null>(null);
-  const [persona, setPersona] = useState("");
-  const [instruction, setInstruction] = useState("");
   const [bindFor, setBindFor] = useState<Agent | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
 
@@ -52,28 +49,36 @@ export function Agents() {
   const pageCount = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
   const paged = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 
-  async function createVersion(e: React.FormEvent) {
-    e.preventDefault();
-    if (!versionFor) return;
-    setError("");
-    try {
-      await api.post(`/agents/${versionFor.id}/versions`, { persona_name: persona, system_instruction: instruction, provider_key: "mock", model_key: "mock-default" });
-      setVersionFor(null); setPersona(""); setInstruction("");
-      load();
-    } catch (err) { setError(err instanceof Error ? err.message : "Gagal membuat versi"); }
-  }
-
   async function publish(agent: Agent) {
     setError("");
     try {
       const { versions } = await api.get<{ versions: AgentVersion[] }>(`/agents/${agent.id}/versions`);
       if (versions.length === 0) { setError("Buat versi terlebih dahulu sebelum publish."); return; }
-      await api.post(`/agents/${agent.id}/publish`, { version_id: versions[0].id });
+      const latest = [...versions].sort((x, y) => y.version_no - x.version_no)[0];
+      await api.post(`/agents/${agent.id}/publish`, { version_id: latest.id });
       load();
     } catch (err) { setError(err instanceof Error ? err.message : "Gagal publish"); }
   }
 
-  function openBind(agent: Agent) { setBindFor(agent); setSelected({}); }
+  async function setStatus(agent: Agent, next: string) {
+    setError("");
+    try {
+      await api.post(`/agents/${agent.id}/status`, { status: next });
+      load();
+    } catch (err) { setError(err instanceof Error ? err.message : "Gagal mengubah status"); }
+  }
+
+  function openBind(agent: Agent) {
+    setBindFor(agent);
+    setSelected({});
+    api.get<{ bindings: { account_id: string; role: string }[] }>(`/agents/${agent.id}/accounts`)
+      .then((r) => {
+        const cur: Record<string, string> = {};
+        for (const b of r.bindings) cur[b.account_id] = b.role;
+        setSelected(cur);
+      })
+      .catch(() => setSelected({}));
+  }
 
   async function saveBindings() {
     if (!bindFor) return;
@@ -124,7 +129,10 @@ export function Agents() {
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
                       <span className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-800">{a.display_name.slice(0, 1).toUpperCase()}</span>
-                      <div><p className="font-semibold text-text">{a.display_name}</p><p className="text-[11px] text-text-muted">/{a.slug}</p></div>
+                      <button type="button" onClick={() => navigate(`/agents/${a.id}`)} className="cursor-pointer text-left">
+                        <p className="font-semibold text-text hover:text-brand-700">{a.display_name}</p>
+                        <p className="text-[11px] text-text-muted">/{a.slug}</p>
+                      </button>
                     </div>
                   </td>
                   <td className="px-4 py-3 text-text-muted">{a.role_key ?? "—"}</td>
@@ -132,8 +140,15 @@ export function Agents() {
                   <td className="px-4 py-3 text-text-muted">{a.account_label ?? "belum di-bind"}</td>
                   <td className="px-4 py-3">
                     <div className="flex gap-1">
-                      <IconBtn title="Versi" onClick={() => setVersionFor(a)}><GitCommitVertical className="h-3.5 w-3.5" /></IconBtn>
-                      <IconBtn title="Publish" onClick={() => publish(a)}><Play className="h-3.5 w-3.5" /></IconBtn>
+                      {a.status === "disabled" ? (
+                        <IconBtn title="Resume" onClick={() => void setStatus(a, "ready")}><Play className="h-3.5 w-3.5" /></IconBtn>
+                      ) : ONLINE.has(a.status) || a.status === "degraded" || a.status === "error" ? (
+                        <IconBtn title="Pause" onClick={() => void setStatus(a, "disabled")}><Pause className="h-3.5 w-3.5" /></IconBtn>
+                      ) : (
+                        <IconBtn title="Pause tersedia setelah publish" disabled><Pause className="h-3.5 w-3.5" /></IconBtn>
+                      )}
+                      <IconBtn title="Versi" onClick={() => navigate(`/agents/${a.id}?tab=versions`)}><GitCommitVertical className="h-3.5 w-3.5" /></IconBtn>
+                      <IconBtn title="Publish versi terbaru" onClick={() => publish(a)}><Sparkles className="h-3.5 w-3.5" /></IconBtn>
                       <IconBtn title="Binding" onClick={() => openBind(a)}><Link2 className="h-3.5 w-3.5" /></IconBtn>
                     </div>
                   </td>
@@ -150,7 +165,9 @@ export function Agents() {
                 <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-100 text-sm font-bold text-brand-800">{a.display_name.slice(0, 1).toUpperCase()}</span>
                 <StatusPill status={a.status} />
               </div>
-              <h3 className="mt-3 text-[15px] font-bold text-text">{a.display_name}</h3>
+              <button type="button" onClick={() => navigate(`/agents/${a.id}`)} className="mt-3 cursor-pointer text-left">
+                <h3 className="text-[15px] font-bold text-text hover:text-brand-700">{a.display_name}</h3>
+              </button>
               <p className="text-[12px] text-text-muted">{a.role_key ?? "—"}</p>
               {a.description && <p className="mt-2 line-clamp-2 text-[12px] text-text-muted">{a.description}</p>}
               <div className="mt-3">
@@ -163,10 +180,15 @@ export function Agents() {
               </div>
               <p className="mt-2 text-[11px] text-text-muted">MCP: belum ada (M4)</p>
               <div className="mt-auto flex gap-1.5 pt-4">
-                <IconBtn title="Pause/Resume (M2)" disabled><Pause className="h-4 w-4" /></IconBtn>
-                <IconBtn title="Open chat" onClick={() => navigate("/conversations")}><MessagesSquare className="h-4 w-4" /></IconBtn>
-                <IconBtn title="Versi" onClick={() => setVersionFor(a)}><Settings className="h-4 w-4" /></IconBtn>
-                <IconBtn title="Lainnya" disabled><MoreHorizontal className="h-4 w-4" /></IconBtn>
+                {a.status === "disabled" ? (
+                  <IconBtn title="Resume" onClick={() => void setStatus(a, "ready")}><Play className="h-4 w-4" /></IconBtn>
+                ) : ONLINE.has(a.status) || a.status === "degraded" || a.status === "error" ? (
+                  <IconBtn title="Pause" onClick={() => void setStatus(a, "disabled")}><Pause className="h-4 w-4" /></IconBtn>
+                ) : (
+                  <IconBtn title="Pause tersedia setelah publish" disabled><Pause className="h-4 w-4" /></IconBtn>
+                )}
+                <IconBtn title="Open chat" onClick={() => navigate(`/conversations?agent_id=${a.id}`)}><MessagesSquare className="h-4 w-4" /></IconBtn>
+                <IconBtn title="Detail & versi" onClick={() => navigate(`/agents/${a.id}?tab=versions`)}><Settings className="h-4 w-4" /></IconBtn>
               </div>
             </Card>
           ))}
@@ -182,15 +204,6 @@ export function Agents() {
           </div>
         </div>
       )}
-
-      <Modal open={versionFor !== null} title={`Versi baru — ${versionFor?.display_name ?? ""}`} onClose={() => setVersionFor(null)}>
-        <form onSubmit={createVersion} className="space-y-4">
-          <Input id="version-persona" label="Nama Persona" value={persona} onChange={setPersona} placeholder="Manager" required />
-          <label htmlFor="version-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">System Instruction</label>
-          <textarea id="version-instruction" value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={4} required placeholder="Kamu adalah coordinator yang mendelegasikan tugas…" className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
-          <Button type="submit" className="w-full">Buat Versi</Button>
-        </form>
-      </Modal>
 
       <Modal open={bindFor !== null} title={`Binding akun — ${bindFor?.display_name ?? ""}`} onClose={() => setBindFor(null)}>
         {accounts.length === 0 ? (

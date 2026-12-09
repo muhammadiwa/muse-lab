@@ -58,6 +58,21 @@ func (s *Store) UpdateAgent(ctx context.Context, workspaceID, id uuid.UUID, slug
 	return nil
 }
 
+func (s *Store) UpdateAgentStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.AgentStatus) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agents
+		SET status = $3, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		workspaceID, id, string(status))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) ArchiveAgent(ctx context.Context, workspaceID, id uuid.UUID) error {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE agents

@@ -152,6 +152,45 @@ func (u *AgentUseCase) Update(ctx context.Context, in UpdateAgentInput) (*domain
 	return u.agents.GetAgent(ctx, in.WorkspaceID, in.AgentID)
 }
 
+// SetStatus applies a lifecycle pause/resume transition (S801). Only
+// disabled (pause) and ready (resume) are accepted over this API; other
+// presence states remain runtime-driven. Illegal transitions per
+// AgentStatus.CanTransition surface as ErrConflict and are audited.
+func (u *AgentUseCase) SetStatus(ctx context.Context, workspaceID, userID, agentID uuid.UUID, status string) (*domain.Agent, error) {
+	next := domain.AgentStatus(strings.TrimSpace(status))
+	if next != domain.AgentDisabled && next != domain.AgentReady {
+		return nil, domain.ErrInvalidInput
+	}
+	a, err := u.agents.GetAgent(ctx, workspaceID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if a.ArchivedAt != nil || !a.Status.CanTransition(next) {
+		u.audit.Record(ctx, &ports.AuditEvent{
+			WorkspaceID: &workspaceID,
+			ActorType:   "user", ActorID: userID.String(), Action: "agent.status.change_denied",
+			ResourceType: "agent", ResourceID: agentID.String(), Result: "denied",
+			TraceID:  TraceIDFrom(ctx),
+			Metadata: map[string]any{"from": string(a.Status), "to": string(next)},
+		})
+		return nil, domain.ErrConflict
+	}
+	if a.Status == next {
+		return a, nil
+	}
+	if err := u.agents.UpdateAgentStatus(ctx, workspaceID, agentID, next); err != nil {
+		return nil, err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &workspaceID,
+		ActorType:   "user", ActorID: userID.String(), Action: "agent.status.changed",
+		ResourceType: "agent", ResourceID: agentID.String(), Result: "success",
+		TraceID:  TraceIDFrom(ctx),
+		Metadata: map[string]any{"from": string(a.Status), "to": string(next)},
+	})
+	return u.agents.GetAgent(ctx, workspaceID, agentID)
+}
+
 // Archive soft-archives an agent (S101): archived_at is set and list views
 // exclude it; explicit Get still returns it with status archived.
 func (u *AgentUseCase) Archive(ctx context.Context, workspaceID, userID, id uuid.UUID) error {

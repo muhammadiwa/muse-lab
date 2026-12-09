@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Bot, Check, Sparkles } from "lucide-react";
-import { api, type Account, type Agent } from "../lib/api";
+import { api, type Account, type Agent, type Skill } from "../lib/api";
 import { useSession } from "../lib/session";
-import { Button, Card, Input, StatusPill } from "../components/ui";
+import { Button, Card, Checkbox, Input, StatusPill } from "../components/ui";
 
 const STEPS = ["Identitas", "Akun Muse", "Persona", "MCP & Skill"];
 
@@ -20,12 +20,24 @@ export function AgentWizard() {
   const [accountId, setAccountId] = useState("");
   const [persona, setPersona] = useState("");
   const [instruction, setInstruction] = useState("");
+  const [provider, setProvider] = useState("mock");
+  const [model, setModel] = useState("mock-default");
+  const [skillCatalog, setSkillCatalog] = useState<Skill[]>([]);
+  const [skillChecked, setSkillChecked] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
 
   useEffect(() => {
     if (workspace) api.get<{ accounts: Account[] }>("/accounts").then((r) => setAccounts(r.accounts)).catch(() => {});
+    if (workspace) api.get<{ skills: Skill[] }>("/skills")
+      .then((r) => setSkillCatalog(r.skills.filter((s) => s.status === "active")))
+      .catch(() => setSkillCatalog([]));
   }, [workspace]);
+
+  function changeProvider(next: string) {
+    setProvider(next);
+    setModel(next === "mock" ? "mock-default" : "");
+  }
 
   async function createAgent() {
     return api.post<Agent>("/agents", { slug: slug || "agent-" + Date.now(), display_name: name, description: desc, role_key: role });
@@ -54,7 +66,11 @@ export function AgentWizard() {
     setBusy("connect");
     try {
       const agent = await api.post<Agent>("/agents", { slug: slug || "agent-" + Date.now(), display_name: name, description: desc, role_key: role });
-      const version = await api.post<{ id: string }>(`/agents/${agent.id}/versions`, { persona_name: persona, system_instruction: instruction, provider_key: "mock", model_key: "mock-default" });
+      const version = await api.post<{ id: string }>(`/agents/${agent.id}/versions`, { persona_name: persona, system_instruction: instruction, provider_key: provider, model_key: model || (provider === "mock" ? "mock-default" : "") });
+      const chosenSkills = Object.entries(skillChecked).filter(([, on]) => on).map(([skill_id]) => ({ skill_id, enabled: true }));
+      if (chosenSkills.length > 0) {
+        await api.put(`/agents/${agent.id}/skills`, { version_id: version.id, skills: chosenSkills });
+      }
       await api.post(`/agents/${agent.id}/publish`, { version_id: version.id });
       if (accountId) {
         await api.put(`/agents/${agent.id}/accounts`, { bindings: [{ account_id: accountId, role: "primary", priority: 0 }] });
@@ -114,11 +130,22 @@ export function AgentWizard() {
                 {accounts.map((a) => <option key={a.id} value={a.id}>{a.label} ({a.connection_status})</option>)}
               </select>
             </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="wiz-provider" className="mb-0.5 block text-[13px] font-semibold text-text">Provider Eksekusi</label>
+                <select id="wiz-provider" value={provider} onChange={(e) => changeProvider(e.target.value)} className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20">
+                  <option value="mock">mock (lokal, untuk pengujian)</option>
+                  <option value="muse">muse (akun Muse terhubung)</option>
+                </select>
+              </div>
+              <Input id="wiz-model" label="Model key" value={model} onChange={setModel} placeholder={provider === "mock" ? "mock-default" : "mis. claude-sonnet"} />
+            </div>
             <div>
               <label className="mb-0.5 block text-[13px] font-semibold text-text">Gateway Node</label>
-              <select className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" disabled>
-                <option>gw-local (Primary)</option>
+              <select className="h-11 w-full cursor-not-allowed rounded-md border border-border bg-surface-muted px-3.5 text-sm text-text-muted" disabled>
+                <option>belum tersedia</option>
               </select>
+              <p className="mt-1.5 text-[12px] text-text-muted">Gateway Node belum tersedia pada milestone ini. Agent dibuat tanpa gateway; eksekusi berjalan lewat worker backend.</p>
             </div>
           </Card>
 
@@ -129,10 +156,22 @@ export function AgentWizard() {
               <label htmlFor="wiz-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">Instruksi Persona</label>
               <textarea id="wiz-instruction" value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={5} required placeholder="Kamu adalah coordinator yang mendelegasikan tugas…" className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
             </div>
-            <div className="flex flex-wrap gap-2">
-              <span className="cursor-not-allowed rounded-full border border-border bg-surface-muted px-3 py-1.5 text-[13px] text-text-muted opacity-60">GitHub MCP (M4)</span>
-              <span className="cursor-not-allowed rounded-full border border-border bg-surface-muted px-3 py-1.5 text-[13px] text-text-muted opacity-60">Slack MCP (M4)</span>
-              <span className="cursor-not-allowed rounded-full border border-border bg-surface-muted px-3 py-1.5 text-[13px] text-text-muted opacity-60">Skill Base (P2)</span>
+            <div>
+              <p className="mb-2 text-[13px] font-semibold text-text">Skills</p>
+              {skillCatalog.length === 0 ? (
+                <p className="text-[13px] text-text-muted">Belum ada skill aktif di workspace. Skill dapat diikat belakangan dari halaman detail agent.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {skillCatalog.map((s) => (
+                    <Checkbox key={s.id} id={`wiz-skill-${s.id}`} checked={Boolean(skillChecked[s.id])}
+                      onChange={(on) => setSkillChecked((prev) => ({ ...prev, [s.id]: on }))}>
+                      <span className="font-semibold text-text">{s.name}</span>
+                      <span className="text-text-muted"> — {s.slug}{s.description ? ` · ${s.description}` : ""}</span>
+                    </Checkbox>
+                  ))}
+                </div>
+              )}
+              <p className="mt-3 text-[12px] text-text-muted">MCP tools diikat per versi dari halaman detail agent setelah agent dibuat.</p>
             </div>
           </Card>
 
@@ -157,10 +196,11 @@ export function AgentWizard() {
             <p className="mt-3 text-[13px] text-text-muted">{role || "Role / jabatan"}</p>
             <div className="mt-4 space-y-2 rounded-lg bg-surface-muted p-3 text-[13px]">
               <div className="flex justify-between"><span className="text-text-muted">Akun Muse</span><span className="font-semibold text-text">{accounts.find((a) => a.id === accountId)?.label ?? "—"}</span></div>
-              <div className="flex justify-between"><span className="text-text-muted">Gateway</span><span className="font-semibold text-text">gw-local (Primary)</span></div>
+              <div className="flex justify-between"><span className="text-text-muted">Gateway</span><span className="font-semibold text-text">belum tersedia</span></div>
+              <div className="flex justify-between"><span className="text-text-muted">Provider</span><span className="font-semibold text-text">{provider} · {model || "—"}</span></div>
               <div className="flex justify-between"><span className="text-text-muted">Persona</span><span className="font-semibold text-text">{persona || "—"}</span></div>
             </div>
-            <p className="mt-3 flex items-center gap-1.5 text-[11px] text-text-muted"><Check className="h-3.5 w-3.5 text-success" /> MCP/Skill aktif mulai M4</p>
+            <p className="mt-3 flex items-center gap-1.5 text-[11px] text-text-muted"><Check className="h-3.5 w-3.5 text-success" /> Skills terpilih diikat ke versi draft sebelum publish</p>
           </Card>
         </div>
       </div>

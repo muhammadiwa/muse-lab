@@ -390,6 +390,97 @@ func (s *Store) listRunEvents(ctx context.Context, workspaceID, runID uuid.UUID,
 	return out, rows.Err()
 }
 
+// --- Agent-scoped read models (EP-08) ---
+
+func clampAgentReadLimit(limit int) int {
+	if limit <= 0 {
+		return 50
+	}
+	if limit > 200 {
+		return 200
+	}
+	return limit
+}
+
+func (s *Store) ListTasksByAgent(ctx context.Context, workspaceID, agentID uuid.UUID, limit int) ([]domain.Task, error) {
+	rows, err := s.pool.Query(ctx, taskSelect+`
+		WHERE workspace_id = $1
+		  AND EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = tasks.id AND r.agent_id = $2)
+		ORDER BY created_at DESC
+		LIMIT $3`, workspaceID, agentID, clampAgentReadLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListAgentRunEvents(ctx context.Context, workspaceID, agentID uuid.UUID, limit int) ([]domain.RunEvent, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT e.id, e.workspace_id, e.run_id, e.sequence_no, e.event_type, e.payload, e.created_at
+		FROM run_events e
+		JOIN task_runs r ON r.id = e.run_id
+		WHERE e.workspace_id = $1 AND r.agent_id = $2
+		ORDER BY e.created_at DESC, e.id DESC
+		LIMIT $3`, workspaceID, agentID, clampAgentReadLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.RunEvent
+	for rows.Next() {
+		var ev domain.RunEvent
+		var payload []byte
+		if err := rows.Scan(&ev.ID, &ev.WorkspaceID, &ev.RunID, &ev.SequenceNo, &ev.EventType, &payload, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(payload, &ev.Payload)
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AgentRunMetrics(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.AgentRunMetrics, error) {
+	m := &domain.AgentRunMetrics{ByStatus: map[string]int{}}
+	rows, err := s.pool.Query(ctx, `
+		SELECT status, count(*) FROM task_runs
+		WHERE workspace_id = $1 AND agent_id = $2
+		GROUP BY status`, workspaceID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, err
+		}
+		m.ByStatus[status] = n
+		m.TotalRuns += n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var lastRunAt *time.Time
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(DISTINCT task_id), max(created_at)
+		FROM task_runs
+		WHERE workspace_id = $1 AND agent_id = $2`, workspaceID, agentID).Scan(&m.TasksCount, &lastRunAt); err != nil {
+		return nil, err
+	}
+	m.LastRunAt = lastRunAt
+	return m, nil
+}
+
 // --- Cancellation (S403) ---
 
 func (s *Store) RequestCancel(ctx context.Context, workspaceID, runID, userID uuid.UUID) (*domain.TaskRun, error) {

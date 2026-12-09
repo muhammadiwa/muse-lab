@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, Trash2 } from "lucide-react";
-import { api, type Account, type AccountBinding, type AccountUsage, type ActivityItem } from "../lib/api";
+import { api, type Account, type AccountBinding, type AccountUsage, type ActivityItem, type Agent, type AgentBindingRow } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
 import { Button, Card, Modal, StatusPill } from "../components/ui";
@@ -56,6 +56,9 @@ export function Accounts() {
   const [reconnectTarget, setReconnectTarget] = useState<Account | null>(null);
   const [reconnectCred, setReconnectCred] = useState("");
   const [busy, setBusy] = useState("");
+  const [allAgents, setAllAgents] = useState<Agent[]>([]);
+  const [bindAgentId, setBindAgentId] = useState("");
+  const [bindRole, setBindRole] = useState("primary");
 
   const load = useCallback(() => {
     if (!workspace) return;
@@ -74,6 +77,11 @@ export function Accounts() {
   }, []);
 
   useEffect(load, [load]);
+
+  useEffect(() => {
+    if (!workspace) return;
+    api.get<{ agents: Agent[] }>("/agents").then((r) => setAllAgents(r.agents)).catch(() => setAllAgents([]));
+  }, [workspace]);
 
   // Load full detail (incl. masked hint), bindings, usage, and account log.
   useEffect(() => {
@@ -152,6 +160,40 @@ export function Accounts() {
       setReconnectCred("");
       load();
     } catch (err) { setError(err instanceof Error ? err.message : "Reconnect gagal"); }
+    finally { setBusy(""); }
+  }
+
+  // S804: two-way binding from the account side. Mutations go through the
+  // agent binding replace-set so both views stay consistent.
+  async function mutateAgentBindings(agentId: string, mutate: (bindings: AgentBindingRow[]) => AgentBindingRow[]) {
+    const r = await api.get<{ bindings: AgentBindingRow[] }>(`/agents/${agentId}/accounts`);
+    const next = mutate(r.bindings).map((b) => ({
+      account_id: b.account_id, role: b.role, priority: b.priority ?? 0, enabled: b.enabled,
+    }));
+    await api.put(`/agents/${agentId}/accounts`, { bindings: next });
+    load();
+    if (selectedId) loadDetail(selectedId);
+  }
+
+  async function bindFromAccount() {
+    if (!detail || !bindAgentId) return;
+    setError(""); setBusy("bind-account");
+    try {
+      await mutateAgentBindings(bindAgentId, (bs) => [
+        ...bs.filter((b) => b.account_id !== detail.id),
+        { account_id: detail.id, role: bindRole, priority: bs.length, enabled: true },
+      ]);
+      setBindAgentId("");
+    } catch (err) { setError(err instanceof Error ? err.message : "Gagal bind agent"); }
+    finally { setBusy(""); }
+  }
+
+  async function unbindFromAccount(agentId: string) {
+    if (!detail) return;
+    setError(""); setBusy("unbind-" + agentId);
+    try {
+      await mutateAgentBindings(agentId, (bs) => bs.filter((b) => b.account_id !== detail.id));
+    } catch (err) { setError(err instanceof Error ? err.message : "Gagal unbind agent"); }
     finally { setBusy(""); }
   }
 
@@ -296,9 +338,47 @@ export function Accounts() {
               </div>
             )}
             {tab === "agents" && (
-              bindings.length === 0
-                ? <p className="text-sm text-text-muted">Belum ada agent yang terhubung dari akun ini.</p>
-                : <ul className="space-y-2 text-sm">{bindings.map((b) => (<li key={b.agent_id} className="flex justify-between"><span className="font-semibold text-text">{b.agent_name || b.agent_id.slice(0, 8)}</span><span className="capitalize text-text-muted">{b.role}</span></li>))}</ul>
+              <div className="space-y-5">
+                {bindings.length === 0 ? (
+                  <p className="text-sm text-text-muted">Belum ada agent yang terhubung dari akun ini.</p>
+                ) : (
+                  <ul className="space-y-2 text-sm">
+                    {bindings.map((b) => (
+                      <li key={b.agent_id} className="flex items-center justify-between gap-3">
+                        <span className="font-semibold text-text">{b.agent_name || b.agent_id.slice(0, 8)} <span className="capitalize font-normal text-text-muted">({b.role}{b.enabled ? "" : ", nonaktif"})</span></span>
+                        <Button variant="secondary" loading={busy === "unbind-" + b.agent_id} onClick={() => void unbindFromAccount(b.agent_id)}>Lepas binding</Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="space-y-3 rounded-xl bg-surface-muted p-4">
+                  <p className="text-sm font-bold text-text">Hubungkan agent lain</p>
+                  {allAgents.filter((a) => !bindings.some((b) => b.agent_id === a.id)).length === 0 ? (
+                    <p className="text-[13px] text-text-muted">Semua agent sudah terhubung ke akun ini, atau belum ada agent. Buat agent di halaman Agent.</p>
+                  ) : (
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="min-w-[200px] flex-1">
+                        <label htmlFor="acc-bind-agent" className="mb-0.5 block text-[13px] font-semibold text-text">Agent</label>
+                        <select id="acc-bind-agent" value={bindAgentId} onChange={(e) => setBindAgentId(e.target.value)} className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20">
+                          <option value="">— pilih agent —</option>
+                          {allAgents.filter((a) => !bindings.some((b) => b.agent_id === a.id)).map((a) => (
+                            <option key={a.id} value={a.id}>{a.display_name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="acc-bind-role" className="mb-0.5 block text-[13px] font-semibold text-text">Role</label>
+                        <select id="acc-bind-role" value={bindRole} onChange={(e) => setBindRole(e.target.value)} className="h-11 cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20">
+                          <option value="primary">primary</option>
+                          <option value="fallback">fallback</option>
+                        </select>
+                      </div>
+                      <Button loading={busy === "bind-account"} disabled={!bindAgentId} onClick={() => void bindFromAccount()}>Bind</Button>
+                    </div>
+                  )}
+                  <p className="text-[12px] text-text-muted">Perubahan binding langsung tercermin di sisi agent (modal binding & halaman detail agent).</p>
+                </div>
+              </div>
             )}
             {tab === "quota" && (
               <div className="max-w-md space-y-3">

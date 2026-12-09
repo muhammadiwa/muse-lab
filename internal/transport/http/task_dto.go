@@ -75,6 +75,7 @@ func toRunResponse(r *domain.TaskRun) runResponse {
 }
 
 type runEventResponse struct {
+	RunID      string         `json:"run_id"`
 	SequenceNo int64          `json:"sequence_no"`
 	EventType  string         `json:"event_type"`
 	Payload    map[string]any `json:"payload"`
@@ -85,6 +86,7 @@ func toRunEventResponses(events []domain.RunEvent) []runEventResponse {
 	out := make([]runEventResponse, 0, len(events))
 	for _, ev := range events {
 		out = append(out, runEventResponse{
+			RunID:      ev.RunID.String(),
 			SequenceNo: ev.SequenceNo, EventType: ev.EventType,
 			Payload: ev.Payload, CreatedAt: ev.CreatedAt,
 		})

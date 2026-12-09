@@ -1,0 +1,209 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/muse-lab/muse-creative-lab/internal/domain"
+)
+
+// handleSetAgentStatus applies pause (disabled) / resume (ready)
+// transitions for the detail view (S801).
+func (s *Server) handleSetAgentStatus(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	var req setAgentStatusRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	agent, err := s.agents.SetStatus(r.Context(), ws, uid, agentID, req.Status)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toAgentResponse(agent))
+}
+
+func (s *Server) handleListAgentAccounts(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	bindings, err := s.agents.Bindings(r.Context(), ws, agentID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bindings": toAgentBindingResponses(bindings)})
+}
+
+func (s *Server) handleGetAgentVersion(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	versionID, err := uuid.Parse(chi.URLParam(r, "versionId"))
+	if err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	version, err := s.agents.Version(r.Context(), ws, versionID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if version.AgentID != agentID {
+		writeError(w, r, domain.ErrNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, toFullVersionResponse(version))
+}
+
+// resolveDetailVersionID picks ?version_id= or the agent's active version.
+// ok=false means the caller should answer with an empty list.
+func (s *Server) resolveDetailVersionID(r *http.Request, ws, agentID uuid.UUID) (uuid.UUID, bool, error) {
+	if raw := r.URL.Query().Get("version_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return uuid.Nil, false, domain.ErrInvalidInput
+		}
+		return id, true, nil
+	}
+	agent, err := s.agents.Get(r.Context(), ws, agentID)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	if agent.ActiveVersionID == nil {
+		return uuid.Nil, false, nil
+	}
+	return *agent.ActiveVersionID, true, nil
+}
+
+func (s *Server) handleListAgentTools(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	versionID, hasVersion, err := s.resolveDetailVersionID(r, ws, agentID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if !hasVersion {
+		writeJSON(w, http.StatusOK, map[string]any{"tools": []agentToolBindingResponse{}})
+		return
+	}
+	bindings, err := s.runtime.ListVersionTools(r.Context(), ws, versionID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tools": toAgentToolBindingResponses(bindings)})
+}
+
+func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	versionID, hasVersion, err := s.resolveDetailVersionID(r, ws, agentID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if !hasVersion {
+		writeJSON(w, http.StatusOK, map[string]any{"skills": []versionSkillResponse{}})
+		return
+	}
+	skills, err := s.agents.ListVersionSkills(r.Context(), ws, versionID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"skills": toVersionSkillResponses(skills)})
+}
+
+func parseLimitQuery(r *http.Request) (int, error) {
+	raw := r.URL.Query().Get("limit")
+	if raw == "" {
+		return 0, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0, domain.ErrInvalidInput
+	}
+	return v, nil
+}
+
+func (s *Server) handleListAgentTasks(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	limit, err := parseLimitQuery(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	entries, err := s.runtime.ListAgentTasks(r.Context(), ws, agentID, limit)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	out := make([]agentTaskResponse, 0, len(entries))
+	for _, e := range entries {
+		resp := agentTaskResponse{
+			ID: e.Task.ID.String(), Title: e.Task.Title, Status: string(e.Task.Status),
+			ExecutionMode: string(e.Task.ExecutionMode), RunCount: e.RunCount,
+			LatestRunStatus: e.LatestRunStatus, CreatedAt: e.Task.CreatedAt,
+		}
+		if e.Task.RoomID != nil {
+			rid := e.Task.RoomID.String()
+			resp.RoomID = &rid
+		}
+		out = append(out, resp)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+}
+
+func (s *Server) handleListAgentLogs(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	limit, err := parseLimitQuery(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	events, err := s.runtime.ListAgentLogs(r.Context(), ws, agentID, limit)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": toRunEventResponses(events)})
+}
+
+func (s *Server) handleGetAgentMetrics(w http.ResponseWriter, r *http.Request) {
+	ws, agentID, ok := s.agentFromURL(w, r)
+	if !ok {
+		return
+	}
+	m, err := s.runtime.AgentMetrics(r.Context(), ws, agentID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentMetricsResponse{
+		AgentID: agentID.String(), TotalRuns: m.TotalRuns, ByStatus: m.ByStatus,
+		TasksCount: m.TasksCount, LastRunAt: m.LastRunAt,
+	})
+}

@@ -167,3 +167,95 @@ type testAgentEvent struct {
 	Code  string         `json:"code,omitempty"`
 	Usage map[string]any `json:"usage,omitempty"`
 }
+
+// --- EP-08 agent detail read models ---
+
+type setAgentStatusRequest struct {
+	Status string `json:"status"`
+}
+
+type agentBindingResponse struct {
+	AccountID string `json:"account_id"`
+	Role      string `json:"role"`
+	Priority  int    `json:"priority"`
+	Enabled   bool   `json:"enabled"`
+}
+
+func toAgentBindingResponses(in []domain.AccountBinding) []agentBindingResponse {
+	out := make([]agentBindingResponse, 0, len(in))
+	for _, b := range in {
+		out = append(out, agentBindingResponse{
+			AccountID: b.AccountID.String(), Role: string(b.Role),
+			Priority: b.Priority, Enabled: b.Enabled,
+		})
+	}
+	return out
+}
+
+type fullVersionResponse struct {
+	ID                 string         `json:"id"`
+	VersionNo          int            `json:"version_no"`
+	PersonaName        string         `json:"persona_name"`
+	PersonaDescription *string        `json:"persona_description,omitempty"`
+	SystemInstruction  string         `json:"system_instruction"`
+	ProviderKey        string         `json:"provider_key"`
+	ModelKey           string         `json:"model_key"`
+	Temperature        *float64       `json:"temperature,omitempty"`
+	MaxOutputTokens    *int           `json:"max_output_tokens,omitempty"`
+	TimeoutSeconds     int            `json:"timeout_seconds"`
+	MaxConcurrency     int            `json:"max_concurrency"`
+	FallbackPolicy     map[string]any `json:"fallback_policy"`
+	ToolPolicy         map[string]any `json:"tool_policy"`
+	ContextPolicy      map[string]any `json:"context_policy"`
+	ConfigHash         string         `json:"config_hash"`
+	CreatedAt          time.Time      `json:"created_at"`
+}
+
+func toFullVersionResponse(v *domain.AgentVersion) fullVersionResponse {
+	return fullVersionResponse{
+		ID: v.ID.String(), VersionNo: v.VersionNo, PersonaName: v.PersonaName,
+		PersonaDescription: v.PersonaDescription, SystemInstruction: v.SystemInstruction,
+		ProviderKey: v.ProviderKey, ModelKey: v.ModelKey, Temperature: v.Temperature,
+		MaxOutputTokens: v.MaxOutputTokens, TimeoutSeconds: v.TimeoutSeconds,
+		MaxConcurrency: v.MaxConcurrency, FallbackPolicy: v.FallbackPolicy,
+		ToolPolicy: v.ToolPolicy, ContextPolicy: v.ContextPolicy,
+		ConfigHash: v.ConfigHash, CreatedAt: v.CreatedAt,
+	}
+}
+
+type agentToolBindingResponse struct {
+	ToolID       string         `json:"tool_id"`
+	Enabled      bool           `json:"enabled"`
+	ApprovalMode string         `json:"approval_mode"`
+	Limits       map[string]any `json:"limits,omitempty"`
+}
+
+func toAgentToolBindingResponses(in []domain.AgentToolBinding) []agentToolBindingResponse {
+	out := make([]agentToolBindingResponse, 0, len(in))
+	for _, b := range in {
+		out = append(out, agentToolBindingResponse{
+			ToolID: b.ToolID.String(), Enabled: b.Enabled,
+			ApprovalMode: string(b.ApprovalMode), Limits: b.Limits,
+		})
+	}
+	return out
+}
+
+type agentTaskResponse struct {
+	ID              string            `json:"id"`
+	Title           string            `json:"title"`
+	Status          string            `json:"status"`
+	ExecutionMode   string            `json:"execution_mode"`
+	RoomID          *string           `json:"room_id,omitempty"`
+	RunCount        int               `json:"run_count"`
+	LatestRunStatus *domain.RunStatus `json:"latest_run_status,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+}
+
+type agentMetricsResponse struct {
+	AgentID    string         `json:"agent_id"`
+	TotalRuns  int            `json:"total_runs"`
+	ByStatus   map[string]int `json:"by_status"`
+	TasksCount int            `json:"tasks_count"`
+	LastRunAt  *time.Time     `json:"last_run_at,omitempty"`
+}

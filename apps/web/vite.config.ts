@@ -9,6 +9,7 @@ export default defineConfig({
       "/api/v1": {
         target: process.env.API_PROXY_TARGET || "http://localhost:8080",
         changeOrigin: true,
+        ws: true,
       },
     },
   },

@@ -111,24 +111,27 @@ export function Checkbox({
   id,
   checked,
   onChange,
+  disabled,
   children,
 }: {
   id: string;
   checked: boolean;
   onChange: (v: boolean) => void;
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
     <label
       htmlFor={id}
-      className="flex cursor-pointer items-start gap-2.5 text-[13px] leading-snug text-text"
+      className={`flex items-start gap-2.5 text-[13px] leading-snug text-text ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
     >
       <input
         id={id}
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 h-[18px] w-[18px] shrink-0 cursor-pointer rounded accent-brand-700"
+        className="mt-0.5 h-[18px] w-[18px] shrink-0 cursor-pointer rounded accent-brand-700 disabled:cursor-not-allowed"
       />
       <span>{children}</span>
     </label>

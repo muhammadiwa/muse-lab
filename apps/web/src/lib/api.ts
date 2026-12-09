@@ -89,12 +89,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
+export const API_BASE_URL = BASE_URL;
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) }),
   put: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "PUT", body: JSON.stringify(body ?? {}) }),
+  patch: <T>(path: string, body?: unknown) =>
+    request<T>(path, { method: "PATCH", body: JSON.stringify(body ?? {}) }),
   del: <T>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 
@@ -206,6 +210,113 @@ export interface DashboardPresence {
   persona: string;
   status: string;
   account_label?: string;
+}
+
+export interface AgentVersionFull {
+  id: string;
+  version_no: number;
+  persona_name: string;
+  persona_description?: string;
+  system_instruction: string;
+  provider_key: string;
+  model_key: string;
+  temperature?: number;
+  max_output_tokens?: number;
+  timeout_seconds: number;
+  max_concurrency: number;
+  fallback_policy: Record<string, unknown>;
+  tool_policy: Record<string, unknown>;
+  context_policy: Record<string, unknown>;
+  config_hash: string;
+  created_at: string;
+}
+
+export interface AgentBindingRow {
+  account_id: string;
+  role: string;
+  priority: number;
+  enabled: boolean;
+}
+
+export interface VersionSkillRow {
+  skill_id: string;
+  skill_name: string;
+  skill_slug: string;
+  skill_status: string;
+  enabled: boolean;
+  config?: Record<string, unknown>;
+}
+
+export interface AgentToolBindingRow {
+  tool_id: string;
+  enabled: boolean;
+  approval_mode: string;
+  limits?: Record<string, unknown>;
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  content_ref: string;
+  version: number;
+  status: string;
+}
+
+export interface AgentTaskEntry {
+  id: string;
+  title: string;
+  status: string;
+  execution_mode: string;
+  room_id?: string;
+  run_count: number;
+  latest_run_status?: string;
+  created_at: string;
+}
+
+export interface RunEventRow {
+  run_id: string;
+  sequence_no: number;
+  event_type: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AgentMetrics {
+  agent_id: string;
+  total_runs: number;
+  by_status: Record<string, number>;
+  tasks_count: number;
+  last_run_at?: string;
+}
+
+export interface RunRow {
+  id: string;
+  task_id: string;
+  agent_id: string;
+  agent_version_id: string;
+  run_no: number;
+  status: string;
+  result_summary?: string;
+  error_code?: string;
+  usage?: Record<string, unknown>;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  transport: string;
+  status: string;
+}
+
+export interface McpTool {
+  id: string;
+  server_id: string;
+  tool_name: string;
+  description?: string;
+  enabled: boolean;
+  risk_level: string;
 }
 
 export interface DashboardSummary {
