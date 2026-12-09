@@ -133,9 +133,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* bottom: decorative wave + user & workspace cards */}
         <div className="relative p-3">
-          <svg className="pointer-events-none absolute -left-10 bottom-0 h-44 w-64 opacity-70" viewBox="0 0 256 176" fill="none" aria-hidden="true">
-            <path d="M0 96C48 64 96 112 144 88C192 64 224 48 256 64V176H0Z" fill="#DDF5E6" />
-            <path d="M0 136C64 112 128 152 192 132C224 122 240 116 256 122V176H0Z" fill="#B9EBCB" opacity="0.6" />
+          <svg className="pointer-events-none absolute bottom-0 left-0 h-[460px] w-full" viewBox="0 0 235 460" fill="none" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="sidebar-wave-1" x1="0" y1="50" x2="235" y2="460" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#E7F6ED" stopOpacity="0.75" />
+                <stop offset="100%" stopColor="#D4F2E0" stopOpacity="0.45" />
+              </linearGradient>
+              <linearGradient id="sidebar-wave-2" x1="0" y1="125" x2="220" y2="450" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#BCECD0" stopOpacity="0.65" />
+                <stop offset="100%" stopColor="#E7F6ED" stopOpacity="0.35" />
+              </linearGradient>
+              <linearGradient id="sidebar-wave-3" x1="0" y1="195" x2="180" y2="460" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#6DD09A" stopOpacity="0.58" />
+                <stop offset="55%" stopColor="#8EDCAE" stopOpacity="0.48" />
+                <stop offset="100%" stopColor="#C8EED8" stopOpacity="0.55" />
+              </linearGradient>
+              <linearGradient id="sidebar-wave-4" x1="235" y1="220" x2="0" y2="420" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#E7F6ED" stopOpacity="0.42" />
+                <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.08" />
+              </linearGradient>
+            </defs>
+            <path d="M0 52C74 62 152 130 235 198V460H0V52Z" fill="url(#sidebar-wave-1)" />
+            <path d="M0 128C78 136 150 214 235 286V460H0V128Z" fill="url(#sidebar-wave-2)" />
+            <path d="M0 198C82 204 134 308 194 316C214 319 226 308 235 298V460H0V198Z" fill="url(#sidebar-wave-3)" />
+            <path d="M0 332C78 314 158 274 235 228V460H0V332Z" fill="url(#sidebar-wave-4)" />
           </svg>
           <div className="relative space-y-2">
             <div className="relative" ref={userRef}>
