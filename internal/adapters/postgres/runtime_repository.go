@@ -160,12 +160,14 @@ func (s *Store) ListRunsByTask(ctx context.Context, workspaceID, taskID uuid.UUI
 	return out, rows.Err()
 }
 
-const runSelect = `
-	SELECT id, workspace_id, task_id, agent_id, agent_version_id, parent_run_id,
-	       workflow_run_id, run_no, status, started_at, finished_at, lease_owner,
-	       lease_expires_at, attempt, input_snapshot, result_summary, error_code,
-	       error_detail_redacted, provider_request_id, trace_id, usage,
-	       idempotency_key, created_at, updated_at
+const runColumns = `
+	id, workspace_id, task_id, agent_id, agent_version_id, parent_run_id,
+	workflow_run_id, run_no, status, started_at, finished_at, lease_owner,
+	lease_expires_at, attempt, input_snapshot, result_summary, error_code,
+	error_detail_redacted, provider_request_id, trace_id, usage,
+	idempotency_key, cancel_requested_at, cancel_requested_by, created_at, updated_at`
+
+const runSelect = `SELECT ` + runColumns + `
 	FROM task_runs`
 
 func scanRun(row rowScanner) (*domain.TaskRun, error) {
@@ -176,7 +178,7 @@ func scanRun(row rowScanner) (*domain.TaskRun, error) {
 		&r.ParentRunID, &r.WorkflowRunID, &r.RunNo, &status, &r.StartedAt, &r.FinishedAt,
 		&r.LeaseOwner, &r.LeaseExpiresAt, &r.Attempt, &snap, &r.ResultSummary,
 		&r.ErrorCode, &r.ErrorDetailRedacted, &r.ProviderRequestID, &r.TraceID, &usage,
-		&r.IdempotencyKey, &r.CreatedAt, &r.UpdatedAt)
+		&r.IdempotencyKey, &r.CancelRequestedAt, &r.CancelRequestedBy, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -209,11 +211,7 @@ func (s *Store) ClaimRun(ctx context.Context, owner string, leaseTTL time.Durati
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, workspace_id, task_id, agent_id, agent_version_id, parent_run_id,
-			workflow_run_id, run_no, status, started_at, finished_at, lease_owner,
-			lease_expires_at, attempt, input_snapshot, result_summary, error_code,
-			error_detail_redacted, provider_request_id, trace_id, usage,
-			idempotency_key, created_at, updated_at`,
+		RETURNING `+runColumns,
 		owner, leaseTTL.Seconds())
 	r, err := scanRun(row)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -361,11 +359,19 @@ func (s *Store) AppendRunEvent(ctx context.Context, workspaceID, runID uuid.UUID
 }
 
 func (s *Store) ListRunEvents(ctx context.Context, workspaceID, runID uuid.UUID) ([]domain.RunEvent, error) {
+	return s.listRunEvents(ctx, workspaceID, runID, 0)
+}
+
+func (s *Store) ListRunEventsAfter(ctx context.Context, workspaceID, runID uuid.UUID, after int64) ([]domain.RunEvent, error) {
+	return s.listRunEvents(ctx, workspaceID, runID, after)
+}
+
+func (s *Store) listRunEvents(ctx context.Context, workspaceID, runID uuid.UUID, after int64) ([]domain.RunEvent, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, workspace_id, run_id, sequence_no, event_type, payload, created_at
 		FROM run_events
-		WHERE workspace_id = $1 AND run_id = $2
-		ORDER BY sequence_no ASC`, workspaceID, runID)
+		WHERE workspace_id = $1 AND run_id = $2 AND sequence_no > $3
+		ORDER BY sequence_no ASC`, workspaceID, runID, after)
 	if err != nil {
 		return nil, err
 	}
@@ -381,6 +387,56 @@ func (s *Store) ListRunEvents(ctx context.Context, workspaceID, runID uuid.UUID)
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+// --- Cancellation (S403) ---
+
+func (s *Store) RequestCancel(ctx context.Context, workspaceID, runID, userID uuid.UUID) (*domain.TaskRun, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE task_runs
+		SET cancel_requested_at = COALESCE(cancel_requested_at, now()),
+		    cancel_requested_by = COALESCE(cancel_requested_by, $3),
+		    updated_at = now()
+		WHERE workspace_id = $1 AND id = $2
+		RETURNING `+runColumns, workspaceID, runID, userID)
+	return scanRun(row)
+}
+
+func (s *Store) CancelQueuedRun(ctx context.Context, workspaceID, runID uuid.UUID) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var taskID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		UPDATE task_runs
+		SET status = 'cancelled', finished_at = now(),
+		    lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND status = 'queued'
+		RETURNING task_id`, workspaceID, runID).Scan(&taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE tasks
+		SET status = 'cancelled', completed_at = now(), updated_at = now()
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, taskID); err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"status": "cancelled", "task_id": taskID.String(), "run_id": runID.String(),
+	})
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
+		VALUES ('task_run', $1, 'run.cancelled', $2)`, runID, payload); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 var _ ports.RuntimeRepository = (*Store)(nil)

@@ -124,6 +124,8 @@ type TaskRun struct {
 	TraceID             uuid.UUID
 	Usage               map[string]any
 	IdempotencyKey      *string
+	CancelRequestedAt   *time.Time
+	CancelRequestedBy   *uuid.UUID
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 }

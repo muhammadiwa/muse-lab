@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,6 +23,7 @@ type RuntimeUseCase struct {
 	agents  *AgentUseCase
 	audit   *AuditService
 	log     *slog.Logger
+	tickets *WSTicketService
 }
 
 func NewRuntimeUseCase(
@@ -30,7 +32,10 @@ func NewRuntimeUseCase(
 	audit *AuditService,
 	log *slog.Logger,
 ) *RuntimeUseCase {
-	return &RuntimeUseCase{runtime: runtime, agents: agents, audit: audit, log: log}
+	return &RuntimeUseCase{
+		runtime: runtime, agents: agents, audit: audit, log: log,
+		tickets: NewWSTicketService(30 * time.Second),
+	}
 }
 
 // Version returns one immutable agent version (executor load path).
@@ -204,6 +209,8 @@ type StartRunInput struct {
 	UserID         uuid.UUID
 	TaskID         uuid.UUID
 	IdempotencyKey string
+	// ParentRunID links a manual retry run to the failed run it follows.
+	ParentRunID *uuid.UUID
 }
 
 // StartRun queues the next run of a task, freezing the agent's currently
@@ -246,6 +253,7 @@ func (u *RuntimeUseCase) StartRun(ctx context.Context, in StartRunInput) (*domai
 			TaskID:         in.TaskID,
 			AgentID:        agent.ID,
 			AgentVersionID: *agent.ActiveVersionID,
+			ParentRunID:    in.ParentRunID,
 			RunNo:          maxNo + 1,
 			Status:         domain.RunQueued,
 			TraceID:        traceUUIDFrom(ctx),
@@ -293,6 +301,11 @@ func (u *RuntimeUseCase) GetTask(ctx context.Context, workspaceID, id uuid.UUID)
 	return u.runtime.GetTask(ctx, workspaceID, id)
 }
 
+// GetRun returns one run in the workspace.
+func (u *RuntimeUseCase) GetRun(ctx context.Context, workspaceID, runID uuid.UUID) (*domain.TaskRun, error) {
+	return u.runtime.GetRun(ctx, workspaceID, runID)
+}
+
 func (u *RuntimeUseCase) ListRuns(ctx context.Context, workspaceID, taskID uuid.UUID) ([]domain.TaskRun, error) {
 	return u.runtime.ListRunsByTask(ctx, workspaceID, taskID)
 }
@@ -313,4 +326,98 @@ func (u *RuntimeUseCase) GetRunDetail(ctx context.Context, workspaceID, runID uu
 		return nil, err
 	}
 	return &RunDetail{Run: run, Events: events}, nil
+}
+
+// ListRunEvents returns events after the given sequence cursor in order
+// (S401 replay). The run must exist in the workspace.
+func (u *RuntimeUseCase) ListRunEvents(ctx context.Context, workspaceID, runID uuid.UUID, after int64) ([]domain.RunEvent, error) {
+	if _, err := u.runtime.GetRun(ctx, workspaceID, runID); err != nil {
+		return nil, err
+	}
+	return u.runtime.ListRunEventsAfter(ctx, workspaceID, runID, after)
+}
+
+// CancelRunResult reports the persisted cancel state of a run.
+type CancelRunResult struct {
+	Run                    *domain.TaskRun
+	ProviderSupportsCancel bool
+}
+
+// CancelRun persists a cancellation request for a non-terminal run (S403).
+// A queued run is cancelled immediately; a claimed run is cancelled
+// cooperatively by its worker, which observes the persisted flag. When
+// the provider does not support cooperative cancel, the flag still takes
+// effect at the next stream boundary — success is never faked.
+func (u *RuntimeUseCase) CancelRun(ctx context.Context, workspaceID, userID, runID uuid.UUID) (*CancelRunResult, error) {
+	run, err := u.runtime.GetRun(ctx, workspaceID, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status.IsTerminal() {
+		return nil, domain.ErrConflict
+	}
+	updated, err := u.runtime.RequestCancel(ctx, workspaceID, runID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if updated.Status == domain.RunQueued {
+		if cerr := u.runtime.CancelQueuedRun(ctx, workspaceID, runID); cerr == nil {
+			fresh, gerr := u.runtime.GetRun(ctx, workspaceID, runID)
+			if gerr != nil {
+				return nil, gerr
+			}
+			u.audit.Record(ctx, &ports.AuditEvent{
+				WorkspaceID: &workspaceID,
+				ActorType:   "user", ActorID: userID.String(), Action: "run.cancelled",
+				ResourceType: "task_run", ResourceID: runID.String(), Result: "success",
+				TraceID: TraceIDFrom(ctx), Metadata: map[string]any{"via": "queued"},
+			})
+			return &CancelRunResult{Run: fresh, ProviderSupportsCancel: false}, nil
+		} else if !errors.Is(cerr, domain.ErrConflict) {
+			return nil, cerr
+		}
+		// Lost the race to claim: fall through to the cooperative path.
+	}
+	supports := u.providerSupportsCancel(ctx, workspaceID, updated.AgentID)
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &workspaceID,
+		ActorType:   "user", ActorID: userID.String(), Action: "run.cancel_requested",
+		ResourceType: "task_run", ResourceID: runID.String(), Result: "success",
+		TraceID:  TraceIDFrom(ctx),
+		Metadata: map[string]any{"provider_supports_cancel": supports},
+	})
+	return &CancelRunResult{Run: updated, ProviderSupportsCancel: supports}, nil
+}
+
+func (u *RuntimeUseCase) providerSupportsCancel(ctx context.Context, workspaceID, agentID uuid.UUID) bool {
+	_, acc, err := u.agents.ResolveBinding(ctx, workspaceID, agentID)
+	if err != nil {
+		return false
+	}
+	provider, err := u.agents.providerFor(acc.ProviderKey)
+	if err != nil {
+		return false
+	}
+	caps, err := provider.Capabilities(ctx)
+	return err == nil && caps.SupportsCancel
+}
+
+// RetryRun queues a manual follow-up run for a failed run, linked through
+// parent_run_id (S403). Automatic retries are limited to transient
+// failures inside the executor; this is the operator-driven path.
+func (u *RuntimeUseCase) RetryRun(ctx context.Context, workspaceID, userID, runID uuid.UUID, idempotencyKey string) (*domain.TaskRun, bool, error) {
+	failed, err := u.runtime.GetRun(ctx, workspaceID, runID)
+	if err != nil {
+		return nil, false, err
+	}
+	if failed.Status != domain.RunFailed {
+		return nil, false, domain.ErrConflict
+	}
+	return u.StartRun(ctx, StartRunInput{
+		WorkspaceID:    workspaceID,
+		UserID:         userID,
+		TaskID:         failed.TaskID,
+		IdempotencyKey: idempotencyKey,
+		ParentRunID:    &failed.ID,
+	})
 }

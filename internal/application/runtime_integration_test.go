@@ -81,6 +81,79 @@ func chunkRunes(s string, n int) []string {
 	return out
 }
 
+type singleEventStream struct {
+	ev   ports.ExecutionEvent
+	sent bool
+}
+
+func (s *singleEventStream) Next(context.Context) (ports.ExecutionEvent, error) {
+	if s.sent {
+		return ports.ExecutionEvent{}, errors.New("EOF")
+	}
+	s.sent = true
+	return s.ev, nil
+}
+
+// flakyMock fails a configurable number of times per task, then succeeds.
+// The failure counter resets on success so retries after a lost claim
+// race against the dev API worker stay deterministic.
+type flakyMock struct {
+	*mock.Adapter
+	key          string
+	mu           sync.Mutex
+	failTimes    int
+	code         string
+	retrySecs    *int
+	sinceSuccess int
+	total        int
+}
+
+func (f *flakyMock) ProviderKey() string { return f.key }
+
+func (f *flakyMock) Execute(_ context.Context, req ports.ExecuteRequest) (ports.ExecutionStream, error) {
+	f.mu.Lock()
+	f.total++
+	f.sinceSuccess++
+	n := f.sinceSuccess
+	f.mu.Unlock()
+	if n <= f.failTimes {
+		return &singleEventStream{ev: ports.ExecutionEvent{
+			Kind: "error", Code: f.code, RetryAfterSeconds: f.retrySecs,
+		}}, nil
+	}
+	f.mu.Lock()
+	f.sinceSuccess = 0
+	f.mu.Unlock()
+	reply := fmt.Sprintf("[%s] Saya menerima tugas: %s", req.AgentVersion.PersonaName, req.UserPrompt)
+	return &slowStream{tokens: chunkRunes(reply, 12)}, nil
+}
+
+func (f *flakyMock) calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.total
+}
+
+// noCancelMock streams slowly but honestly reports SupportsCancel=false.
+type noCancelMock struct {
+	*mock.Adapter
+	delay time.Duration
+}
+
+func (m *noCancelMock) ProviderKey() string { return "nocancel" }
+
+func (m *noCancelMock) Capabilities(context.Context) (ports.Capabilities, error) {
+	return ports.Capabilities{SupportsStream: true, SupportsCancel: false, SupportsHealthCheck: true}, nil
+}
+
+func (m *noCancelMock) Execute(_ context.Context, req ports.ExecuteRequest) (ports.ExecutionStream, error) {
+	if req.UserPrompt == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	reply := fmt.Sprintf("[%s] Saya menerima tugas: %s", req.AgentVersion.PersonaName, req.UserPrompt)
+	return &slowStream{tokens: chunkRunes(reply, 12), delay: m.delay}, nil
+}
+
 // Integration coverage for EP-03 (S301-S304) against a real database:
 // idempotent submit, lease claim race, mock dispatch end-to-end, restart
 // recovery without duplicate events, attempt exhaustion, ACL snapshot,
@@ -105,8 +178,12 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	audit := NewAuditService(store, log)
 	slow := &slowMock{Adapter: mock.New(), delay: 40 * time.Millisecond}
-	agents := NewAgentUseCase(store, store, store, v, audit, mock.New(), slow)
-	accounts := NewAccountUseCase(store, store, store, v, mock.New(), audit, slow)
+	retryOne := 1
+	flaky := &flakyMock{Adapter: mock.New(), key: "flaky", failTimes: 2, code: "rate_limited", retrySecs: &retryOne}
+	perm := &flakyMock{Adapter: mock.New(), key: "permfail", failTimes: 1 << 30, code: "unauthorized"}
+	nocancel := &noCancelMock{Adapter: mock.New(), delay: 40 * time.Millisecond}
+	agents := NewAgentUseCase(store, store, store, v, audit, mock.New(), slow, flaky, perm, nocancel)
+	accounts := NewAccountUseCase(store, store, store, v, mock.New(), audit, slow, flaky, perm, nocancel)
 	runtimeSvc := NewRuntimeUseCase(store, agents, audit, log)
 
 	var wsID, userID uuid.UUID
@@ -559,6 +636,248 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 	if err != nil || taskNBAfter.Status != domain.TaskFailed {
 		t.Fatalf("no-binding task = %+v err=%v, want failed", taskNBAfter, err)
 	}
+
+	// --- EP-04 ---
+
+	// S401: replay cursor returns only later events, in order.
+	allEv, err := runtimeSvc.ListRunEvents(ctx, wsID, runE2E.ID, 0)
+	if err != nil {
+		t.Fatalf("list all events: %v", err)
+	}
+	tailEv, err := runtimeSvc.ListRunEvents(ctx, wsID, runE2E.ID, 2)
+	if err != nil {
+		t.Fatalf("list tail events: %v", err)
+	}
+	if len(allEv) < 3 || len(tailEv) != len(allEv)-2 || tailEv[0].SequenceNo != 3 {
+		t.Fatalf("tail events = %d first=%v, want %d events starting at 3", len(tailEv), tailEv, len(allEv)-2)
+	}
+	noneEv, err := runtimeSvc.ListRunEvents(ctx, wsID, runE2E.ID, 9999)
+	if err != nil || len(noneEv) != 0 {
+		t.Fatalf("events after 9999 = %v err=%v, want empty", noneEv, err)
+	}
+	if _, err := runtimeSvc.ListRunEvents(ctx, uuid.New(), runE2E.ID, 0); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("cross-workspace events err = %v, want ErrNotFound", err)
+	}
+
+	drain("w-drain-ep04-0")
+
+	// S403: cancel a queued run lands immediately and durably.
+	{
+		ok := false
+		for attemptQ := 0; attemptQ < 5 && !ok; attemptQ++ {
+			_, runQ, _, serr := runtimeSvc.SubmitTask(ctx, SubmitTaskInput{
+				WorkspaceID: wsID, UserID: userID, AgentID: agentMain.ID,
+				Input: map[string]any{"prompt": "batalkan antrean"},
+			})
+			if serr != nil {
+				t.Fatalf("submit queued-cancel: %v", serr)
+			}
+			res, cerr := runtimeSvc.CancelRun(ctx, wsID, userID, runQ.ID)
+			if cerr == nil && res.Run.Status == domain.RunCancelled {
+				if res.Run.CancelRequestedAt == nil {
+					t.Fatalf("queued cancel missing cancel_requested_at")
+				}
+				tq, gerr := runtimeSvc.GetTask(ctx, wsID, runQ.TaskID)
+				if gerr != nil || tq.Status != domain.TaskCancelled {
+					t.Fatalf("queued-cancel task = %+v err=%v, want cancelled", tq, gerr)
+				}
+				ok = true
+				break
+			}
+			_ = waitDone(runQ.ID, "w-cancel-q")
+		}
+		if !ok {
+			t.Fatalf("queued cancel never landed in 5 attempts")
+		}
+	}
+
+	// S403: cancel a streaming run. Returns the final detail, the
+	// reported provider support, and whether the run ended cancelled.
+	attemptStreamingCancel := func(agentID uuid.UUID, prompt string) (*RunDetail, bool, bool) {
+		_, runC, _, serr := runtimeSvc.SubmitTask(ctx, SubmitTaskInput{
+			WorkspaceID: wsID, UserID: userID, AgentID: agentID,
+			Input: map[string]any{"prompt": prompt},
+		})
+		if serr != nil {
+			t.Fatalf("submit streaming-cancel: %v", serr)
+		}
+		procCtx, stop := context.WithCancel(context.Background())
+		defer stop()
+		done := make(chan error, 1)
+		go func() {
+			_, perr := runtimeSvc.ProcessNext(procCtx, "w-cancel")
+			done <- perr
+		}()
+		deadline := time.Now().Add(4 * time.Second)
+		started := false
+		for time.Now().Before(deadline) {
+			d, derr := runtimeSvc.GetRunDetail(ctx, wsID, runC.ID)
+			if derr == nil {
+				if len(d.Events) >= 1 {
+					started = true
+					break
+				}
+				if d.Run.Status.IsTerminal() {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !started {
+			stop()
+			<-done
+			return nil, false, false
+		}
+		res, cerr := runtimeSvc.CancelRun(ctx, wsID, userID, runC.ID)
+		if cerr != nil {
+			stop()
+			<-done
+			return nil, false, false
+		}
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			stop()
+			<-done
+			return nil, false, false
+		}
+		d, derr := runtimeSvc.GetRunDetail(ctx, wsID, runC.ID)
+		if derr != nil {
+			return nil, false, false
+		}
+		return d, res.ProviderSupportsCancel, d.Run.Status == domain.RunCancelled
+	}
+
+	// S403: streaming cancel with a cancel-capable provider.
+	{
+		ok := false
+		for i := 0; i < 5 && !ok; i++ {
+			d, supports, doneOK := attemptStreamingCancel(agentMain.ID, "batalkan streaming ini sekarang juga dengan segera")
+			if doneOK {
+				if !supports {
+					t.Fatalf("slowmock supports cancel, reported false")
+				}
+				if d.Run.CancelRequestedAt == nil {
+					t.Fatalf("streaming cancel missing cancel_requested_at")
+				}
+				ok = true
+			}
+			drain("w-cancel-drain")
+		}
+		if !ok {
+			t.Fatalf("streaming cancel (supporting provider) never landed")
+		}
+	}
+
+	// S403: streaming cancel without provider support still ends
+	// cancelled at the stream boundary and reports support honestly.
+	agentNoCancel, _ := makeAgent("ep03-nocancel", "NC Persona", "nocancel", nil)
+	bindAccount(agentNoCancel.ID, "nocancel")
+	{
+		ok := false
+		for i := 0; i < 5 && !ok; i++ {
+			d, supports, doneOK := attemptStreamingCancel(agentNoCancel.ID, "batalkan tanpa dukungan cancel sama sekali")
+			if doneOK {
+				if supports {
+					t.Fatalf("nocancel reported supports=true, want false")
+				}
+				if d.Run.CancelRequestedAt == nil {
+					t.Fatalf("non-supporting cancel missing cancel_requested_at")
+				}
+				ok = true
+			}
+			drain("w-cancel-drain2")
+		}
+		if !ok {
+			t.Fatalf("streaming cancel (non-supporting provider) never landed")
+		}
+	}
+
+	// S403: transient failures retry automatically with backoff.
+	agentFlaky, _ := makeAgent("ep03-flaky", "Flaky Persona", "flaky", nil)
+	bindAccount(agentFlaky.ID, "flaky")
+	{
+		before := flaky.calls()
+		start := time.Now()
+		var detailFlaky *RunDetail
+		for i := 0; i < 5 && detailFlaky == nil; i++ {
+			_, runF, _, serr := runtimeSvc.SubmitTask(ctx, SubmitTaskInput{
+				WorkspaceID: wsID, UserID: userID, AgentID: agentFlaky.ID,
+				Input: map[string]any{"prompt": "retry aku"},
+			})
+			if serr != nil {
+				t.Fatalf("submit flaky: %v", serr)
+			}
+			d := waitDone(runF.ID, "w-flaky")
+			if d.Run.Status == domain.RunSucceeded {
+				detailFlaky = d
+			}
+		}
+		if detailFlaky == nil {
+			t.Fatalf("transient retry never succeeded in 5 attempts")
+		}
+		if got := flaky.calls() - before; got != 3 {
+			t.Fatalf("flaky executions = %d, want 3 (2 transient failures + success)", got)
+		}
+		if elapsed := time.Since(start); elapsed < 2*time.Second {
+			t.Fatalf("retry elapsed = %v, want backoff delay >= 2s", elapsed)
+		}
+		assertContiguous(detailFlaky)
+		wantFlaky := "[Flaky Persona] Saya menerima tugas: retry aku"
+		if detailFlaky.Run.ResultSummary == nil || *detailFlaky.Run.ResultSummary != wantFlaky {
+			t.Fatalf("flaky result = %v, want %q", detailFlaky.Run.ResultSummary, wantFlaky)
+		}
+	}
+
+	// S403: permanent failures are never retried automatically.
+	agentPerm, _ := makeAgent("ep03-perm", "Perm Persona", "permfail", nil)
+	bindAccount(agentPerm.ID, "permfail")
+	var runPerm *domain.TaskRun
+	{
+		before := perm.calls()
+		okPerm := false
+		for i := 0; i < 5 && !okPerm; i++ {
+			_, runP, _, serr := runtimeSvc.SubmitTask(ctx, SubmitTaskInput{
+				WorkspaceID: wsID, UserID: userID, AgentID: agentPerm.ID,
+				Input: map[string]any{"prompt": "gagal permanen"},
+			})
+			if serr != nil {
+				t.Fatalf("submit perm: %v", serr)
+			}
+			d := waitDone(runP.ID, "w-perm")
+			if d.Run.Status == domain.RunFailed && d.Run.ErrorCode != nil && *d.Run.ErrorCode == "provider_error" {
+				runPerm = d.Run
+				okPerm = true
+				if got := perm.calls() - before; got != 1 {
+					t.Fatalf("perm executions = %d, want 1 (no automatic retry)", got)
+				}
+			}
+		}
+		if !okPerm {
+			t.Fatalf("permanent failure run not observed in 5 attempts")
+		}
+	}
+
+	// S403: manual retry links a follow-up run to the failed parent.
+	{
+		retryKey := "ep03-retry-" + uuid.NewString()
+		newRun, replayed, err := runtimeSvc.RetryRun(ctx, wsID, userID, runPerm.ID, retryKey)
+		if err != nil || replayed {
+			t.Fatalf("manual retry = %+v replayed=%v err=%v, want fresh run", newRun, replayed, err)
+		}
+		if newRun.ParentRunID == nil || *newRun.ParentRunID != runPerm.ID {
+			t.Fatalf("manual retry parent = %v, want %s", newRun.ParentRunID, runPerm.ID)
+		}
+		again, replayed, err := runtimeSvc.RetryRun(ctx, wsID, userID, runPerm.ID, retryKey)
+		if err != nil || !replayed || again.ID != newRun.ID {
+			t.Fatalf("manual retry replay = %+v replayed=%v err=%v, want same run", again, replayed, err)
+		}
+		if _, _, err := runtimeSvc.RetryRun(ctx, wsID, userID, runE2E.ID, ""); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("retry succeeded run err = %v, want ErrConflict", err)
+		}
+	}
+
+	drain("w-drain-ep04-1")
 
 	// Leave the shared dev queue empty for other test runs.
 	drain("w-drain-final")

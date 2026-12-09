@@ -60,6 +60,9 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 		api.Post("/auth/register", s.handleRegister)
 		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/refresh", s.handleRefresh)
+		// WebSocket upgrade authenticates via single-use ticket (S402),
+		// so it lives outside the bearer-protected group.
+		api.Get("/ws", s.handleWS)
 
 		api.Group(func(protected chi.Router) {
 			protected.Use(am.handler)
@@ -96,6 +99,10 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Post("/tasks/{taskId}/run", s.handleStartTaskRun)
 			protected.Get("/tasks/{taskId}/runs", s.handleListTaskRuns)
 			protected.Get("/runs/{runId}", s.handleGetRun)
+			protected.Get("/runs/{runId}/events", s.handleListRunEvents)
+			protected.Post("/runs/{runId}/cancel", s.handleCancelRun)
+			protected.Post("/runs/{runId}/retry", s.handleRetryRun)
+			protected.Post("/ws/ticket", s.handleIssueWSTicket)
 
 			protected.Get("/skills", s.handleListSkills)
 			protected.Post("/skills", s.handleCreateSkill)

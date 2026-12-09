@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"math/rand"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -12,8 +13,9 @@ import (
 )
 
 const (
-	runLeaseTTL       = 30 * time.Second
-	runHeartbeatEvery = 10 * time.Second
+	runLeaseTTL        = 30 * time.Second
+	runHeartbeatEvery  = 10 * time.Second
+	runCancelPollEvery = 200 * time.Millisecond
 	// runMaxAttempts bounds lease-reclaim executions per run (S302);
 	// exceeding it dead-letters the run as failed.
 	runMaxAttempts = 3
@@ -137,6 +139,10 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 	if err != nil {
 		return fail("provider_unsupported", "")
 	}
+	supportsCancel := false
+	if caps, cerr := provider.Capabilities(ctx); cerr == nil {
+		supportsCancel = caps.SupportsCancel
+	}
 	plain, err := u.agents.credentialForAccount(ctx, acc)
 	if err != nil {
 		return fail("credential_error", "")
@@ -159,37 +165,199 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 	}); err != nil {
 		return err
 	}
+
+	// Cancellation (S403): a persisted cancel request is observed by a
+	// poll goroutine that cancels the execution context and invokes the
+	// adapter Cancel hook once when the provider supports it. Providers
+	// without cooperative cancel still stop at the next stream boundary
+	// because the execution context is cancelled here.
+	isCancelRequested := func() bool {
+		cur, gerr := u.runtime.GetRun(ctx, run.WorkspaceID, run.ID)
+		return gerr == nil && cur.CancelRequestedAt != nil
+	}
+	cancelledFinish := func() error {
+		if err := u.runtime.TransitionRun(ctx, run.WorkspaceID, run.ID, owner, ports.RunTransition{
+			Status: domain.RunCancelled,
+		}); err != nil {
+			return err
+		}
+		u.audit.Record(ctx, &ports.AuditEvent{
+			WorkspaceID: &run.WorkspaceID,
+			ActorType:   "service", ActorID: owner, Action: "run.cancelled",
+			ResourceType: "task_run", ResourceID: run.ID.String(), Result: "success",
+			TraceID:  run.TraceID.String(),
+			Metadata: map[string]any{"provider_supports_cancel": supportsCancel},
+		})
+		return nil
+	}
+	releaseLease := func() error {
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = u.runtime.ReleaseRunLease(releaseCtx, run.WorkspaceID, run.ID, owner)
+		return nil
+	}
+	if isCancelRequested() {
+		return cancelledFinish()
+	}
+	var cancelDelivered atomic.Bool
+	pollCtx, stopPoll := context.WithCancel(ctx)
+	defer stopPoll()
+	go func() {
+		ticker := time.NewTicker(runCancelPollEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+				cur, gerr := u.runtime.GetRun(pollCtx, run.WorkspaceID, run.ID)
+				if gerr != nil || cur.CancelRequestedAt == nil {
+					continue
+				}
+				if supportsCancel && cancelDelivered.CompareAndSwap(false, true) {
+					_ = provider.Cancel(pollCtx, run.ID.String())
+				}
+				cancelExec()
+				return
+			}
+		}
+	}()
 	if plain != "" {
 		execCtx = ports.WithProviderCredential(execCtx, plain)
 	}
-	stream, err := provider.Execute(execCtx, ports.ExecuteRequest{
-		AgentVersion:   version,
-		SystemPrompt:   built.SystemPrompt,
-		UserPrompt:     built.UserPrompt,
-		TimeoutSeconds: timeout,
-	})
-	if err != nil {
-		return u.handleStreamStop(ctx, owner, run, execCtx, &leaseLost, fail)
-	}
 
-	// Resume (S303): events persisted by a dead worker keep their sequence
-	// numbers; the re-executed stream skips the already-persisted prefix so
-	// no event is duplicated after recovery.
+	// Execution loop (S403): transient provider failures retry within the
+	// same claimed run with backoff; permanent failures fail at once.
+	for execAttempt := 1; ; execAttempt++ {
+		stream, serr := provider.Execute(execCtx, ports.ExecuteRequest{
+			AgentVersion:   version,
+			SystemPrompt:   built.SystemPrompt,
+			UserPrompt:     built.UserPrompt,
+			TimeoutSeconds: timeout,
+		})
+		var outcome streamOutcome
+		if serr != nil {
+			outcome = u.classifyStop(ctx, execCtx, run, &leaseLost, serr)
+		} else {
+			outcome = u.consumeStream(ctx, execCtx, owner, run, stream, &leaseLost)
+		}
+		switch outcome.kind {
+		case outcomeDone:
+			if isCancelRequested() {
+				return cancelledFinish()
+			}
+			return u.succeedRun(ctx, owner, run, outcome.usage)
+		case outcomeCancelled:
+			return cancelledFinish()
+		case outcomeLost:
+			return nil
+		case outcomeShutdown:
+			return releaseLease()
+		case outcomeRetryable:
+			if execAttempt >= maxProviderExecutions {
+				return fail(outcome.code, outcome.detail)
+			}
+			wait := retryBackoff(execAttempt, outcome.retryAfter, rand.Float64())
+			select {
+			case <-execCtx.Done():
+				if isCancelRequested() {
+					return cancelledFinish()
+				}
+				if ctx.Err() != nil {
+					return releaseLease()
+				}
+				return fail("run_timeout", "")
+			case <-time.After(wait):
+			}
+		default:
+			return fail(outcome.code, outcome.detail)
+		}
+	}
+}
+
+func truncateDetail(s string) string {
+	if len(s) > 200 {
+		return s[:200]
+	}
+	return s
+}
+
+type streamOutcomeKind string
+
+const (
+	outcomeDone      streamOutcomeKind = "done"
+	outcomeFailed    streamOutcomeKind = "failed"
+	outcomeRetryable streamOutcomeKind = "retryable"
+	outcomeCancelled streamOutcomeKind = "cancelled"
+	outcomeLost      streamOutcomeKind = "lost"
+	outcomeShutdown  streamOutcomeKind = "shutdown"
+)
+
+type streamOutcome struct {
+	kind       streamOutcomeKind
+	usage      map[string]any
+	code       string
+	detail     string
+	retryAfter *time.Duration
+}
+
+// classifyStop maps a stopped execution to an outcome without touching
+// run state; the caller applies the transition. Lease loss abandons,
+// parent shutdown releases for reclaim, a persisted cancel request
+// cancels, run deadline fails, and other errors classify by retry policy.
+func (u *RuntimeUseCase) classifyStop(ctx, execCtx context.Context, run *domain.TaskRun, leaseLost *atomic.Bool, err error) streamOutcome {
+	if leaseLost.Load() {
+		return streamOutcome{kind: outcomeLost}
+	}
+	if ctx.Err() != nil {
+		return streamOutcome{kind: outcomeShutdown}
+	}
+	if cur, gerr := u.runtime.GetRun(ctx, run.WorkspaceID, run.ID); gerr == nil && cur.CancelRequestedAt != nil {
+		return streamOutcome{kind: outcomeCancelled}
+	}
+	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+		return streamOutcome{kind: outcomeFailed, code: "run_timeout"}
+	}
+	detail := ""
+	if err != nil {
+		detail = truncateDetail(err.Error())
+	}
+	if classifyProviderError("", err) == errorTransient {
+		return streamOutcome{kind: outcomeRetryable, code: "provider_error", detail: detail}
+	}
+	return streamOutcome{kind: outcomeFailed, code: "provider_error", detail: detail}
+}
+
+// consumeStream drains one provider stream into run_events. Events already
+// persisted by a dead worker keep their sequence numbers: the replayed
+// stream prefix is skipped so no event is duplicated after recovery.
+// Persisted error events do not count toward the skip prefix: a retry
+// execution starts a fresh provider stream whose first events are not a
+// replay of the previous failure. A skipped done event (persisted by a
+// worker that died before finalizing) completes the run immediately.
+func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner string, run *domain.TaskRun, stream ports.ExecutionStream, leaseLost *atomic.Bool) streamOutcome {
 	existing, err := u.runtime.ListRunEvents(ctx, run.WorkspaceID, run.ID)
 	if err != nil {
-		return err
+		return streamOutcome{kind: outcomeFailed, code: "internal_error"}
 	}
 	seq := int64(len(existing))
-	skipLeft := seq
+	var skipLeft int64
+	for _, e := range existing {
+		if e.EventType != "error" {
+			skipLeft++
+		}
+	}
 	streaming := false
-	var usage map[string]any
 	for {
 		ev, nerr := stream.Next(execCtx)
 		if nerr != nil {
-			return u.handleStreamStop(ctx, owner, run, execCtx, &leaseLost, fail)
+			return u.classifyStop(ctx, execCtx, run, leaseLost, nerr)
 		}
 		if skipLeft > 0 {
 			skipLeft--
+			if ev.Kind == "done" {
+				return streamOutcome{kind: outcomeDone, usage: ev.Usage}
+			}
 			continue
 		}
 		seq++
@@ -203,58 +371,39 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		if ev.Usage != nil {
 			payload["usage"] = ev.Usage
 		}
+		if ev.RetryAfterSeconds != nil {
+			payload["retry_after_seconds"] = *ev.RetryAfterSeconds
+		}
 		if _, aerr := u.runtime.AppendRunEvent(ctx, run.WorkspaceID, run.ID, seq, ev.Kind, payload); aerr != nil {
-			return aerr
+			return streamOutcome{kind: outcomeFailed, code: "internal_error"}
 		}
 		if ev.Kind == "token" && !streaming {
 			streaming = true
 			if terr := u.runtime.TransitionRun(ctx, run.WorkspaceID, run.ID, owner, ports.RunTransition{
 				Status: domain.RunStreaming,
 			}); terr != nil {
-				return terr
+				if errors.Is(terr, domain.ErrConflict) {
+					return streamOutcome{kind: outcomeLost}
+				}
+				return streamOutcome{kind: outcomeFailed, code: "internal_error"}
 			}
 		}
 		switch ev.Kind {
 		case "done":
-			usage = ev.Usage
-			if err := u.succeedRun(ctx, owner, run, usage); err != nil {
-				return err
-			}
-			return nil
+			return streamOutcome{kind: outcomeDone, usage: ev.Usage}
 		case "error":
-			return fail("provider_error", truncateDetail(ev.Code))
+			outcome := streamOutcome{
+				code: "provider_error", detail: truncateDetail(ev.Code),
+				retryAfter: retryAfterDuration(ev.RetryAfterSeconds),
+			}
+			if classifyProviderError(ev.Code, nil) == errorTransient {
+				outcome.kind = outcomeRetryable
+			} else {
+				outcome.kind = outcomeFailed
+			}
+			return outcome
 		}
 	}
-}
-
-func truncateDetail(s string) string {
-	if len(s) > 200 {
-		return s[:200]
-	}
-	return s
-}
-
-// handleStreamStop maps a stopped stream to its durable outcome: lease
-// loss abandons quietly, worker shutdown releases the lease for reclaim,
-// run timeout fails the run, anything else is a provider error.
-func (u *RuntimeUseCase) handleStreamStop(
-	ctx context.Context, owner string, run *domain.TaskRun,
-	execCtx context.Context, leaseLost *atomic.Bool,
-	fail func(code, detail string) error,
-) error {
-	if leaseLost.Load() {
-		return nil
-	}
-	if ctx.Err() != nil {
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = u.runtime.ReleaseRunLease(releaseCtx, run.WorkspaceID, run.ID, owner)
-		return nil
-	}
-	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-		return fail("run_timeout", "")
-	}
-	return fail("provider_error", "")
 }
 
 func (u *RuntimeUseCase) succeedRun(ctx context.Context, owner string, run *domain.TaskRun, usage map[string]any) error {

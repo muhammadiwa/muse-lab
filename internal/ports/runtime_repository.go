@@ -58,4 +58,14 @@ type RuntimeRepository interface {
 	// (run_id, sequence_no) pair already exists (resume dedupe).
 	AppendRunEvent(ctx context.Context, workspaceID, runID uuid.UUID, sequenceNo int64, eventType string, payload map[string]any) (bool, error)
 	ListRunEvents(ctx context.Context, workspaceID, runID uuid.UUID) ([]domain.RunEvent, error)
+	// ListRunEventsAfter returns events with sequence_no greater than after,
+	// in sequence order (replay cursor, S401/QA-020).
+	ListRunEventsAfter(ctx context.Context, workspaceID, runID uuid.UUID, after int64) ([]domain.RunEvent, error)
+
+	// RequestCancel persists a cancellation request idempotently; the
+	// executing worker observes it and ends the run cancelled (S403).
+	RequestCancel(ctx context.Context, workspaceID, runID, userID uuid.UUID) (*domain.TaskRun, error)
+	// CancelQueuedRun terminally cancels a still-queued run in one tx
+	// (task sync + outbox). ErrConflict when the run is no longer queued.
+	CancelQueuedRun(ctx context.Context, workspaceID, runID uuid.UUID) error
 }

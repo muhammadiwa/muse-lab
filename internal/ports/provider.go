@@ -63,6 +63,9 @@ type ExecutionEvent struct {
 	Text  string
 	Code  string
 	Usage map[string]any
+	// RetryAfterSeconds is the provider-advised delay before a retry of a
+	// transient error event, when the provider supplied one (S403).
+	RetryAfterSeconds *int
 }
 
 // ExecutionStream yields normalized events until completion.

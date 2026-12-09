@@ -99,3 +99,19 @@ func toRunResponses(runs []domain.TaskRun) []runResponse {
 	}
 	return out
 }
+
+type retryRunRequest struct {
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+}
+
+type cancelRunResponse struct {
+	RunID                  uuid.UUID        `json:"run_id"`
+	Status                 domain.RunStatus `json:"status"`
+	CancelRequestedAt      *time.Time       `json:"cancel_requested_at,omitempty"`
+	ProviderSupportsCancel bool             `json:"provider_supports_cancel"`
+}
+
+type ticketResponse struct {
+	Ticket    string    `json:"ticket"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
