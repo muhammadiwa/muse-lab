@@ -36,6 +36,42 @@ func (s *Store) GetAgent(ctx context.Context, workspaceID, id uuid.UUID) (*domai
 	return scanAgent(row)
 }
 
+func (s *Store) UpdateAgent(ctx context.Context, workspaceID, id uuid.UUID, slug, displayName, description, roleKey *string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agents
+		SET slug = COALESCE($3, slug),
+		    display_name = COALESCE($4, display_name),
+		    description = COALESCE($5, description),
+		    role_key = COALESCE($6, role_key),
+		    updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		workspaceID, id, slug, displayName, description, roleKey)
+	if isUniqueViolation(err) {
+		return domain.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ArchiveAgent(ctx context.Context, workspaceID, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agents
+		SET archived_at = now(), status = 'archived', updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`, workspaceID, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) ListAgents(ctx context.Context, workspaceID uuid.UUID) ([]domain.Agent, error) {
 	rows, err := s.pool.Query(ctx, agentSelect+`
 		WHERE workspace_id = $1 AND archived_at IS NULL
@@ -248,6 +284,170 @@ func (s *Store) ListBindingsForAccount(ctx context.Context, workspaceID, account
 	rows, err := s.pool.Query(ctx, bindingSelect+` WHERE workspace_id=$1 AND account_id=$2
 		ORDER BY binding_role ASC, priority ASC`, workspaceID, accountID)
 	return scanBindings(rows, err)
+}
+
+// --- Skills ---
+
+func (s *Store) CreateSkill(ctx context.Context, sk *domain.Skill) error {
+	sk.CreatedAt = time.Now()
+	sk.UpdatedAt = sk.CreatedAt
+	if sk.Status == "" {
+		sk.Status = domain.SkillDraft
+	}
+	if sk.Version <= 0 {
+		sk.Version = 1
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO agent_skills (id, workspace_id, name, slug, description, content_ref, version, status)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		sk.ID, sk.WorkspaceID, sk.Name, sk.Slug, sk.Description, sk.ContentRef, sk.Version, string(sk.Status))
+	if isUniqueViolation(err) {
+		return domain.ErrConflict
+	}
+	return err
+}
+
+func (s *Store) GetSkill(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Skill, error) {
+	row := s.pool.QueryRow(ctx, skillSelect+` WHERE workspace_id = $1 AND id = $2`, workspaceID, id)
+	return scanSkill(row)
+}
+
+func (s *Store) ListSkills(ctx context.Context, workspaceID uuid.UUID) ([]domain.Skill, error) {
+	rows, err := s.pool.Query(ctx, skillSelect+`
+		WHERE workspace_id = $1 AND status <> 'archived'
+		ORDER BY created_at ASC`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Skill
+	for rows.Next() {
+		sk, err := scanSkill(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *sk)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateSkill(ctx context.Context, workspaceID, id uuid.UUID, name, description, contentRef, status *string, version *int) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agent_skills
+		SET name = COALESCE($3, name),
+		    description = COALESCE($4, description),
+		    content_ref = COALESCE($5, content_ref),
+		    status = COALESCE($6, status),
+		    version = COALESCE($7, version),
+		    updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND status <> 'archived'`,
+		workspaceID, id, name, description, contentRef, status, version)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ArchiveSkill(ctx context.Context, workspaceID, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agent_skills
+		SET status = 'archived', updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND status <> 'archived'`, workspaceID, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) SetVersionSkills(ctx context.Context, workspaceID, versionID uuid.UUID, skills []domain.VersionSkill) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_versions WHERE workspace_id=$1 AND id=$2)`,
+		workspaceID, versionID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return domain.ErrNotFound
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM agent_version_skills WHERE agent_version_id=$1`, versionID); err != nil {
+		return err
+	}
+	for i := range skills {
+		vs := &skills[i]
+		cfg, _ := json.Marshal(vs.Config)
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO agent_version_skills (agent_version_id, skill_id, enabled, config)
+			SELECT $1, $2, $3, $4
+			WHERE EXISTS (SELECT 1 FROM agent_skills WHERE workspace_id=$5 AND id=$2 AND status <> 'archived')`,
+			versionID, vs.SkillID, vs.Enabled, cfg, workspaceID)
+		if err != nil {
+			if isUniqueViolation(err) {
+				return domain.ErrConflict
+			}
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return domain.ErrInvalidInput
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) ListVersionSkills(ctx context.Context, workspaceID, versionID uuid.UUID) ([]domain.VersionSkill, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT avs.agent_version_id, avs.skill_id, avs.enabled, avs.config, s.name, s.slug, s.status
+		FROM agent_version_skills avs
+		JOIN agent_versions v ON v.id = avs.agent_version_id
+		JOIN agent_skills s ON s.id = avs.skill_id
+		WHERE v.workspace_id=$1 AND avs.agent_version_id=$2
+		ORDER BY s.name ASC`, workspaceID, versionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.VersionSkill
+	for rows.Next() {
+		var vs domain.VersionSkill
+		var cfg []byte
+		var status string
+		if err := rows.Scan(&vs.AgentVersionID, &vs.SkillID, &vs.Enabled, &cfg, &vs.SkillName, &vs.SkillSlug, &status); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(cfg, &vs.Config)
+		vs.SkillStatus = domain.SkillStatus(status)
+		out = append(out, vs)
+	}
+	return out, rows.Err()
+}
+
+const skillSelect = `
+	SELECT id, workspace_id, name, slug, description, content_ref, version, status, created_at, updated_at
+	FROM agent_skills`
+
+func scanSkill(row rowScanner) (*domain.Skill, error) {
+	var sk domain.Skill
+	var status string
+	err := row.Scan(&sk.ID, &sk.WorkspaceID, &sk.Name, &sk.Slug, &sk.Description, &sk.ContentRef,
+		&sk.Version, &status, &sk.CreatedAt, &sk.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	sk.Status = domain.SkillStatus(status)
+	return &sk, nil
 }
 
 var _ ports.AgentRepository = (*Store)(nil)

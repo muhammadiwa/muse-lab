@@ -2,8 +2,11 @@ package application
 
 import (
 	"context"
+	"errors"
 	"regexp"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -13,15 +16,43 @@ import (
 
 var agentSlugRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
-// AgentUseCase manages agents, immutable versions, and account bindings.
+// AgentUseCase manages agents, immutable versions, skills, account bindings,
+// and single-turn test executions (EP-01/S105). Full task dispatch arrives in
+// EP-03; TestAgent is the only execution path for now.
 type AgentUseCase struct {
-	agents   ports.AgentRepository
-	accounts ports.AccountRepository
-	audit    *AuditService
+	agents    ports.AgentRepository
+	accounts  ports.AccountRepository
+	secrets   ports.SecretRepository
+	vault     ports.Vault
+	providers map[string]ports.ProviderAdapter
+	audit     *AuditService
 }
 
-func NewAgentUseCase(agents ports.AgentRepository, accounts ports.AccountRepository, audit *AuditService) *AgentUseCase {
-	return &AgentUseCase{agents: agents, accounts: accounts, audit: audit}
+func NewAgentUseCase(
+	agents ports.AgentRepository,
+	accounts ports.AccountRepository,
+	secrets ports.SecretRepository,
+	vault ports.Vault,
+	audit *AuditService,
+	providers ...ports.ProviderAdapter,
+) *AgentUseCase {
+	reg := make(map[string]ports.ProviderAdapter)
+	for _, p := range providers {
+		if p != nil {
+			reg[p.ProviderKey()] = p
+		}
+	}
+	return &AgentUseCase{
+		agents: agents, accounts: accounts, secrets: secrets,
+		vault: vault, providers: reg, audit: audit,
+	}
+}
+
+func (u *AgentUseCase) providerFor(key string) (ports.ProviderAdapter, error) {
+	if p, ok := u.providers[key]; ok {
+		return p, nil
+	}
+	return nil, errors.New("provider tidak didukung")
 }
 
 type CreateAgentInput struct {
@@ -69,6 +100,175 @@ func (u *AgentUseCase) Get(ctx context.Context, workspaceID, id uuid.UUID) (*dom
 	return u.agents.GetAgent(ctx, workspaceID, id)
 }
 
+type UpdateAgentInput struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	AgentID     uuid.UUID
+	Slug        *string
+	DisplayName *string
+	Description *string
+	RoleKey     *string
+}
+
+// Update patches mutable agent fields (S101). Slug changes are validated and
+// uniqueness is enforced by the workspace-scoped unique index.
+func (u *AgentUseCase) Update(ctx context.Context, in UpdateAgentInput) (*domain.Agent, error) {
+	a, err := u.agents.GetAgent(ctx, in.WorkspaceID, in.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	if a.ArchivedAt != nil {
+		return nil, domain.ErrConflict
+	}
+	if in.Slug != nil {
+		slug := strings.ToLower(strings.TrimSpace(*in.Slug))
+		if slug == "" || len(slug) > 64 || !agentSlugRe.MatchString(slug) {
+			return nil, domain.ErrInvalidInput
+		}
+		in.Slug = &slug
+	}
+	if in.DisplayName != nil {
+		name := strings.TrimSpace(*in.DisplayName)
+		if name == "" {
+			return nil, domain.ErrInvalidInput
+		}
+		in.DisplayName = &name
+	}
+	if in.Description != nil {
+		in.Description = nilIfEmpty(*in.Description)
+	}
+	if in.RoleKey != nil {
+		in.RoleKey = nilIfEmpty(*in.RoleKey)
+	}
+	if err := u.agents.UpdateAgent(ctx, in.WorkspaceID, in.AgentID, in.Slug, in.DisplayName, in.Description, in.RoleKey); err != nil {
+		return nil, err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &in.WorkspaceID,
+		ActorType:   "user", ActorID: in.UserID.String(), Action: "agent.updated",
+		ResourceType: "agent", ResourceID: in.AgentID.String(), Result: "success",
+		TraceID: TraceIDFrom(ctx),
+	})
+	return u.agents.GetAgent(ctx, in.WorkspaceID, in.AgentID)
+}
+
+// Archive soft-archives an agent (S101): archived_at is set and list views
+// exclude it; explicit Get still returns it with status archived.
+func (u *AgentUseCase) Archive(ctx context.Context, workspaceID, userID, id uuid.UUID) error {
+	a, err := u.agents.GetAgent(ctx, workspaceID, id)
+	if err != nil {
+		return err
+	}
+	if a.ArchivedAt != nil || !a.Status.CanTransition(domain.AgentArchived) {
+		return domain.ErrConflict
+	}
+	if err := u.agents.ArchiveAgent(ctx, workspaceID, id); err != nil {
+		return err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &workspaceID,
+		ActorType:   "user", ActorID: userID.String(), Action: "agent.archived",
+		ResourceType: "agent", ResourceID: id.String(), Result: "success",
+		TraceID: TraceIDFrom(ctx), Metadata: map[string]any{"from_status": string(a.Status)},
+	})
+	return nil
+}
+
+type CloneAgentInput struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SourceID    uuid.UUID
+	Slug        string
+	DisplayName string
+}
+
+// Clone creates a draft copy of an agent with its latest config copied as a
+// new draft version. Account bindings are never copied (S101): the clone must
+// be bound explicitly after re-validating account authorization.
+func (u *AgentUseCase) Clone(ctx context.Context, in CloneAgentInput) (*domain.Agent, error) {
+	src, err := u.agents.GetAgent(ctx, in.WorkspaceID, in.SourceID)
+	if err != nil {
+		return nil, err
+	}
+	slug := strings.ToLower(strings.TrimSpace(in.Slug))
+	if slug == "" || len(slug) > 64 || !agentSlugRe.MatchString(slug) {
+		return nil, domain.ErrInvalidInput
+	}
+	name := strings.TrimSpace(in.DisplayName)
+	if name == "" {
+		name = strings.TrimSpace(src.DisplayName) + " (copy)"
+	}
+	clone := &domain.Agent{
+		ID:          uuid.New(),
+		WorkspaceID: in.WorkspaceID,
+		Slug:        slug,
+		DisplayName: name,
+		Description: src.Description,
+		RoleKey:     src.RoleKey,
+		Status:      domain.AgentDraft,
+		CreatedBy:   &in.UserID,
+	}
+	if err := u.agents.CreateAgent(ctx, clone); err != nil {
+		return nil, err
+	}
+	versions, err := u.agents.ListAgentVersions(ctx, in.WorkspaceID, src.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(versions) > 0 {
+		var srcVer *domain.AgentVersion
+		if src.ActiveVersionID != nil {
+			for i := range versions {
+				if versions[i].ID == *src.ActiveVersionID {
+					srcVer = &versions[i]
+					break
+				}
+			}
+		}
+		if srcVer == nil {
+			srcVer = &versions[0] // ListAgentVersions is version_no DESC.
+		}
+		nv := &domain.AgentVersion{
+			ID:                 uuid.New(),
+			WorkspaceID:        in.WorkspaceID,
+			AgentID:            clone.ID,
+			VersionNo:          1,
+			PersonaName:        srcVer.PersonaName,
+			PersonaDescription: srcVer.PersonaDescription,
+			SystemInstruction:  srcVer.SystemInstruction,
+			ProviderKey:        srcVer.ProviderKey,
+			ModelKey:           srcVer.ModelKey,
+			Temperature:        srcVer.Temperature,
+			MaxOutputTokens:    srcVer.MaxOutputTokens,
+			TimeoutSeconds:     srcVer.TimeoutSeconds,
+			MaxConcurrency:     srcVer.MaxConcurrency,
+			FallbackPolicy:     clonePolicy(srcVer.FallbackPolicy),
+			ToolPolicy:         clonePolicy(srcVer.ToolPolicy),
+			ContextPolicy:      clonePolicy(srcVer.ContextPolicy),
+			CreatedBy:          &in.UserID,
+		}
+		nv.ConfigHash = nv.ComputeConfigHash()
+		if err := u.agents.CreateAgentVersion(ctx, nv); err != nil {
+			return nil, err
+		}
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &in.WorkspaceID,
+		ActorType:   "user", ActorID: in.UserID.String(), Action: "agent.cloned",
+		ResourceType: "agent", ResourceID: clone.ID.String(), Result: "success",
+		TraceID: TraceIDFrom(ctx), Metadata: map[string]any{"source_id": src.ID.String()},
+	})
+	return clone, nil
+}
+
+func clonePolicy(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
 type CreateVersionInput struct {
 	WorkspaceID        uuid.UUID
 	UserID             uuid.UUID
@@ -78,11 +278,18 @@ type CreateVersionInput struct {
 	SystemInstruction  string
 	ProviderKey        string
 	ModelKey           string
+	Temperature        *float64
+	MaxOutputTokens    *int
 	TimeoutSeconds     int
 	MaxConcurrency     int
+	FallbackPolicy     map[string]any
+	ToolPolicy         map[string]any
+	ContextPolicy      map[string]any
 }
 
-// CreateVersion appends a new immutable version for the agent.
+// CreateVersion appends a new immutable version for the agent. Version
+// numbering is max(existing)+1 with retry on unique conflict so concurrent
+// creates surface ErrConflict only after retries, never a raw 500 (S102).
 func (u *AgentUseCase) CreateVersion(ctx context.Context, in CreateVersionInput) (*domain.AgentVersion, error) {
 	if strings.TrimSpace(in.PersonaName) == "" || strings.TrimSpace(in.SystemInstruction) == "" {
 		return nil, domain.ErrInvalidInput
@@ -90,32 +297,60 @@ func (u *AgentUseCase) CreateVersion(ctx context.Context, in CreateVersionInput)
 	if _, err := u.agents.GetAgent(ctx, in.WorkspaceID, in.AgentID); err != nil {
 		return nil, err
 	}
-	existing, err := u.agents.ListAgentVersions(ctx, in.WorkspaceID, in.AgentID)
-	if err != nil {
-		return nil, err
+	fallback := in.FallbackPolicy
+	if fallback == nil {
+		fallback = map[string]any{}
 	}
-	v := &domain.AgentVersion{
-		ID:                 uuid.New(),
-		WorkspaceID:        in.WorkspaceID,
-		AgentID:            in.AgentID,
-		VersionNo:          len(existing) + 1,
-		PersonaName:        strings.TrimSpace(in.PersonaName),
-		PersonaDescription: nilIfEmpty(in.PersonaDescription),
-		SystemInstruction:  in.SystemInstruction,
-		ProviderKey:        orDefault(in.ProviderKey, "mock"),
-		ModelKey:           orDefault(in.ModelKey, "mock-default"),
-		TimeoutSeconds:     orInt(in.TimeoutSeconds, 900),
-		MaxConcurrency:     orInt(in.MaxConcurrency, 1),
-		FallbackPolicy:     map[string]any{},
-		ToolPolicy:         map[string]any{},
-		ContextPolicy:      map[string]any{"max_messages": 30},
-		CreatedBy:          &in.UserID,
+	tool := in.ToolPolicy
+	if tool == nil {
+		tool = map[string]any{}
 	}
-	v.ConfigHash = v.ComputeConfigHash()
-	if err := u.agents.CreateAgentVersion(ctx, v); err != nil {
-		return nil, err
+	contextPol := in.ContextPolicy
+	if contextPol == nil {
+		contextPol = map[string]any{"max_messages": 30}
 	}
-	return v, nil
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		existing, err := u.agents.ListAgentVersions(ctx, in.WorkspaceID, in.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		maxNo := 0
+		for _, ev := range existing {
+			if ev.VersionNo > maxNo {
+				maxNo = ev.VersionNo
+			}
+		}
+		v := &domain.AgentVersion{
+			ID:                 uuid.New(),
+			WorkspaceID:        in.WorkspaceID,
+			AgentID:            in.AgentID,
+			VersionNo:          maxNo + 1,
+			PersonaName:        strings.TrimSpace(in.PersonaName),
+			PersonaDescription: nilIfEmpty(in.PersonaDescription),
+			SystemInstruction:  in.SystemInstruction,
+			ProviderKey:        orDefault(in.ProviderKey, "mock"),
+			ModelKey:           orDefault(in.ModelKey, "mock-default"),
+			Temperature:        in.Temperature,
+			MaxOutputTokens:    in.MaxOutputTokens,
+			TimeoutSeconds:     orInt(in.TimeoutSeconds, 900),
+			MaxConcurrency:     orInt(in.MaxConcurrency, 1),
+			FallbackPolicy:     fallback,
+			ToolPolicy:         tool,
+			ContextPolicy:      contextPol,
+			CreatedBy:          &in.UserID,
+		}
+		v.ConfigHash = v.ComputeConfigHash()
+		if err := u.agents.CreateAgentVersion(ctx, v); err != nil {
+			lastErr = err
+			if errors.Is(err, domain.ErrConflict) {
+				continue
+			}
+			return nil, err
+		}
+		return v, nil
+	}
+	return nil, lastErr
 }
 
 func (u *AgentUseCase) Versions(ctx context.Context, workspaceID, agentID uuid.UUID) ([]domain.AgentVersion, error) {
@@ -124,6 +359,13 @@ func (u *AgentUseCase) Versions(ctx context.Context, workspaceID, agentID uuid.U
 
 // Publish freezes a version as the agent's active configuration.
 func (u *AgentUseCase) Publish(ctx context.Context, workspaceID, userID, agentID, versionID uuid.UUID) error {
+	a, err := u.agents.GetAgent(ctx, workspaceID, agentID)
+	if err != nil {
+		return err
+	}
+	if a.ArchivedAt != nil || !a.Status.CanTransition(domain.AgentReady) {
+		return domain.ErrConflict
+	}
 	if err := u.agents.PublishAgentVersion(ctx, workspaceID, agentID, versionID); err != nil {
 		return err
 	}
@@ -140,10 +382,12 @@ type BindingInput struct {
 	AccountID uuid.UUID
 	Role      domain.BindingRole
 	Priority  int
+	Enabled   *bool // nil means enabled
 }
 
 // SetBindings replaces an agent's account bindings, enforcing at most one
-// enabled primary binding and workspace-scoped accounts.
+// enabled primary binding and workspace-scoped accounts (S201). On conflict
+// nothing is written: validation completes before ReplaceBindings runs.
 func (u *AgentUseCase) SetBindings(ctx context.Context, workspaceID, agentID uuid.UUID, inputs []BindingInput) error {
 	primaries := 0
 	bindings := make([]domain.AccountBinding, 0, len(inputs))
@@ -155,17 +399,56 @@ func (u *AgentUseCase) SetBindings(ctx context.Context, workspaceID, agentID uui
 		if role == "" {
 			role = domain.BindingFallback
 		}
-		if role == domain.BindingPrimary {
+		enabled := true
+		if in.Enabled != nil {
+			enabled = *in.Enabled
+		}
+		if role == domain.BindingPrimary && enabled {
 			primaries++
 		}
 		bindings = append(bindings, domain.AccountBinding{
-			AccountID: in.AccountID, Role: role, Priority: in.Priority, Enabled: true,
+			AccountID: in.AccountID, Role: role, Priority: in.Priority, Enabled: enabled,
 		})
 	}
 	if primaries > 1 {
 		return domain.ErrConflict
 	}
 	return u.agents.ReplaceBindings(ctx, workspaceID, agentID, bindings)
+}
+
+// ResolveBinding picks the account to execute against deterministically
+// (S201): enabled primary first, otherwise enabled fallback with the
+// smallest priority (then oldest). EP-03 dispatch reuses this resolver.
+func (u *AgentUseCase) ResolveBinding(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.AccountBinding, *domain.MuseAccount, error) {
+	all, err := u.agents.ListBindings(ctx, workspaceID, agentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	enabled := make([]domain.AccountBinding, 0, len(all))
+	for _, b := range all {
+		if b.Enabled {
+			enabled = append(enabled, b)
+		}
+	}
+	if len(enabled) == 0 {
+		return nil, nil, domain.ErrNotFound
+	}
+	sort.SliceStable(enabled, func(i, j int) bool {
+		pi, pj := enabled[i].Role == domain.BindingPrimary, enabled[j].Role == domain.BindingPrimary
+		if pi != pj {
+			return pi
+		}
+		if enabled[i].Priority != enabled[j].Priority {
+			return enabled[i].Priority < enabled[j].Priority
+		}
+		return enabled[i].CreatedAt.Before(enabled[j].CreatedAt)
+	})
+	b := enabled[0]
+	acc, err := u.accounts.GetAccount(ctx, workspaceID, b.AccountID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &b, acc, nil
 }
 
 func (u *AgentUseCase) Bindings(ctx context.Context, workspaceID, agentID uuid.UUID) ([]domain.AccountBinding, error) {
@@ -175,6 +458,297 @@ func (u *AgentUseCase) Bindings(ctx context.Context, workspaceID, agentID uuid.U
 // AllBindings returns every binding in the workspace (for list enrichment).
 func (u *AgentUseCase) AllBindings(ctx context.Context, workspaceID uuid.UUID) ([]domain.AccountBinding, error) {
 	return u.agents.ListBindingsForWorkspace(ctx, workspaceID)
+}
+
+// --- Skills (S103) ---
+
+type CreateSkillInput struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	Name        string
+	Slug        string
+	Description string
+	ContentRef  string
+}
+
+// validateContentRef enforces the non-executable reference policy: stored
+// content references only, never URLs, absolute paths, or script files.
+func validateContentRef(ref string) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || len(ref) > 512 {
+		return false
+	}
+	if strings.Contains(ref, "://") || strings.HasPrefix(ref, "/") || strings.Contains(ref, "..") {
+		return false
+	}
+	lower := strings.ToLower(ref)
+	for _, ext := range []string{".sh", ".bash", ".zsh", ".exe", ".bin", ".dll", ".so", ".py", ".js", ".mjs", ".ts"} {
+		if strings.HasSuffix(lower, ext) {
+			return false
+		}
+	}
+	return true
+}
+
+func (u *AgentUseCase) CreateSkill(ctx context.Context, in CreateSkillInput) (*domain.Skill, error) {
+	name := strings.TrimSpace(in.Name)
+	slug := strings.ToLower(strings.TrimSpace(in.Slug))
+	if name == "" || slug == "" || len(slug) > 64 || !agentSlugRe.MatchString(slug) {
+		return nil, domain.ErrInvalidInput
+	}
+	if !validateContentRef(in.ContentRef) {
+		return nil, domain.ErrInvalidInput
+	}
+	sk := &domain.Skill{
+		ID:          uuid.New(),
+		WorkspaceID: in.WorkspaceID,
+		Name:        name,
+		Slug:        slug,
+		Description: nilIfEmpty(in.Description),
+		ContentRef:  strings.TrimSpace(in.ContentRef),
+		Version:     1,
+		Status:      domain.SkillDraft,
+	}
+	if err := u.agents.CreateSkill(ctx, sk); err != nil {
+		return nil, err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &in.WorkspaceID,
+		ActorType:   "user", ActorID: in.UserID.String(), Action: "skill.created",
+		ResourceType: "skill", ResourceID: sk.ID.String(), Result: "success",
+		TraceID: TraceIDFrom(ctx),
+	})
+	return sk, nil
+}
+
+func (u *AgentUseCase) GetSkill(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Skill, error) {
+	return u.agents.GetSkill(ctx, workspaceID, id)
+}
+
+func (u *AgentUseCase) ListSkills(ctx context.Context, workspaceID uuid.UUID) ([]domain.Skill, error) {
+	return u.agents.ListSkills(ctx, workspaceID)
+}
+
+type UpdateSkillInput struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	SkillID     uuid.UUID
+	Name        *string
+	Description *string
+	ContentRef  *string
+	Status      *string
+	Version     *int
+}
+
+func (u *AgentUseCase) UpdateSkill(ctx context.Context, in UpdateSkillInput) (*domain.Skill, error) {
+	sk, err := u.agents.GetSkill(ctx, in.WorkspaceID, in.SkillID)
+	if err != nil {
+		return nil, err
+	}
+	if sk.Status == domain.SkillArchived {
+		return nil, domain.ErrConflict
+	}
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			return nil, domain.ErrInvalidInput
+		}
+		in.Name = &name
+	}
+	if in.ContentRef != nil {
+		if !validateContentRef(*in.ContentRef) {
+			return nil, domain.ErrInvalidInput
+		}
+		ref := strings.TrimSpace(*in.ContentRef)
+		in.ContentRef = &ref
+	}
+	if in.Status != nil {
+		switch domain.SkillStatus(*in.Status) {
+		case domain.SkillDraft, domain.SkillActive, domain.SkillArchived:
+		default:
+			return nil, domain.ErrInvalidInput
+		}
+	}
+	if in.Version != nil && *in.Version <= 0 {
+		return nil, domain.ErrInvalidInput
+	}
+	if err := u.agents.UpdateSkill(ctx, in.WorkspaceID, in.SkillID, in.Name, in.Description, in.ContentRef, in.Status, in.Version); err != nil {
+		return nil, err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &in.WorkspaceID,
+		ActorType:   "user", ActorID: in.UserID.String(), Action: "skill.updated",
+		ResourceType: "skill", ResourceID: in.SkillID.String(), Result: "success",
+		TraceID: TraceIDFrom(ctx),
+	})
+	return u.agents.GetSkill(ctx, in.WorkspaceID, in.SkillID)
+}
+
+func (u *AgentUseCase) ArchiveSkill(ctx context.Context, workspaceID, userID, id uuid.UUID) error {
+	if _, err := u.agents.GetSkill(ctx, workspaceID, id); err != nil {
+		return err
+	}
+	if err := u.agents.ArchiveSkill(ctx, workspaceID, id); err != nil {
+		return err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &workspaceID,
+		ActorType:   "user", ActorID: userID.String(), Action: "skill.archived",
+		ResourceType: "skill", ResourceID: id.String(), Result: "success",
+		TraceID: TraceIDFrom(ctx),
+	})
+	return nil
+}
+
+type VersionSkillInput struct {
+	SkillID uuid.UUID
+	Enabled *bool
+	Config  map[string]any
+}
+
+// SetVersionSkills replaces the skill bindings of one version. Published
+// (active) versions are immutable and reject binding changes (S102/S103).
+func (u *AgentUseCase) SetVersionSkills(ctx context.Context, workspaceID, userID, agentID, versionID uuid.UUID, inputs []VersionSkillInput) ([]domain.VersionSkill, error) {
+	a, err := u.agents.GetAgent(ctx, workspaceID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	ver, err := u.agents.GetAgentVersion(ctx, workspaceID, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if ver.AgentID != agentID {
+		return nil, domain.ErrInvalidInput
+	}
+	if a.ActiveVersionID != nil && *a.ActiveVersionID == versionID {
+		return nil, domain.ErrConflict
+	}
+	bindings := make([]domain.VersionSkill, 0, len(inputs))
+	for _, in := range inputs {
+		if _, err := u.agents.GetSkill(ctx, workspaceID, in.SkillID); err != nil {
+			return nil, err
+		}
+		enabled := true
+		if in.Enabled != nil {
+			enabled = *in.Enabled
+		}
+		cfg := in.Config
+		if cfg == nil {
+			cfg = map[string]any{}
+		}
+		bindings = append(bindings, domain.VersionSkill{
+			AgentVersionID: versionID, SkillID: in.SkillID, Enabled: enabled, Config: cfg,
+		})
+	}
+	if err := u.agents.SetVersionSkills(ctx, workspaceID, versionID, bindings); err != nil {
+		return nil, err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &workspaceID,
+		ActorType:   "user", ActorID: userID.String(), Action: "skill.bound",
+		ResourceType: "agent", ResourceID: agentID.String(), Result: "success",
+		TraceID:  TraceIDFrom(ctx),
+		Metadata: map[string]any{"version_id": versionID.String(), "count": len(bindings)},
+	})
+	return u.agents.ListVersionSkills(ctx, workspaceID, versionID)
+}
+
+func (u *AgentUseCase) ListVersionSkills(ctx context.Context, workspaceID, versionID uuid.UUID) ([]domain.VersionSkill, error) {
+	return u.agents.ListVersionSkills(ctx, workspaceID, versionID)
+}
+
+// --- Single-turn test execution (S105) ---
+
+type TestAgentResult struct {
+	Events []ports.ExecutionEvent
+	Usage  map[string]any
+}
+
+// TestAgent executes one prompt through the agent's active version and
+// resolved account binding without creating a permanent task. Events are
+// drained to completion (capped) and returned with the final usage.
+func (u *AgentUseCase) TestAgent(ctx context.Context, workspaceID, userID, agentID uuid.UUID, prompt string) (*TestAgentResult, error) {
+	if strings.TrimSpace(prompt) == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	a, err := u.agents.GetAgent(ctx, workspaceID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if a.ArchivedAt != nil || a.ActiveVersionID == nil {
+		return nil, domain.ErrConflict
+	}
+	version, err := u.agents.GetAgentVersion(ctx, workspaceID, *a.ActiveVersionID)
+	if err != nil {
+		return nil, err
+	}
+	_, acc, err := u.ResolveBinding(ctx, workspaceID, agentID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			// Validation error naming the real cause: no usable binding.
+			return nil, domain.ErrInvalidInput
+		}
+		return nil, err
+	}
+	if acc.SecretRefID == nil {
+		return nil, domain.ErrInvalidInput
+	}
+	plain := ""
+	if u.secrets != nil && u.vault != nil {
+		secret, derr := u.secrets.GetSecretRef(ctx, *acc.SecretRefID)
+		if derr != nil {
+			return nil, derr
+		}
+		dec, derr := u.vault.Decrypt(secret.EncryptedCiphertext, secret.WrappedDataKey)
+		if derr != nil {
+			return nil, domain.ErrUnauthenticated
+		}
+		plain = string(dec)
+	}
+	provider, err := u.providerFor(acc.ProviderKey)
+	if err != nil {
+		return nil, err
+	}
+	timeout := version.TimeoutSeconds
+	if timeout <= 0 || timeout > 120 {
+		timeout = 120
+	}
+	ectx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	if plain != "" {
+		ectx = ports.WithProviderCredential(ectx, plain)
+	}
+	stream, err := provider.Execute(ectx, ports.ExecuteRequest{
+		AgentVersion:   version,
+		SystemPrompt:   version.SystemInstruction,
+		UserPrompt:     prompt,
+		TimeoutSeconds: timeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := &TestAgentResult{}
+	for len(result.Events) < 500 {
+		ev, nerr := stream.Next(ectx)
+		if nerr != nil {
+			break
+		}
+		result.Events = append(result.Events, ev)
+		if ev.Usage != nil {
+			result.Usage = ev.Usage
+		}
+		if ev.Kind == "done" || ev.Kind == "error" {
+			break
+		}
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &workspaceID,
+		ActorType:   "user", ActorID: userID.String(), Action: "agent.tested",
+		ResourceType: "agent", ResourceID: agentID.String(), Result: "success",
+		TraceID:  TraceIDFrom(ctx),
+		Metadata: map[string]any{"provider_key": acc.ProviderKey, "events": len(result.Events)},
+	})
+	return result, nil
 }
 
 func nilIfEmpty(s string) *string {

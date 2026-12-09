@@ -209,6 +209,13 @@ OD-02 resolved ke vault envelope di PostgreSQL. Cookie disimpan sebagai cipherte
 
 Persona sebagai field di `agent_versions` untuk MVP tanpa tabel personas terpisah adalah default OD-09 (`docs/review-and-implementation/OPEN_DECISIONS.md:17-36`). Tabel personas terpisah hanya P1 bila reuse lintas agent dibutuhkan (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:108-119`).
 
+### 5.4 Keputusan eksekusi EP-01 (dieksekusi 2026-12-09)
+
+- UUID: tetap `gen_random_uuid()` (UUIDv4) sesuai semua migrasi existing. Klaim UUIDv7 di FINAL_DATABASE_DESIGN tidak diterapkan; menggantinya adalah migrasi massal di luar EP-01.
+- Body API: didefinisikan sekarang di `internal/transport/http/agent_dto.go` (updateAgent, cloneAgent, skill, updateSkill, setVersionSkills, testAgent). `PUT /agents/{id}/skills` membawa `version_id` eksplisit sesuai opsi S103.
+- Lifecycle Agent: state diagram diwujudkan sebagai `AgentStatus.CanTransition` di `internal/domain/agents.go`, teruji unit. Publish memvalidasi transisi ke ready; archive terminal.
+- RBAC: tetap satu `authMiddleware` untuk semua endpoint protected. Join permission Owner/Admin per endpoint belum diterapkan di epic mana pun.
+
 ### 5.3 Keputusan yang masih terbuka dan harus diselesaikan sebelum epic terkait dimulai
 
 - OD-03 browser automation dan CVM masih terbuka atau ditunda. Akun CVM tidak dapat memakai protokol. Capabilities wajib `supportsChat=false` untuk akun CVM. Fallback WebView hanya boleh lewat security review terpisah (`docs/review-and-implementation/OPEN_DECISIONS.md:7-13`, `docs/review-and-implementation/MUSE_INTEGRATION_FEASIBILITY.md:85-105`).
@@ -628,6 +635,29 @@ Plan ini selesai dikerjakan bila seluruh butir berikut terpenuhi. Butir global m
 - Browser automation dan fallback WebView otomatis untuk akun CVM. Itu adalah OD-03 yang masih terbuka dan membutuhkan security review terpisah, bukan pekerjaan diam-diam di dalam EP-07.
 - Tabel personas terpisah. MVP memakai persona sebagai field versi. Tabel terpisah hanya P1 bila reuse lintas agent benar-benar dibutuhkan (`docs/review-and-implementation/FINAL_API_SPECIFICATION.md:108-119`).
 - Canvas, knowledge, marketplace, dan desktop. Ketiganya adalah P2 yang dinilai tepat oleh audit dan tidak menjadi syarat selesai fitur Agent (`docs/review-and-implementation/MASTER_AUDIT_REPORT.md:93-105`).
+
+## 12. Status pelaksanaan
+
+### 12.1 EP-01 backend + S201 selesai (2026-12-09)
+
+- S101 selesai: `PATCH /agents/{id}` (slug/display/description/role tervalidasi), `DELETE /agents/{id}` soft-archive (list menyembunyikan, Get eksplisit tetap mengembalikan archived), `POST /agents/{id}/clone` menyalin versi aktif/terbaru sebagai draft versi 1 tanpa binding.
+- S102 selesai: `ComputeConfigHash` kini canonical JSON atas seluruh config termasuk temperature, max_output_tokens, dan fallback/tool/context policy. `version_no` = max+1 dengan retry 3 kali pada conflict. Binding skill ke versi published (active) ditolak `ErrConflict`.
+- S103 selesai: CRUD `/skills` dengan policy content_ref non-eksekusi (tolak URL, path absolut, `..`, ekstensi script), status draft/active/archived. `PUT /agents/{id}/skills` mengganti binding per versi secara transaksional.
+- S104 selesai: `CanTransition` lifecycle Agent + unit test. Persona tetap field versi (tanpa tabel personas).
+- S105 selesai: `POST /agents/{id}/test` menjalankan satu turn lewat active version dan binding ter-resolve, mendrain stream `Next` sampai done (cap 500 event, timeout test maks 120 detik), mengembalikan events + usage, audit `agent.tested`, tanpa membuat task. Tanpa binding terpakai: validation error.
+- S201 selesai: `enabled`/`priority` pada binding, maksimal satu primary enabled, `ResolveBinding` deterministik (primary enabled, lalu fallback priority terkecil) siap dipakai ulang EP-03.
+
+### 12.2 Yang ditunda atau disupersede
+
+- S203 rotate akun TIDAK dikerjakan. Endpoint rotate/disable sengaja dihapus dari produk atas keputusan penyederhanaan pemilik; jalur ganti cookie resmi adalah Reconnect dengan cookie baru. S203 pada EP-02 dengan ini superseded.
+- S202 egress policy ditunda ke EP-07: belum ada sumber data region dari provider (auth/check tidak mengembalikan region), sehingga fail-closed sekarang hanya akan memblokir semua eksekusi tanpa dasar data.
+- Frontend EP-08 untuk endpoint EP-01 (PATCH/clone/archive UI, skill manager, test panel) belum dikerjakan dan tetap di EP-08.
+
+### 12.3 Bukti verifikasi
+
+- Unit: `TestAgentVersionConfigHashStable` diperluas (temperature/policy mengubah hash), `TestAgentStatusTransitions` baru. Hijau.
+- Integration: `TestAgentEP01Integration` PASS pada DB dev (create/version/publish/patch, skill + policy tolak `.sh`, bind draft vs published conflict, clone tanpa binding, archive tidak tampil di list, resolver S201, test turn mock sampai done + usage).
+- HTTP live: skill 201, content_ref buruk 422, bind draft 1 skill, publish, connect mock, test turn menghasilkan teks echo + usage, patch, clone, archive terverifikasi.
 
 
 
