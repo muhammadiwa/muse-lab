@@ -87,34 +87,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     location.pathname === "/accounts" ? "Cari akun Muse atau email…" : "Cari agent, akun, room…";
 
   return (
-    <div className="flex min-h-screen bg-[#F1F8F3]">
+    <div className="relative flex min-h-screen bg-gradient-to-b from-white via-[#F4F6F3] to-[#F1F8F3]">
+      {/* Continuous full-viewport organic wave connecting sidebar and main content */}
+      <svg
+        className="pointer-events-none fixed inset-0 z-0 h-full w-full"
+        viewBox="0 0 1440 900"
+        fill="none"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id="app-wave-1" x1="0" y1="380" x2="1440" y2="900" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#E7F6ED" stopOpacity="0.85" />
+            <stop offset="100%" stopColor="#D4F2E0" stopOpacity="0.45" />
+          </linearGradient>
+          <linearGradient id="app-wave-2" x1="0" y1="480" x2="1440" y2="900" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#BCECD0" stopOpacity="0.62" />
+            <stop offset="100%" stopColor="#E7F6ED" stopOpacity="0.32" />
+          </linearGradient>
+          <linearGradient id="app-wave-3" x1="0" y1="580" x2="1440" y2="900" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#6DD09A" stopOpacity="0.52" />
+            <stop offset="50%" stopColor="#8EDCAE" stopOpacity="0.36" />
+            <stop offset="100%" stopColor="#C8EED8" stopOpacity="0.45" />
+          </linearGradient>
+          <linearGradient id="app-wave-4" x1="0" y1="680" x2="1440" y2="900" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#078443" stopOpacity="0.09" />
+            <stop offset="100%" stopColor="#078443" stopOpacity="0.03" />
+          </linearGradient>
+        </defs>
+        <path d="M0 430C180 450 340 520 560 440C820 345 1120 260 1440 110V900H0V430Z" fill="url(#app-wave-1)" />
+        <path d="M0 520C200 540 390 610 650 510C900 415 1160 320 1440 190V900H0V520Z" fill="url(#app-wave-2)" />
+        <path d="M0 610C190 640 360 720 640 620C910 525 1180 430 1440 310V900H0V610Z" fill="url(#app-wave-3)" />
+        <path d="M0 730C240 690 480 760 780 680C1050 610 1260 560 1440 480V900H0V730Z" fill="url(#app-wave-4)" />
+      </svg>
+
       {/* Sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-20 hidden w-[264px] flex-col overflow-hidden border-r border-border bg-surface md:flex">
-        <svg className="pointer-events-none absolute bottom-0 left-0 z-0 h-[460px] w-full" viewBox="0 0 235 460" fill="none" preserveAspectRatio="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="sidebar-wave-1" x1="0" y1="50" x2="235" y2="460" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#E7F6ED" stopOpacity="0.75" />
-              <stop offset="100%" stopColor="#D4F2E0" stopOpacity="0.45" />
-            </linearGradient>
-            <linearGradient id="sidebar-wave-2" x1="0" y1="125" x2="220" y2="450" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#BCECD0" stopOpacity="0.65" />
-              <stop offset="100%" stopColor="#E7F6ED" stopOpacity="0.35" />
-            </linearGradient>
-            <linearGradient id="sidebar-wave-3" x1="0" y1="195" x2="180" y2="460" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#6DD09A" stopOpacity="0.58" />
-              <stop offset="55%" stopColor="#8EDCAE" stopOpacity="0.48" />
-              <stop offset="100%" stopColor="#C8EED8" stopOpacity="0.55" />
-            </linearGradient>
-            <linearGradient id="sidebar-wave-4" x1="235" y1="220" x2="0" y2="420" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#E7F6ED" stopOpacity="0.42" />
-              <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.08" />
-            </linearGradient>
-          </defs>
-          <path d="M0 52C74 62 152 130 235 198V460H0V52Z" fill="url(#sidebar-wave-1)" />
-          <path d="M0 128C78 136 150 214 235 286V460H0V128Z" fill="url(#sidebar-wave-2)" />
-          <path d="M0 198C82 204 134 308 194 316C214 319 226 308 235 298V460H0V198Z" fill="url(#sidebar-wave-3)" />
-          <path d="M0 332C78 314 158 274 235 228V460H0V332Z" fill="url(#sidebar-wave-4)" />
-        </svg>
+      <aside className="fixed inset-y-0 left-0 z-20 hidden w-[264px] flex-col overflow-hidden border-r border-border/70 bg-gradient-to-b from-surface via-surface/95 to-surface/15 md:flex">
 
         <div className="relative z-10 flex h-16 items-center gap-2.5 px-5">
           <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-700">
@@ -201,7 +209,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main column */}
-      <div className="flex min-w-0 flex-1 flex-col md:ml-[264px]">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col md:ml-[264px]">
         <header className="sticky top-0 z-10 flex h-14 items-center gap-3 border-b border-border bg-surface px-5 sm:px-8">
           <p className="hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted sm:flex">
             AI AGENT PLATFORM
@@ -251,12 +259,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="relative min-w-0 flex-1">
-          {/* Global organic page background wave (visible on every menu) */}
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-[230px] bg-gradient-to-b from-white via-[#F4F6F3] to-[#F1F8F3]" aria-hidden="true" />
-          <svg className="pointer-events-none absolute right-0 top-0 z-0 h-[230px] w-full lg:w-[78%]" viewBox="0 0 1100 230" fill="none" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M120 230C270 150 415 182 585 128C745 76 890 102 1100 16V230H120Z" fill="#E7F6ED" fillOpacity="0.9" />
-            <path d="M360 230C495 162 615 190 760 140C890 96 995 110 1100 58V230H360Z" fill="#078443" fillOpacity="0.11" />
-          </svg>
           <div className="relative z-10 p-5 sm:p-7">{children}</div>
         </main>
       </div>
