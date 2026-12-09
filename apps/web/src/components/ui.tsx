@@ -227,7 +227,12 @@ export function Pagination({
   const size = pageSize ?? 10;
   const from = (page - 1) * size + 1;
   const to = Math.min(page * size, total);
-  const btn = "cursor-pointer rounded-md border border-border bg-surface px-2.5 py-1.5 text-[12px] font-semibold text-text-muted transition-colors hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-40";
+  // Idle and active styles are mutually exclusive class sets. Mixing a
+  // base bg/text color with active overrides makes the stylesheet order
+  // decide the winner, which left the active page number white on white.
+  const btnBase = "rounded-md border px-2.5 py-1.5 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40";
+  const btnIdle = "cursor-pointer border-border bg-surface text-text-muted hover:bg-surface-muted hover:text-text";
+  const btnActive = "border-brand-700 bg-brand-700 font-bold text-white";
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-text-muted">
       <span>
@@ -243,16 +248,18 @@ export function Pagination({
         )}
       </span>
       <div className="flex items-center gap-1">
-        <button type="button" className={btn} disabled={page <= 1} onClick={() => onPage(page - 1)}>Sebelumnya</button>
+        <button type="button" className={`${btnBase} ${btnIdle}`} disabled={page <= 1} onClick={() => onPage(page - 1)}>Sebelumnya</button>
         {pageWindow(page, pageCount).map((p, i) =>
           p === "…" ? (
             <span key={`gap-${i}`} className="px-1 text-text-muted">…</span>
+          ) : p === page ? (
+            <span key={p} aria-current="page" className={`${btnBase} ${btnActive} cursor-default`}>{p}</span>
           ) : (
             <button key={p} type="button" onClick={() => onPage(p)}
-              className={`${btn} ${p === page ? "border-brand-700 bg-brand-700 text-white hover:bg-brand-700 hover:text-white" : ""}`}>{p}</button>
+              className={`${btnBase} ${btnIdle}`}>{p}</button>
           ),
         )}
-        <button type="button" className={btn} disabled={page >= pageCount} onClick={() => onPage(page + 1)}>Berikutnya</button>
+        <button type="button" className={`${btnBase} ${btnIdle}`} disabled={page >= pageCount} onClick={() => onPage(page + 1)}>Berikutnya</button>
       </div>
     </div>
   );

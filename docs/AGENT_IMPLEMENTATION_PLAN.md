@@ -761,6 +761,10 @@ Koreksi atas 12.13 berdasarkan kajian ulang alur produksi:
 - Bug nyata ditemukan saat verifikasi browser: tombol Berikutnya ikut men-submit form karena tombol footer diganti dari type=button menjadi type=submit pada klik yang sama (submitter tercatat sebagai tombol yang baru dirender). Perbaikan: tidak ada tombol type=submit di footer wizard; aksi akhir adalah tombol biasa, dan submit form lewat Enter dirutekan per step (Berikutnya di step awal, buat agent di step akhir).
 - Verifikasi: `npm run build` hijau; Playwright E2E PASS (step lain tersembunyi di tiap step, validasi inline menghalangi Berikutnya, Kembali mempertahankan input, tidak ada kata mock maupun Nama Persona di wizard, agent terpublikasi dengan tepat satu versi provider muse dan persona_name sama dengan nama agent, tanpa overflow horizontal di 390px) dengan inspeksi screenshot tiap step.
 
+### 12.15 Perbaikan angka halaman aktif tidak terlihat (2026-12-10)
+
+Komponen `Pagination` memasang class dasar (`bg-surface`, `text-text-muted`) dan override aktif (`bg-brand-700`, `text-white`) secara bersamaan; urutan di stylesheet yang menentukan pemenang, sehingga angka halaman aktif tampil putih di atas putih. Kelas idle dan aktif kini saling eksklusif, halaman aktif dirender sebagai penanda `aria-current="page"` non-interaktif dengan teks tebal, dan tombol halaman mendapat focus ring. Terverifikasi lewat E2E pagination dan inspeksi screenshot (angka aktif hijau terlihat).
+
 
 
 
