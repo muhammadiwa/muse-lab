@@ -429,14 +429,14 @@ func (c *noiseConn) unaryJSON(service uint64, verb, path string, body []byte, ti
 	}
 }
 
-// fetchPendingApproval mirrors the reference sentinel check: GET
-// /approvals on the sentinel service; true when a pending approval
-// with an ID exists. Any transport/parse failure reports false
-// (reference logs and continues).
-func (c *noiseConn) fetchPendingApproval() bool {
+// fetchPendingApprovalDetail mirrors the reference sentinel check:
+// GET /approvals on the sentinel service; returns the first pending
+// approval's ID and human summary. Any transport/parse failure
+// reports found=false (reference logs and continues).
+func (c *noiseConn) fetchPendingApprovalDetail() (string, string, bool) {
 	status, val, err := c.unaryJSON(serviceSentinel, "GET", "/approvals", nil, 8*time.Second)
 	if err != nil || status < 200 || status >= 300 {
-		return false
+		return "", "", false
 	}
 	arr := pendingApprovalArray(val)
 	for _, item := range arr {
@@ -452,11 +452,24 @@ func (c *noiseConn) fetchPendingApproval() bool {
 			continue
 		}
 		aid, _ := m["approval_id"].(string)
-		if strings.TrimSpace(aid) != "" {
-			return true
+		if strings.TrimSpace(aid) == "" {
+			continue
 		}
+		summary := ""
+		for _, k := range []string{"summary", "action_summary", "title", "description"} {
+			if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+				summary = strings.TrimSpace(s)
+				break
+			}
+		}
+		return strings.TrimSpace(aid), summary, true
 	}
-	return false
+	return "", "", false
+}
+
+func (c *noiseConn) fetchPendingApproval() bool {
+	_, _, found := c.fetchPendingApprovalDetail()
+	return found
 }
 
 func pendingApprovalArray(val any) []any {

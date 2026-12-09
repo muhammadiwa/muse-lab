@@ -49,6 +49,8 @@ type Adapter struct {
 	// noiseEnabled is the EP-07 S705 kill switch: when false, Execute
 	// refuses to dial the Noise gateway even with ready credentials.
 	noiseEnabled bool
+
+	limiter *noiseLimiter
 }
 
 type cachedGatewayCreds struct {
@@ -67,6 +69,12 @@ func WithNoiseEnabled(enabled bool) Option {
 	return func(a *Adapter) { a.noiseEnabled = enabled }
 }
 
+// WithNoiseConcurrency sets the per-account and global Noise execution
+// limits (S705). Non-positive values fall back to defaults (1 and 8).
+func WithNoiseConcurrency(perAccount, global int) Option {
+	return func(a *Adapter) { a.limiter = newNoiseLimiter(perAccount, global) }
+}
+
 func WithHTTPClient(c *http.Client) Option {
 	return func(a *Adapter) { a.client = c }
 }
@@ -82,6 +90,7 @@ func New(opts ...Option) *Adapter {
 		client:       &http.Client{Timeout: 30 * time.Second},
 		credCache:    make(map[string]cachedGatewayCreds),
 		noiseEnabled: true,
+		limiter:      newNoiseLimiter(1, 8),
 	}
 	for _, o := range opts {
 		o(a)
@@ -230,8 +239,13 @@ func (a *Adapter) Execute(ctx context.Context, req ports.ExecuteRequest) (ports.
 	if !a.noiseEnabled {
 		return &singleErrorStream{code: "noise_disabled"}, nil
 	}
+	release, acquired := a.limiter.tryAcquire(credHashKey(cred))
+	if !acquired {
+		return &singleErrorStream{code: "concurrency_limited"}, nil
+	}
 	conn, err := connectNoise(ctx, creds)
 	if err != nil {
+		release()
 		if errors.Is(err, errNoiseCVM) {
 			return &singleErrorStream{code: "unsupported_cvm"}, nil
 		}
@@ -246,10 +260,18 @@ func (a *Adapter) Execute(ctx context.Context, req ports.ExecuteRequest) (ports.
 	timeout := time.Duration(req.TimeoutSeconds) * time.Second
 	stream, err := newMuseChatStream(conn, prompt, timeout)
 	if err != nil {
+		release()
 		conn.close()
 		return &singleErrorStream{code: "provider_unavailable"}, nil
 	}
-	return stream, nil
+	// Release the limiter slot when the stream ends, or when the
+	// execution context is cancelled without another Next call
+	// (approval parking abandons the stream).
+	go func() {
+		<-ctx.Done()
+		release()
+	}()
+	return &limitedStream{inner: stream, release: release}, nil
 }
 
 func (a *Adapter) Cancel(context.Context, string) error {

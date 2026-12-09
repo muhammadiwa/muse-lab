@@ -472,6 +472,28 @@ func (u *AgentUseCase) SetBindings(ctx context.Context, workspaceID, userID, age
 	return nil
 }
 
+// CredentialForAccount decrypts one account's stored credential for
+// transient provider use (e.g. pushing an approval decision back to
+// the provider). The plaintext never leaves the caller stack.
+func (u *AgentUseCase) CredentialForAccount(ctx context.Context, workspaceID, accountID uuid.UUID) (string, error) {
+	acc, err := u.accounts.GetAccount(ctx, workspaceID, accountID)
+	if err != nil {
+		return "", err
+	}
+	if acc.SecretRefID == nil {
+		return "", domain.ErrNotFound
+	}
+	stored, err := u.secrets.GetSecretRef(ctx, *acc.SecretRefID)
+	if err != nil {
+		return "", err
+	}
+	plain, err := u.vault.Decrypt(stored.EncryptedCiphertext, stored.WrappedDataKey)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
 // Heartbeat records agent presence (S903). It intentionally does not
 // audit: heartbeats are high-frequency telemetry, and presence reads
 // derive freshness from last_heartbeat_at instead.

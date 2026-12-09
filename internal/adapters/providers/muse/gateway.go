@@ -55,9 +55,15 @@ func Msg2Confidential(payload []byte) bool {
 	return bytes.Contains(payload, []byte("confidential"))
 }
 
-func (a *Adapter) cachedCreds(cookie string) (GatewayCreds, bool) {
+// credHashKey derives the limiter/cache bucket key from a credential
+// without retaining the secret itself.
+func credHashKey(cookie string) string {
 	sum := sha256.Sum256([]byte(cookie))
-	key := hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:])
+}
+
+func (a *Adapter) cachedCreds(cookie string) (GatewayCreds, bool) {
+	key := credHashKey(cookie)
 	a.credMu.Lock()
 	defer a.credMu.Unlock()
 	if a.credCache == nil {
@@ -71,8 +77,7 @@ func (a *Adapter) cachedCreds(cookie string) (GatewayCreds, bool) {
 }
 
 func (a *Adapter) storeCreds(cookie string, creds GatewayCreds) {
-	sum := sha256.Sum256([]byte(cookie))
-	key := hex.EncodeToString(sum[:])
+	key := credHashKey(cookie)
 	a.credMu.Lock()
 	defer a.credMu.Unlock()
 	if a.credCache == nil {

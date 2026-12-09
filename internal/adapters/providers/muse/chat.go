@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/muse-lab/muse-creative-lab/internal/domain"
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
@@ -41,6 +44,11 @@ type museChatStream struct {
 
 	pending  []ports.ExecutionEvent
 	finished bool
+
+	// fetchPending verifies a pending sentinel approval; injected in
+	// tests, bound to the connection in production.
+	fetchPending      func() (string, string, bool)
+	emittedApprovalID string
 }
 
 func newMuseChatStream(conn *noiseConn, prompt string, timeout time.Duration) (*museChatStream, error) {
@@ -66,7 +74,55 @@ func newMuseChatStream(conn *noiseConn, prompt string, timeout time.Duration) (*
 		conn:         conn,
 		hardDeadline: now.Add(hard),
 		idleDeadline: now.Add(chatIdleInitial),
+		fetchPending: conn.fetchPendingApprovalDetail,
 	}, nil
+}
+
+// DecideMuseApproval pushes a user decision for a sentinel approval
+// back to the Muse VM (S704 decide half). It opens a short Noise
+// connection, calls POST /approvals/{id}/decide on the sentinel
+// service, and closes. The kill switch applies.
+func (a *Adapter) DecideMuseApproval(ctx context.Context, credential, approvalID, decision string) error {
+	id := strings.TrimSpace(approvalID)
+	if strings.TrimSpace(credential) == "" || id == "" ||
+		strings.ContainsAny(id, "/?#\\") || strings.Contains(id, "..") {
+		return domain.ErrInvalidInput
+	}
+	if !a.noiseEnabled {
+		return errors.New("muse: noise execution disabled")
+	}
+	creds, outcome, _ := a.FetchGatewayCreds(ctx, credential)
+	if outcome != GatewayReady {
+		return fmt.Errorf("muse: gateway creds outcome %s", outcome)
+	}
+	conn, err := connectNoise(ctx, creds)
+	if err != nil {
+		return err
+	}
+	defer conn.close()
+	bodyMap := map[string]any{
+		"approval_id":          id,
+		"decision":             decision,
+		"notification_channel": "ui",
+	}
+	if decision == "allow_always" || decision == "deny_always" {
+		bodyMap["always_scope"] = "destination_domain"
+		if decision == "allow_always" {
+			bodyMap["allow_always_scope"] = "destination_domain"
+		}
+	}
+	body, _ := json.Marshal(bodyMap)
+	status, _, err := conn.unaryJSON(serviceSentinel, "POST", "/approvals/"+id+"/decide", body, 15*time.Second)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return domain.ErrUnauthenticated
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("muse: sentinel decide HTTP %d", status)
+	}
+	return nil
 }
 
 func (s *museChatStream) hasText() bool { return strings.TrimSpace(s.replyText) != "" }
@@ -268,12 +324,33 @@ func lastAssistantText(payload map[string]any) string {
 
 // verifyApproval mirrors the reference: keyword hits only become a
 // real approval gate when the sentinel reports a pending approval.
-// (Decide/resume remains S704 work; a verified pending approval ends
-// the stream with approval_required instead of hanging.)
+// A verified approval is emitted as a synthetic muse.approval tool
+// call so the worker parks the run into the EP-05 approval flow; the
+// user's decision is pushed back to the sentinel by the application
+// layer (DecideMuseApproval) before the run resumes (S704).
 func (s *museChatStream) verifyApproval() {
-	if s.conn != nil && s.conn.fetchPendingApproval() {
-		s.queueError("approval_required")
+	if s.fetchPending == nil {
+		return
 	}
+	id, summary, found := s.fetchPending()
+	if !found || id == "" || id == s.emittedApprovalID {
+		return
+	}
+	s.emittedApprovalID = id
+	if summary == "" {
+		summary = "Persetujuan dari Muse VM"
+	}
+	s.pending = append(s.pending, ports.ExecutionEvent{
+		Kind: "tool_call_req",
+		ToolCall: &ports.ToolCallRequest{
+			ID:   "muse-appr:" + id,
+			Name: "muse.approval",
+			Arguments: map[string]any{
+				"approval_id": id,
+				"summary":     summary,
+			},
+		},
+	})
 }
 
 func (s *museChatStream) processLine(_ context.Context, line string) {

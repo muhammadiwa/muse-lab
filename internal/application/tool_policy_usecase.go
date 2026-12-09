@@ -362,6 +362,9 @@ func (u *RuntimeUseCase) approvalEffects(ctx context.Context, appr *domain.Appro
 				return uerr
 			}
 		}
+		if inv.ToolName == "muse.approval" {
+			u.decideSentinelApprovalBestEffort(ctx, ws, inv, approved)
+		}
 		if inv.RunID == nil {
 			return nil
 		}
@@ -448,6 +451,60 @@ func (u *RuntimeUseCase) DecideApproval(ctx context.Context, workspaceID, userID
 		Metadata: map[string]any{"decision": string(status), "resource_type": string(updated.ResourceType)},
 	})
 	return updated, nil
+}
+
+// museApprovalDecider is implemented by provider adapters that can
+// push an approval decision back to their runtime (EP-07 S704).
+type museApprovalDecider interface {
+	DecideMuseApproval(ctx context.Context, credential, approvalID, decision string) error
+}
+
+// decideSentinelApprovalBestEffort pushes the EP-05 decision to the
+// Muse sentinel before the run resumes. Best-effort by design: the
+// local decision is already durable, so a sentinel failure is
+// audited but never blocks resume.
+func (u *RuntimeUseCase) decideSentinelApprovalBestEffort(ctx context.Context, ws uuid.UUID, inv *domain.ToolInvocation, approved bool) {
+	if inv.RunID == nil {
+		return
+	}
+	run, err := u.runtime.GetRun(ctx, ws, *inv.RunID)
+	if err != nil {
+		return
+	}
+	_, acc, err := u.agents.ResolveBinding(ctx, ws, run.AgentID)
+	if err != nil || acc == nil {
+		return
+	}
+	cred, err := u.agents.CredentialForAccount(ctx, ws, acc.ID)
+	if err != nil {
+		return
+	}
+	provider, err := u.agents.providerFor("muse")
+	if err != nil {
+		return
+	}
+	decider, ok := provider.(museApprovalDecider)
+	if !ok {
+		return
+	}
+	decision := "deny"
+	if approved {
+		decision = "allow_once"
+	}
+	sentinelID := strings.TrimPrefix(inv.ToolCallID, "muse-appr:")
+	if err := decider.DecideMuseApproval(ctx, cred, sentinelID, decision); err != nil {
+		errText := err.Error()
+		if len(errText) > 200 {
+			errText = errText[:200]
+		}
+		u.audit.Record(ctx, &ports.AuditEvent{
+			WorkspaceID: &ws,
+			ActorType:   "service", ActorID: "approval-effects", Action: "approval.sentinel_decide_failed",
+			ResourceType: "tool_invocation", ResourceID: inv.ID.String(), Result: "failed",
+			TraceID:  TraceIDFrom(ctx),
+			Metadata: map[string]any{"sentinel_approval_id": sentinelID, "decision": decision, "error": errText},
+		})
+	}
 }
 
 // ListInvocations returns recent invocations, optionally for one run.

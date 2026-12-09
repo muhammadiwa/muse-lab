@@ -89,6 +89,12 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 				domain.InvocationDenied, domain.InvocationTimedOut, domain.InvocationRunning:
 				return toolResolution{alreadyResolved: true}
 			case domain.InvocationApproved:
+				if existing.ToolName == "muse.approval" {
+					// The sentinel decision was already pushed when
+					// the EP-05 approval was decided; the synthetic
+					// tool itself has no handler to run.
+					return toolResolution{payload: toolResultPayload(existing, "succeeded", "", map[string]any{"decided": true})}
+				}
 				return u.executeInvocation(ctx, run, version, existing, tc)
 			case domain.InvocationPending:
 				return toolResolution{park: true}
@@ -96,6 +102,10 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 		} else if gerr != nil && !errors.Is(gerr, domain.ErrNotFound) {
 			return failInternal
 		}
+	}
+
+	if tc.Name == "muse.approval" {
+		return u.handleMuseApprovalCall(ctx, run, tc, callID)
 	}
 
 	tool, server, rerr := u.resolveTool(ctx, ws, version.ID, tc)
@@ -207,6 +217,56 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 	}
 
 	return u.executeInvocation(ctx, run, version, inv, tc)
+}
+
+// handleMuseApprovalCall creates the durable invocation + EP-05
+// approval for a verified Muse VM approval (S704) and parks the run.
+// The synthetic tool_call_id embeds the sentinel approval ID so
+// re-encounters during resume replay are idempotent.
+func (u *RuntimeUseCase) handleMuseApprovalCall(ctx context.Context, run *domain.TaskRun, tc ports.ToolCallRequest, callID string) toolResolution {
+	ws := run.WorkspaceID
+	sentinelID := strings.TrimPrefix(callID, "muse-appr:")
+	summary, _ := tc.Arguments["summary"].(string)
+	if strings.TrimSpace(summary) == "" {
+		summary = "Persetujuan dari Muse VM"
+	}
+	inv := &domain.ToolInvocation{
+		ID:            uuid.New(),
+		WorkspaceID:   ws,
+		RunID:         &run.ID,
+		AgentID:       run.AgentID,
+		ToolName:      "muse.approval",
+		ToolCallID:    callID,
+		Status:        domain.InvocationPending,
+		InputRedacted: redactMap(map[string]any{"approval_id": sentinelID, "summary": summary}),
+		TraceID:       run.TraceID,
+	}
+	if cerr := u.tools.CreateToolInvocation(ctx, inv); cerr != nil {
+		if existing, gerr := u.tools.GetInvocationByToolCall(ctx, ws, run.ID, callID); gerr == nil && existing != nil {
+			if existing.Status == domain.InvocationPending {
+				return toolResolution{park: true}
+			}
+			return toolResolution{alreadyResolved: true}
+		}
+		return toolResolution{failInternal: true}
+	}
+	expiresAt := time.Now().Add(approvalTTL)
+	appr := &domain.Approval{
+		ID:                 uuid.New(),
+		WorkspaceID:        ws,
+		ResourceType:       domain.ApprovalResourceToolInvocation,
+		ResourceID:         inv.ID,
+		RequestedByAgentID: &run.AgentID,
+		ActionSummary:      fmt.Sprintf("Persetujuan Muse: %s", summary),
+		RiskLevel:          domain.RiskHigh,
+		Status:             domain.ApprovalPending,
+		ExpiresAt:          &expiresAt,
+	}
+	if cerr := u.approvals.CreateApproval(ctx, appr); cerr != nil {
+		return toolResolution{failInternal: true}
+	}
+	_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationPending, nil, nil, nil, &appr.ID, nil)
+	return toolResolution{park: true}
 }
 
 // resolveTool finds the catalog tool (and its server) for one call. A

@@ -48,6 +48,31 @@ func TestChatStreamProcessLines(t *testing.T) {
 	}
 }
 
+func TestChatStreamVerifiedApprovalEmitsToolCall(t *testing.T) {
+	s := &museChatStream{
+		fetchPending: func() (string, string, bool) { return "appr-9", "akses jaringan uji", true },
+	}
+	s.processLine(context.Background(), `{"event":"approvals.snapshot","payload":{"pending_approvals":[]}}`)
+	if len(s.pending) != 1 {
+		t.Fatalf("pending = %+v, want one tool_call_req", s.pending)
+	}
+	ev := s.pending[0]
+	if ev.Kind != "tool_call_req" || ev.ToolCall == nil {
+		t.Fatalf("event = %+v, want tool_call_req", ev)
+	}
+	if ev.ToolCall.ID != "muse-appr:appr-9" || ev.ToolCall.Name != "muse.approval" {
+		t.Fatalf("toolcall = %+v", ev.ToolCall)
+	}
+	if ev.ToolCall.Arguments["approval_id"] != "appr-9" || ev.ToolCall.Arguments["summary"] != "akses jaringan uji" {
+		t.Fatalf("arguments = %+v", ev.ToolCall.Arguments)
+	}
+	// Same approval is not re-emitted.
+	s.processLine(context.Background(), `{"event":"approvals.snapshot","payload":{"pending_approvals":[]}}`)
+	if len(s.pending) != 1 {
+		t.Fatalf("duplicate emission, pending = %+v", s.pending)
+	}
+}
+
 func TestChatStreamApprovalKeywordWithoutPendingIsIgnored(t *testing.T) {
 	s := &museChatStream{}
 	s.processLine(context.Background(), `{"event":"agent.status","payload":{"activity_code":"working"}}`)
