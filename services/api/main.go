@@ -64,7 +64,9 @@ func run() error {
 		return err
 	}
 
-	museAdapter := muse.New()
+	// Kill switch for Muse Noise execution (EP-07 S705): set
+	// MUSE_NOISE_EXECUTION=0 to refuse gateway execution at runtime.
+	museAdapter := muse.New(muse.WithNoiseEnabled(os.Getenv("MUSE_NOISE_EXECUTION") != "0"))
 	mockAdapter := mock.New()
 
 	authSvc := application.NewAuthUseCase(store, hasher, tokens, audit)

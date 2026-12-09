@@ -45,6 +45,10 @@ type Adapter struct {
 
 	credMu    sync.Mutex
 	credCache map[string]cachedGatewayCreds
+
+	// noiseEnabled is the EP-07 S705 kill switch: when false, Execute
+	// refuses to dial the Noise gateway even with ready credentials.
+	noiseEnabled bool
 }
 
 type cachedGatewayCreds struct {
@@ -58,6 +62,11 @@ func WithBaseURL(u string) Option {
 	return func(a *Adapter) { a.baseURL = strings.TrimRight(u, "/") }
 }
 
+// WithNoiseEnabled toggles the S705 kill switch for Noise execution.
+func WithNoiseEnabled(enabled bool) Option {
+	return func(a *Adapter) { a.noiseEnabled = enabled }
+}
+
 func WithHTTPClient(c *http.Client) Option {
 	return func(a *Adapter) { a.client = c }
 }
@@ -68,10 +77,11 @@ func WithActionID(id string) Option {
 
 func New(opts ...Option) *Adapter {
 	a := &Adapter{
-		baseURL:   defaultBaseURL,
-		actionID:  defaultActionID,
-		client:    &http.Client{Timeout: 30 * time.Second},
-		credCache: make(map[string]cachedGatewayCreds),
+		baseURL:      defaultBaseURL,
+		actionID:     defaultActionID,
+		client:       &http.Client{Timeout: 30 * time.Second},
+		credCache:    make(map[string]cachedGatewayCreds),
+		noiseEnabled: true,
 	}
 	for _, o := range opts {
 		o(a)
@@ -83,7 +93,7 @@ func (a *Adapter) ProviderKey() string { return ProviderKey }
 
 func (a *Adapter) Capabilities(context.Context) (ports.Capabilities, error) {
 	return ports.Capabilities{
-		SupportsStream:      false,
+		SupportsStream:      true,
 		SupportsToolCalls:   false,
 		SupportsCancel:      false,
 		SupportsHealthCheck: true,
@@ -195,18 +205,18 @@ func (s *singleErrorStream) Next(context.Context) (ports.ExecutionEvent, error) 
 }
 
 // Execute gates chat execution on gateway credential classification
-// (S701/S703, EP-07). The Noise WS transport (S702) is not yet
-// implemented, so even ready credentials end in an honest
-// noise_not_implemented error event — never a fabricated success.
-// Error codes are chosen so the worker retry classifier behaves
-// correctly: retryable gateway states use a transient marker, CVM and
-// needs-auth states fail permanently (fail-closed).
-func (a *Adapter) Execute(ctx context.Context, _ ports.ExecuteRequest) (ports.ExecutionStream, error) {
+// (S701/S703) and, for ready credentials, runs the Noise transport
+// chat stream (S702). Error codes are chosen so the worker retry
+// classifier behaves correctly: retryable gateway states use a
+// transient marker, CVM and needs-auth states fail permanently
+// (fail-closed). Transport failures after a ready classification are
+// reported as provider_unavailable (transient marker).
+func (a *Adapter) Execute(ctx context.Context, req ports.ExecuteRequest) (ports.ExecutionStream, error) {
 	cred, ok := ports.ProviderCredential(ctx)
 	if !ok || strings.TrimSpace(cred) == "" {
 		return &singleErrorStream{code: "missing_credential"}, nil
 	}
-	_, outcome, _ := a.FetchGatewayCreds(ctx, cred)
+	creds, outcome, _ := a.FetchGatewayCreds(ctx, cred)
 	switch outcome {
 	case GatewayNeedsAuth:
 		return &singleErrorStream{code: "needs_auth"}, nil
@@ -216,9 +226,30 @@ func (a *Adapter) Execute(ctx context.Context, _ ports.ExecuteRequest) (ports.Ex
 		return &singleErrorStream{code: "provider_unavailable"}, nil
 	case GatewayPermanent:
 		return &singleErrorStream{code: "gateway_error"}, nil
-	default:
-		return &singleErrorStream{code: "noise_not_implemented"}, nil
 	}
+	if !a.noiseEnabled {
+		return &singleErrorStream{code: "noise_disabled"}, nil
+	}
+	conn, err := connectNoise(ctx, creds)
+	if err != nil {
+		if errors.Is(err, errNoiseCVM) {
+			return &singleErrorStream{code: "unsupported_cvm"}, nil
+		}
+		return &singleErrorStream{code: "provider_unavailable"}, nil
+	}
+	prompt := req.UserPrompt
+	if req.SystemPrompt != "" && prompt != "" {
+		prompt = req.SystemPrompt + "\n\n" + prompt
+	} else if prompt == "" {
+		prompt = req.SystemPrompt
+	}
+	timeout := time.Duration(req.TimeoutSeconds) * time.Second
+	stream, err := newMuseChatStream(conn, prompt, timeout)
+	if err != nil {
+		conn.close()
+		return &singleErrorStream{code: "provider_unavailable"}, nil
+	}
+	return stream, nil
 }
 
 func (a *Adapter) Cancel(context.Context, string) error {

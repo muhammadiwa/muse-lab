@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -204,12 +203,23 @@ func TestExecuteGatewayGates(t *testing.T) {
 	}
 
 	aReady, _ := newGatewayAdapter(t, &gatewayFake{notaryToken: "notary-ok"})
-	if code := nextCode(t, aReady, true); !strings.Contains(code, "not_implemented") {
-		t.Fatalf("ready code = %s, want noise_not_implemented", code)
+	// Ready creds proceed to the Noise dial, which cannot resolve the
+	// fake gateway host in tests: honest transient transport failure.
+	if code := nextCode(t, aReady, true); code != "provider_unavailable" {
+		t.Fatalf("ready code = %s, want provider_unavailable (dial fails in fake env)", code)
 	}
 
 	aRetry, _ := newGatewayAdapter(t, &gatewayFake{leaseBodies: map[string]int{"standard": 503, "hatch_vm": 503}})
 	if code := nextCode(t, aRetry, true); code != "provider_unavailable" {
 		t.Fatalf("retryable code = %s, want provider_unavailable (transient marker)", code)
+	}
+
+	// S705 kill switch: ready creds but execution disabled.
+	fOff := &gatewayFake{notaryToken: "notary-ok"}
+	srvOff := httptest.NewServer(fOff.handler())
+	defer srvOff.Close()
+	aOff := New(WithBaseURL(srvOff.URL), WithNoiseEnabled(false))
+	if code := nextCode(t, aOff, true); code != "noise_disabled" {
+		t.Fatalf("kill-switch code = %s, want noise_disabled", code)
 	}
 }
