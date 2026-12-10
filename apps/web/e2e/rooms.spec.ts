@@ -164,7 +164,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await page.locator(`#member-${alpha.id}`).check();
     await page.getByLabel(`Role ${alpha.displayName} di room`).selectOption("owner");
     await page.getByRole("button", { name: "Berikutnya" }).click();
-    await expect(page.getByText("Ringkasan room")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ringkasan room" })).toBeVisible();
     await page.fill("#room-brief", "Brief E2E: balas singkat dan jelas.");
     await page.getByRole("button", { name: /Buat & Buka Room/ }).click();
 
@@ -261,8 +261,11 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await expect(chat.getByText(/Saya menerima tugas/)).toBeVisible({ timeout: 20_000 });
 
     // --- typeahead mention with keyboard ---
-    await composer.fill("@alp");
-    await expect(page.getByRole("option").first()).toBeVisible({ timeout: 5_000 });
+    await composer.click();
+    await page.keyboard.type("@alp");
+    await expect(
+      page.getByRole("listbox", { name: "Pilih agent yang disebut" }).getByRole("option").first(),
+    ).toBeVisible({ timeout: 5_000 });
     await page.keyboard.press("Enter");
     await expect(composer).toHaveValue(new RegExp(`@${alpha.slug} `));
 

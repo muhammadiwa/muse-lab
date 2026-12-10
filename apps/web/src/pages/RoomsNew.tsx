@@ -7,7 +7,9 @@ import { MemberPicker, loadAgentCatalog, type MemberRole } from "./Rooms";
 
 // True wizard: exactly one step is rendered at a time (same pattern as
 // AgentWizard). Step 1 identity + orchestration mode, step 2 members,
-// step 3 shared context and a review summary before creating.
+// step 3 shared context. A live summary rail stays visible on wide
+// screens so the layout fills the workspace instead of centering a
+// narrow column with empty sides.
 const STEPS = [
   { key: "identity", label: "Identitas & Tujuan" },
   { key: "members", label: "Peserta Agent" },
@@ -46,7 +48,8 @@ export function RoomsNew() {
   }, []);
 
   const isLastStep = stepIdx === STEPS.length - 1;
-  const selectedCount = Object.keys(selected).length;
+  const selectedIds = Object.keys(selected);
+  const selectedCount = selectedIds.length;
   const filteredCatalog = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
     if (!q) return catalog;
@@ -54,6 +57,11 @@ export function RoomsNew() {
       (a) => a.display_name.toLowerCase().includes(q) || a.slug.toLowerCase().includes(q),
     );
   }, [catalog, pickerQuery]);
+  const selectedNames = useMemo(
+    () =>
+      selectedIds.map((id) => catalog.find((a) => a.id === id)?.display_name ?? "…"),
+    [selectedIds, catalog],
+  );
 
   function nextStep() {
     if (stepIdx === 0 && !name.trim()) {
@@ -116,7 +124,7 @@ export function RoomsNew() {
   const visibilityMeta = VISIBILITY_OPTIONS.find((v) => v.value === visibility);
 
   return (
-    <div className="mx-auto max-w-3xl">
+    <div className="mx-auto w-full max-w-[1400px]">
       <button type="button" onClick={() => navigate("/rooms")} className="mb-4 flex cursor-pointer items-center gap-1 text-[13px] font-semibold text-text-muted hover:text-text">
         <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Kembali ke daftar room
       </button>
@@ -144,7 +152,8 @@ export function RoomsNew() {
         </Card>
       )}
 
-      <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void create(); } }}>
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void create(); } }} className="min-w-0">
         {stepIdx === 0 && (
           <Card className="space-y-4">
             <h2 className="text-[15px] font-bold text-text">Identitas &amp; Tujuan</h2>
@@ -166,7 +175,7 @@ export function RoomsNew() {
             </div>
             <div>
               <span className="mb-1.5 block text-[13px] font-semibold text-text" id="room-visibility-label">Visibilitas</span>
-              <div role="radiogroup" aria-labelledby="room-visibility-label" className="flex rounded-lg border border-border bg-surface-muted p-1">
+              <div role="radiogroup" aria-labelledby="room-visibility-label" className="flex rounded-lg border border-border bg-surface-muted p-1 sm:max-w-md">
                 {VISIBILITY_OPTIONS.map((v) => (
                   <button
                     key={v.value}
@@ -184,7 +193,7 @@ export function RoomsNew() {
             </div>
             <div>
               <span className="mb-1.5 block text-[13px] font-semibold text-text" id="room-workflow-label">Mode Orkestrasi</span>
-              <div role="radiogroup" aria-labelledby="room-workflow-label" className="space-y-2">
+              <div role="radiogroup" aria-labelledby="room-workflow-label" className="grid gap-2 sm:grid-cols-3">
                 {WORKFLOW_MODES.map((m) => {
                   const active = workflowMode === m.value;
                   return (
@@ -240,7 +249,7 @@ export function RoomsNew() {
 
         {stepIdx === 2 && (
           <Card className="space-y-4">
-            <h2 className="text-[15px] font-bold text-text">Konteks &amp; Ringkasan</h2>
+            <h2 className="text-[15px] font-bold text-text">Konteks &amp; Guardrails</h2>
             <div>
               <label htmlFor="room-brief" className="mb-0.5 block text-[13px] font-semibold text-text">
                 Brief Awal &amp; Konteks
@@ -269,31 +278,9 @@ export function RoomsNew() {
                 </p>
               </div>
             )}
-            <div className="rounded-lg bg-surface-muted p-3.5">
-              <h3 className="mb-2 text-[13px] font-bold text-text">Ringkasan room</h3>
-              <dl className="space-y-1.5 text-[13px]">
-                <div className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-text-muted">Nama</dt>
-                  <dd className="truncate font-semibold text-text">{name.trim() || "—"}</dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-text-muted">Visibilitas</dt>
-                  <dd className="font-semibold text-text">{visibilityMeta?.title}</dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-text-muted">Mode orkestrasi</dt>
-                  <dd className="font-semibold text-text">{modeMeta?.title}</dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-text-muted">Peserta</dt>
-                  <dd className="font-semibold text-text">{selectedCount} agent</dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-text-muted">Brief awal</dt>
-                  <dd className="font-semibold text-text">{brief.trim() ? "Diisi" : "Tidak diisi"}</dd>
-                </div>
-              </dl>
-            </div>
+            <p className="text-[12px] text-text-muted">
+              Periksa kembali isianmu, lalu klik Buat &amp; Buka Room.
+            </p>
           </Card>
         )}
 
@@ -310,7 +297,42 @@ export function RoomsNew() {
             )}
           </div>
         </div>
-      </form>
+        </form>
+
+        <aside aria-label="Ringkasan room" className="min-w-0 lg:sticky lg:top-24">
+          <Card>
+            <h2 className="mb-3 text-[15px] font-bold text-text">Ringkasan room</h2>
+            <dl className="space-y-2.5 text-[13px]">
+              <SummaryRow label="Nama" value={name.trim() || "—"} />
+              <SummaryRow label="Tujuan" value={description.trim() || "—"} truncate />
+              <SummaryRow label="Visibilitas" value={visibilityMeta?.title ?? "—"} />
+              <SummaryRow label="Mode orkestrasi" value={modeMeta?.title ?? "—"} />
+              {workflowMode === "a2a_relay" && <SummaryRow label="Batas hop" value={maxHops || "—"} />}
+              <div>
+                <dt className="text-text-muted">Peserta</dt>
+                <dd className="mt-0.5 font-semibold text-text">
+                  {selectedCount === 0
+                    ? "Belum dipilih"
+                    : `${selectedCount} agent: ${selectedNames.slice(0, 3).join(", ")}${selectedCount > 3 ? `, dan ${selectedCount - 3} lainnya` : ""}`}
+                </dd>
+              </div>
+              <SummaryRow label="Brief awal" value={brief.trim() ? "Diisi" : "Tidak diisi"} />
+            </dl>
+            <p className="mt-4 border-t border-border pt-3 text-[12px] leading-snug text-text-muted">
+              Room langsung terbuka setelah dibuat dan bisa diatur ulang dari Pengaturan Room.
+            </p>
+          </Card>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function SummaryRow({ label, value, truncate = false }: { label: string; value: string; truncate?: boolean }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="shrink-0 text-text-muted">{label}</dt>
+      <dd className={`text-right font-semibold text-text ${truncate ? "line-clamp-2" : ""}`}>{value}</dd>
     </div>
   );
 }
