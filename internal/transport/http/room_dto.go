@@ -66,6 +66,25 @@ type roomResponse struct {
 	UpdatedAt   time.Time            `json:"updated_at"`
 	MemberCount int                  `json:"member_count"`
 	Members     []roomMemberResponse `json:"members,omitempty"`
+	LastMessage *lastMessageResponse `json:"last_message,omitempty"`
+}
+
+type lastMessageResponse struct {
+	Content       string     `json:"content"`
+	SenderType    string     `json:"sender_type"`
+	SenderAgentID *uuid.UUID `json:"sender_agent_id,omitempty"`
+	Status        string     `json:"status"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+func toLastMessageResponse(m *domain.Message) *lastMessageResponse {
+	if m == nil {
+		return nil
+	}
+	return &lastMessageResponse{
+		Content: m.Content, SenderType: m.SenderType, SenderAgentID: m.SenderAgentID,
+		Status: m.Status, CreatedAt: m.CreatedAt,
+	}
 }
 
 func toRoomResponse(r *domain.Room) roomResponse {

@@ -255,6 +255,40 @@ func (s *Store) GetMessageByTaskID(ctx context.Context, workspaceID, taskID uuid
 	return scanMessage(row)
 }
 
+func (s *Store) LatestRoomMessage(ctx context.Context, workspaceID, roomID uuid.UUID) (*domain.Message, error) {
+	row := s.pool.QueryRow(ctx, messageSelect+`
+		WHERE workspace_id = $1 AND room_id = $2
+		ORDER BY created_at DESC, id DESC LIMIT 1`, workspaceID, roomID)
+	return scanMessage(row)
+}
+
+func (s *Store) ListMessagesBefore(ctx context.Context, workspaceID, roomID uuid.UUID, beforeCreatedAt *time.Time, beforeID *uuid.UUID, limit int) ([]domain.Message, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	query := messageSelect + ` WHERE workspace_id = $1 AND room_id = $2`
+	args := []any{workspaceID, roomID}
+	if beforeCreatedAt != nil && beforeID != nil {
+		query += ` AND (created_at, id) < ($3, $4)`
+		args = append(args, *beforeCreatedAt, *beforeID)
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ` + strconv.Itoa(limit)
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListMessages(ctx context.Context, workspaceID, roomID uuid.UUID, afterCreatedAt *time.Time, afterID *uuid.UUID, limit int) ([]domain.Message, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50

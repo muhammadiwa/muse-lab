@@ -645,6 +645,46 @@ func (u *RuntimeUseCase) ListMessages(ctx context.Context, workspaceID, roomID u
 	return msgs, next, nil
 }
 
+// ListMessagesBefore returns the page of messages immediately older than
+// the cursor in ascending timeline order. The sentinel cursor "latest"
+// returns the newest page. hasMore reports whether older messages exist
+// beyond the returned page.
+func (u *RuntimeUseCase) ListMessagesBefore(ctx context.Context, workspaceID, roomID uuid.UUID, beforeCursor string, limit int) ([]domain.Message, bool, error) {
+	if _, err := u.rooms.GetRoom(ctx, workspaceID, roomID); err != nil {
+		return nil, false, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var beforeAt *time.Time
+	var beforeID *uuid.UUID
+	if c := strings.TrimSpace(beforeCursor); c != "" && c != "latest" {
+		at, id, err := decodeRoomCursor(c)
+		if err != nil {
+			return nil, false, err
+		}
+		beforeAt, beforeID = at, id
+	}
+	rows, err := u.rooms.ListMessagesBefore(ctx, workspaceID, roomID, beforeAt, beforeID, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, hasMore, nil
+}
+
+// LatestRoomMessage returns the newest message in a room, or
+// domain.ErrNotFound when the room has no messages yet.
+func (u *RuntimeUseCase) LatestRoomMessage(ctx context.Context, workspaceID, roomID uuid.UUID) (*domain.Message, error) {
+	return u.rooms.LatestRoomMessage(ctx, workspaceID, roomID)
+}
+
 func (u *RuntimeUseCase) ListRoomActivity(ctx context.Context, workspaceID, roomID uuid.UUID, limit int) ([]domain.RunEvent, error) {
 	if _, err := u.rooms.GetRoom(ctx, workspaceID, roomID); err != nil {
 		return nil, err

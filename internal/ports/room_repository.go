@@ -32,6 +32,13 @@ type RoomRepository interface {
 	// ListMessages returns messages after the (created_at, id) cursor in
 	// ascending timeline order, at most limit rows.
 	ListMessages(ctx context.Context, workspaceID, roomID uuid.UUID, afterCreatedAt *time.Time, afterID *uuid.UUID, limit int) ([]domain.Message, error)
+	// ListMessagesBefore returns messages strictly before the
+	// (created_at, id) cursor in DESCENDING timeline order (newest
+	// first), at most limit rows. Nil cursor means the latest page.
+	ListMessagesBefore(ctx context.Context, workspaceID, roomID uuid.UUID, beforeCreatedAt *time.Time, beforeID *uuid.UUID, limit int) ([]domain.Message, error)
+	// LatestRoomMessage returns the newest room message, or
+	// domain.ErrNotFound when the room has no messages yet.
+	LatestRoomMessage(ctx context.Context, workspaceID, roomID uuid.UUID) (*domain.Message, error)
 	UpdateMessageMetadata(ctx context.Context, workspaceID, id uuid.UUID, metadata map[string]any) error
 	UpdateMessageStatus(ctx context.Context, workspaceID, id uuid.UUID, status string) error
 

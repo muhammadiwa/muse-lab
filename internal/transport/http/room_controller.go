@@ -75,6 +75,9 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 			resp.MemberCount++
 		}
 	}
+	if latest, lerr := s.runtime.LatestRoomMessage(r.Context(), ws, room.ID); lerr == nil {
+		resp.LastMessage = toLastMessageResponse(latest)
+	}
 	writeJSON(w, http.StatusCreated, resp)
 }
 
@@ -105,6 +108,9 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if latest, lerr := s.runtime.LatestRoomMessage(r.Context(), ws, list[i].ID); lerr == nil {
+			resp.LastMessage = toLastMessageResponse(latest)
+		}
 		out = append(out, resp)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "pagination": toPaginationResponse(res.Meta)})
@@ -131,6 +137,9 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 		if m.IsActive {
 			resp.MemberCount++
 		}
+	}
+	if latest, lerr := s.runtime.LatestRoomMessage(r.Context(), ws, roomID); lerr == nil {
+		resp.LastMessage = toLastMessageResponse(latest)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -269,6 +278,15 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		limit = v
+	}
+	if before := r.URL.Query().Get("before"); before != "" {
+		msgs, hasMore, err := s.runtime.ListMessagesBefore(r.Context(), ws, roomID, before, limit)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"messages": toMessageResponses(msgs), "has_more": hasMore})
+		return
 	}
 	msgs, nextCursor, err := s.runtime.ListMessages(r.Context(), ws, roomID, r.URL.Query().Get("cursor"), limit)
 	if err != nil {
