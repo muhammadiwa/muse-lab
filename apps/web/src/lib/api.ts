@@ -372,6 +372,12 @@ export interface Room {
   last_message?: RoomLastMessage;
 }
 
+export interface RoomSharedSkill {
+  name: string;
+  content: string;
+  enabled: boolean;
+}
+
 export interface ApprovalRow {
   id: string;
   resource_type: string;

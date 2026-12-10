@@ -1,12 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, AtSign, Copy, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, Users, X } from "lucide-react";
+import { ArrowLeft, AtSign, BookOpen, Command, Copy, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, Users, X } from "lucide-react";
 import {
   api, type Agent, type ApprovalRow, type Orchestration, type OrchestrationChild, type PaginationMeta, type RelayResult,
-  type Room, type RoomMessage, type RunEventRow,
+  type Room, type RoomMessage, type RoomSharedSkill, type RunEventRow,
 } from "../lib/api";
 import { useSession } from "../lib/session";
-import { Button, Card, Input, Modal, Pagination, StatusPill } from "../components/ui";
+import { Button, Card, Checkbox, Input, Modal, Pagination, StatusPill } from "../components/ui";
 import {
   MEMBER_ROLE_LABEL, MEMBER_ROLES, MemberPicker, agentNameMap, clockTime,
   loadAgentCatalog, markRoomRead, relTime, roomHasUnread, type MemberRole,
@@ -136,6 +136,65 @@ function parseStoredTargets(roomId: string): string[] {
   }
 }
 
+interface PromptTemplate {
+  shortcut: string;
+  title: string;
+  content: string;
+}
+
+const STARTER_TEMPLATES: PromptTemplate[] = [
+  {
+    shortcut: "brief",
+    title: "Brief konten",
+    content: "Buatkan brief konten: topik, target audiens, hook pembuka, struktur isi, dan CTA di akhir.",
+  },
+  {
+    shortcut: "seo",
+    title: "Kerangka SEO",
+    content: "Susun kerangka SEO: kata kunci utama, subheading, maksud pencarian, dan internal linking yang disarankan.",
+  },
+  {
+    shortcut: "review",
+    title: "Checklist review",
+    content: "Review hasil ini terhadap: akurasi fakta, kesesuaian brand, kejelasan copy, dan aturan platform. Sebutkan yang kurang.",
+  },
+];
+
+const TEMPLATES_KEY_PREFIX = "mcl:templates:";
+const AUTO_KEY_PREFIX = "mcl:room-auto:";
+
+function loadTemplates(workspaceId?: string): PromptTemplate[] {
+  if (!workspaceId) return STARTER_TEMPLATES;
+  const raw = localStorage.getItem(TEMPLATES_KEY_PREFIX + workspaceId);
+  if (!raw) return STARTER_TEMPLATES;
+  try {
+    const v = JSON.parse(raw);
+    if (!Array.isArray(v)) return STARTER_TEMPLATES;
+    const out = v.filter(
+      (t): t is PromptTemplate =>
+        typeof t?.shortcut === "string" && typeof t?.title === "string" && typeof t?.content === "string",
+    );
+    return out;
+  } catch {
+    return STARTER_TEMPLATES;
+  }
+}
+
+function parseSharedSkillsSetting(settings: Record<string, unknown> | undefined): RoomSharedSkill[] {
+  const raw = settings?.shared_skills;
+  if (!Array.isArray(raw)) return [];
+  const out: RoomSharedSkill[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const m = item as Record<string, unknown>;
+    const name = typeof m.name === "string" ? m.name : "";
+    const content = typeof m.content === "string" ? m.content : "";
+    if (!name.trim() || !content.trim()) continue;
+    out.push({ name, content, enabled: m.enabled !== false });
+  }
+  return out;
+}
+
 const ONLINE = new Set(["ready", "idle", "busy"]);
 
 export function RoomDetail() {
@@ -167,6 +226,12 @@ export function RoomDetail() {
   const [targetIds, setTargetIds] = useState<string[]>([]);
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [slash, setSlash] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [slashIdx, setSlashIdx] = useState(0);
+  const [templates, setTemplates] = useState<PromptTemplate[]>(() => loadTemplates(workspace?.id));
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [autoRole, setAutoRole] = useState("");
   const [infoOpen, setInfoOpen] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
   const [pinBusy, setPinBusy] = useState(false);
@@ -222,6 +287,8 @@ export function RoomDetail() {
     setSearchOpen(false);
     setSearchQuery("");
     setMention(null);
+    setSlash(null);
+    setAutoRole(roomId ? (localStorage.getItem(AUTO_KEY_PREFIX + roomId) ?? "") : "");
     setInfoOpen(false);
     setMode("");
     setSendError("");
@@ -240,6 +307,14 @@ export function RoomDetail() {
   useEffect(() => {
     if (roomId) localStorage.setItem(TARGETS_KEY_PREFIX + roomId, JSON.stringify(targetIds));
   }, [targetIds, roomId]);
+
+  useEffect(() => {
+    if (roomId) localStorage.setItem(AUTO_KEY_PREFIX + roomId, autoRole);
+  }, [autoRole, roomId]);
+
+  useEffect(() => {
+    setTemplates(loadTemplates(workspace?.id));
+  }, [workspace?.id]);
 
   // Composer default mode follows the room workflow mode until the user
   // picks a per-message override.
@@ -366,14 +441,6 @@ export function RoomDetail() {
     setMentionIdx(0);
   }
 
-  function syncMention(ta: HTMLTextAreaElement | null) {
-    if (!ta) {
-      setMention(null);
-      return;
-    }
-    syncMentionFromValue(ta.value, ta.selectionStart ?? ta.value.length);
-  }
-
   function applyMention(candidate: { token: string }) {
     if (!mention) return;
     const insert = `@${candidate.token} `;
@@ -409,8 +476,84 @@ export function RoomDetail() {
     });
   }
 
+  function autoLabelFor(m: RoomMessage): string | undefined {
+    const role = metaString(m, "auto_routed_channel");
+    if (!role) return undefined;
+    const agentId = metaString(m, "auto_routed_agent_id");
+    const name = agentId ? names.get(agentId)?.display_name : undefined;
+    return name ? `Auto · ${role} → ${name}` : `Auto · ${role}`;
+  }
+
   function toggleTarget(agentId: string) {
+    setAutoRole("");
     setTargetIds((prev) => (prev.includes(agentId) ? prev.filter((id) => id !== agentId) : [...prev, agentId]));
+  }
+
+  function toggleAutoRole(roleKey: string) {
+    setTargetIds([]);
+    setAutoRole((prev) => (prev === roleKey ? "" : roleKey));
+  }
+
+  function syncSlashFromValue(value: string, pos: number) {
+    const before = value.slice(0, pos);
+    const m = /(?:^|\s)\/([A-Za-z0-9_.-]*)$/.exec(before);
+    if (!m) {
+      setSlash(null);
+      return;
+    }
+    setSlash({ start: pos - m[1].length - 1, end: pos, query: m[1] });
+    setSlashIdx(0);
+  }
+
+  function syncComposerMenus(ta: HTMLTextAreaElement | null) {
+    if (!ta) {
+      setMention(null);
+      setSlash(null);
+      return;
+    }
+    syncMentionFromValue(ta.value, ta.selectionStart ?? ta.value.length);
+    syncSlashFromValue(ta.value, ta.selectionStart ?? ta.value.length);
+  }
+
+  function applySlash(template: PromptTemplate) {
+    if (!slash) return;
+    const next = draft.slice(0, slash.start) + template.content + draft.slice(slash.end);
+    setDraft(next);
+    setSlash(null);
+    const pos = slash.start + template.content.length;
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(pos, pos);
+      }
+    });
+  }
+
+  function insertSlashAtCaret() {
+    const ta = textareaRef.current;
+    if (!ta) {
+      setDraft((d) => (d && !/\s$/.test(d) ? `${d} /` : `${d}/`));
+      return;
+    }
+    const start = ta.selectionStart ?? draft.length;
+    const end = ta.selectionEnd ?? start;
+    const pad = start > 0 && !/\s/.test(draft[start - 1]) ? " " : "";
+    const next = draft.slice(0, start) + pad + "/" + draft.slice(end);
+    const pos = start + pad.length + 1;
+    setDraft(next);
+    syncSlashFromValue(next, pos);
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(pos, pos);
+    });
+  }
+
+  function saveTemplatesState(list: PromptTemplate[]) {
+    setTemplates(list);
+    if (workspace?.id) {
+      localStorage.setItem(TEMPLATES_KEY_PREFIX + workspace.id, JSON.stringify(list));
+    }
   }
 
   // Composer routing hint mirrors the reference group-chat semantics:
@@ -439,6 +582,9 @@ export function RoomDetail() {
       }
       return `Hanya ke ${labels.join(", ")}${modeSuffix}.`;
     }
+    if (autoRole) {
+      return `Auto · ${autoRole}: satu agent dengan role ini yang kuotanya paling rendah menerima pesan${modeSuffix}.`;
+    }
     if (wf === "sequential_review") {
       return "Mode review workspace: tanpa @, semua anggota berjalan berurutan. Pilih chip untuk mengatur urutan.";
     }
@@ -457,10 +603,12 @@ export function RoomDetail() {
     try {
       const payload: Record<string, unknown> = { body, idempotency_key: idemKey.current };
       if (mode) payload.execution_mode = mode;
-      // Inline @mentions win over target chips (reference semantics);
-      // chips are only sent when the draft contains no mention token.
+      // Inline @mentions win over target chips and auto-channel
+      // (reference semantics); chips/auto are only sent with no mention.
       if (extractMentionTokens(body).length === 0 && targetIds.length > 0) {
         payload.target_agent_ids = targetIds;
+      } else if (extractMentionTokens(body).length === 0 && autoRole) {
+        payload.auto_channel_role = autoRole;
       }
       const res = replyTo
         ? await api.post<{ message: RoomMessage }>(`/rooms/${roomId}/messages/${replyTo.id}/reply`, payload)
@@ -519,6 +667,36 @@ export function RoomDetail() {
     }, 4000);
     return () => clearInterval(timer);
   }, [workspace, roomId, archived, tab, taskIds, fetchOrchestrations]);
+
+  // Roles with at least two active members get an "Auto" chip: the
+  // backend routes to the member whose bound account quota is lowest.
+  const roleGroups = useMemo(() => {
+    const map = new Map<string, { key: string; display: string; count: number }>();
+    for (const mem of activeMembers) {
+      const rk = names.get(mem.agent_id)?.role_key?.trim();
+      if (!rk) continue;
+      const key = rk.toLowerCase();
+      const cur = map.get(key);
+      if (cur) cur.count++;
+      else map.set(key, { key, display: rk, count: 1 });
+    }
+    return [...map.values()].filter((g) => g.count >= 2);
+  }, [activeMembers, names]);
+
+  useEffect(() => {
+    if (autoRole && !roleGroups.some((g) => g.key === autoRole)) setAutoRole("");
+  }, [roleGroups, autoRole]);
+
+  const slashCandidates = useMemo(() => {
+    const q = (slash?.query ?? "").toLowerCase();
+    if (!q) return templates;
+    return templates.filter(
+      (t) =>
+        t.shortcut.toLowerCase().includes(q) ||
+        t.title.toLowerCase().includes(q) ||
+        t.content.toLowerCase().includes(q),
+    );
+  }, [slash, templates]);
 
   const mentionCandidates = useMemo(() => {
     const q = (mention?.query ?? "").toLowerCase();
@@ -611,6 +789,19 @@ export function RoomDetail() {
     }
   }
 
+  async function saveRoomContext(brief: string, skills: RoomSharedSkill[]) {
+    if (!room) return;
+    try {
+      const settings = { ...room.settings, brief: brief.trim(), shared_skills: skills };
+      await api.patch(`/rooms/${room.id}`, { settings });
+      setRoom((r) => (r ? { ...r, settings } : r));
+      setContextOpen(false);
+      setNotice("Konteks bersama disimpan. Berlaku untuk dispatch berikutnya.");
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Gagal menyimpan konteks bersama");
+    }
+  }
+
   const mentionTokenSet = useMemo(() => {
     const s = new Set<string>(["team"]);
     for (const mem of activeMembers) {
@@ -634,6 +825,7 @@ export function RoomDetail() {
   );
   const byId = new Map(messages.map((m) => [m.id, m]));
   const brief = typeof room?.settings?.brief === "string" ? room.settings.brief : "";
+  const sharedSkillsCount = parseSharedSkillsSetting(room?.settings).filter((s) => s.enabled).length;
 
   if (loadError && !room) {
     return (
@@ -842,6 +1034,7 @@ export function RoomDetail() {
                               <MessageBubble
                                 message={m}
                                 senderLabel={senderLabel(m)}
+                                autoLabel={autoLabelFor(m)}
                                 parent={m.thread_id ? byId.get(m.thread_id) : undefined}
                                 orchestration={taskId ? orchByTask[taskId] : undefined}
                                 mentionTokens={mentionTokenSet}
@@ -911,6 +1104,26 @@ export function RoomDetail() {
                           Semua
                         </button>
                       )}
+                      {roleGroups.length > 0 && (
+                        <>
+                          <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
+                          {roleGroups.map((g) => (
+                            <button
+                              key={g.key}
+                              type="button"
+                              onClick={() => toggleAutoRole(g.key)}
+                              disabled={archived}
+                              aria-pressed={autoRole === g.key}
+                              title="Satu agent dengan role ini yang kuota akunnya paling rendah"
+                              className={`cursor-pointer rounded-full border border-dashed px-2.5 py-1 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 ${
+                                autoRole === g.key ? "border-brand-700 bg-brand-700 text-white" : "border-border bg-surface text-text-muted hover:bg-surface-muted hover:text-text"
+                              }`}
+                            >
+                              Auto · {g.display}
+                            </button>
+                          ))}
+                        </>
+                      )}
                     </div>
                   )}
                   <div className="relative">
@@ -939,18 +1152,61 @@ export function RoomDetail() {
                         ))}
                       </div>
                     )}
+                    {slash && (slashCandidates.length > 0 || templates.length === 0) && (
+                      <div
+                        className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-80 max-w-[90vw] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-popover"
+                        role="listbox"
+                        aria-label="Pilih template prompt"
+                      >
+                        {slashCandidates.map((t, i) => (
+                          <button
+                            key={t.shortcut}
+                            type="button"
+                            role="option"
+                            aria-selected={i === slashIdx}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applySlash(t);
+                            }}
+                            onMouseEnter={() => setSlashIdx(i)}
+                            className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] ${i === slashIdx ? "bg-brand-50" : "hover:bg-surface-muted"}`}
+                          >
+                            <span className="shrink-0 font-bold text-brand-800">/{t.shortcut}</span>
+                            <span className="truncate text-text-muted">{t.title}</span>
+                          </button>
+                        ))}
+                        {slashCandidates.length === 0 && (
+                          <p className="px-2.5 py-2 text-[12px] text-text-muted">Tidak ada template yang cocok.</p>
+                        )}
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setTemplatesOpen(true);
+                          }}
+                          className="mt-1 w-full cursor-pointer rounded-lg border-t border-border px-2.5 py-2 text-left text-[12px] font-semibold text-brand-800 hover:bg-brand-50"
+                        >
+                          Kelola template…
+                        </button>
+                      </div>
+                    )}
                     <textarea
                       ref={textareaRef}
                       value={draft}
                       onChange={(e) => {
                         setDraft(e.target.value);
-                        syncMention(e.currentTarget);
+                        syncComposerMenus(e.currentTarget);
                       }}
-                      onClick={(e) => syncMention(e.currentTarget)}
+                      onClick={(e) => syncComposerMenus(e.currentTarget)}
                       onKeyUp={(e) => {
-                        if (e.key.startsWith("Arrow")) syncMention(e.currentTarget);
+                        if (e.key.startsWith("Arrow")) syncComposerMenus(e.currentTarget);
                       }}
-                      onBlur={() => window.setTimeout(() => setMention(null), 120)}
+                      onBlur={() =>
+                        window.setTimeout(() => {
+                          setMention(null);
+                          setSlash(null);
+                        }, 120)
+                      }
                       rows={2}
                       disabled={archived}
                       placeholder={archived ? "Room diarsipkan" : "Ketik pesan ke semua agent…"}
@@ -978,6 +1234,28 @@ export function RoomDetail() {
                             return;
                           }
                         }
+                        if (slash && slashCandidates.length > 0) {
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            setSlashIdx((i) => (i + 1) % slashCandidates.length);
+                            return;
+                          }
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            setSlashIdx((i) => (i - 1 + slashCandidates.length) % slashCandidates.length);
+                            return;
+                          }
+                          if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                            e.preventDefault();
+                            applySlash(slashCandidates[Math.min(slashIdx, slashCandidates.length - 1)]);
+                            return;
+                          }
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setSlash(null);
+                            return;
+                          }
+                        }
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
                           void send();
@@ -989,6 +1267,9 @@ export function RoomDetail() {
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <Button variant="secondary" onClick={insertMentionAtCaret} disabled={archived} className="h-[46px]">
                       <AtSign className="h-4 w-4" /> Mention Agent
+                    </Button>
+                    <Button variant="secondary" onClick={insertSlashAtCaret} disabled={archived} className="h-[46px]">
+                      <Command className="h-4 w-4" /> Template
                     </Button>
                     <select
                       aria-label="Mode eksekusi"
@@ -1032,6 +1313,9 @@ export function RoomDetail() {
               <InfoRow label="Dibuat" value={new Date(room.created_at).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })} />
               {typeof room.settings?.max_hops === "number" && (
                 <InfoRow label="Batas Hop" value={String(room.settings.max_hops)} />
+              )}
+              {sharedSkillsCount > 0 && (
+                <InfoRow label="Skill Bersama" value={`${sharedSkillsCount} aktif`} />
               )}
               {workflowModeOf(room) && (
                 <InfoRow
@@ -1089,6 +1373,9 @@ export function RoomDetail() {
             </div>
 
             <div className="mt-5 space-y-2 border-t border-border pt-4">
+              <Button variant="secondary" className="w-full" disabled={archived} onClick={() => setContextOpen(true)}>
+                <BookOpen className="h-4 w-4" /> Konteks &amp; Skill Bersama
+              </Button>
               <Button variant="secondary" className="w-full" disabled={archived} onClick={() => setMembersOpen(true)}>
                 <Users className="h-4 w-4" /> Kelola Anggota
               </Button>
@@ -1131,6 +1418,23 @@ export function RoomDetail() {
       {orchestrationTaskId && (
         <OrchestrationModal taskId={orchestrationTaskId} onClose={() => setOrchestrationTaskId(null)} />
       )}
+      <TemplatesModal
+        open={templatesOpen}
+        templates={templates}
+        onClose={() => setTemplatesOpen(false)}
+        onSave={(list) => {
+          saveTemplatesState(list);
+          setTemplatesOpen(false);
+          setSlash(null);
+        }}
+      />
+      {contextOpen && (
+        <ContextModal
+          room={room}
+          onClose={() => setContextOpen(false)}
+          onSave={saveRoomContext}
+        />
+      )}
     </div>
   );
 }
@@ -1171,6 +1475,7 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 function MessageBubble({
   message: m,
   senderLabel,
+  autoLabel,
   parent,
   orchestration,
   mentionTokens,
@@ -1186,6 +1491,7 @@ function MessageBubble({
 }: {
   message: RoomMessage;
   senderLabel: string;
+  autoLabel?: string;
   parent?: RoomMessage;
   orchestration?: Orchestration;
   mentionTokens: Set<string>;
@@ -1240,6 +1546,11 @@ function MessageBubble({
           {intent && (
             <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-text-muted">
               Relay · {INTENT_LABEL[intent] ?? intent}
+            </span>
+          )}
+          {autoLabel && (
+            <span className="rounded-full bg-brand-100 px-2 py-0.5 text-[11px] font-semibold text-brand-800">
+              {autoLabel}
             </span>
           )}
         </div>
@@ -1865,6 +2176,245 @@ function OrchestrationModal({ taskId, onClose }: { taskId: string; onClose: () =
           </ol>
         </div>
       )}
+    </Modal>
+  );
+}
+
+function TemplatesModal({
+  open,
+  templates,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  templates: PromptTemplate[];
+  onClose: () => void;
+  onSave: (list: PromptTemplate[]) => void;
+}) {
+  const [rows, setRows] = useState<PromptTemplate[]>([]);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (open) {
+      setRows(templates.map((t) => ({ ...t })));
+      setError("");
+    }
+  }, [open, templates]);
+
+  function update(idx: number, patch: Partial<PromptTemplate>) {
+    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  }
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = rows.map((r) => ({
+      shortcut: r.shortcut.trim().replace(/^\//, ""),
+      title: r.title.trim(),
+      content: r.content.trim(),
+    }));
+    if (cleaned.some((r) => !r.shortcut || !r.title || !r.content)) {
+      setError("Shortcut, judul, dan isi wajib diisi pada setiap baris. Hapus baris kosong bila tidak dipakai.");
+      return;
+    }
+    if (cleaned.some((r) => !/^[A-Za-z0-9_.-]+$/.test(r.shortcut))) {
+      setError("Shortcut hanya boleh huruf, angka, titik, strip, dan underscore.");
+      return;
+    }
+    if (new Set(cleaned.map((r) => r.shortcut.toLowerCase())).size !== cleaned.length) {
+      setError("Shortcut ganda ditemukan.");
+      return;
+    }
+    onSave(cleaned);
+  }
+
+  const inputCls =
+    "h-10 w-full rounded-md border border-border bg-surface px-3 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20";
+
+  return (
+    <Modal open={open} title="Template Prompt" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <p className="text-[12px] text-text-muted">
+          Template tersimpan di perangkat ini per workspace. Ketik <span className="font-bold text-text">/shortcut</span> di
+          composer lalu pilih untuk menyisipkannya ke draf.
+        </p>
+        <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
+          {rows.map((r, i) => (
+            <div key={i} className="space-y-2 rounded-lg border border-border p-3">
+              <div className="flex gap-2">
+                <input
+                  aria-label={`Shortcut template ${i + 1}`}
+                  value={r.shortcut}
+                  onChange={(e) => update(i, { shortcut: e.target.value })}
+                  placeholder="brief"
+                  className={`${inputCls} max-w-32`}
+                />
+                <input
+                  aria-label={`Judul template ${i + 1}`}
+                  value={r.title}
+                  onChange={(e) => update(i, { title: e.target.value })}
+                  placeholder="Judul template"
+                  className={`${inputCls} flex-1`}
+                />
+                <button
+                  type="button"
+                  aria-label={`Hapus template ${i + 1}`}
+                  onClick={() => setRows((prev) => prev.filter((_, x) => x !== i))}
+                  className="cursor-pointer px-1 text-text-muted hover:text-danger"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <textarea
+                aria-label={`Isi template ${i + 1}`}
+                value={r.content}
+                onChange={(e) => update(i, { content: e.target.value })}
+                rows={2}
+                placeholder="Isi prompt template…"
+                className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+              />
+            </div>
+          ))}
+          {rows.length === 0 && <p className="text-[13px] text-text-muted">Belum ada template. Tambahkan template pertama.</p>}
+        </div>
+        <button
+          type="button"
+          onClick={() => setRows((prev) => [...prev, { shortcut: "", title: "", content: "" }])}
+          className="cursor-pointer text-[13px] font-semibold text-brand-800 hover:underline"
+        >
+          Tambah Template
+        </button>
+        {error && <p className="rounded-lg bg-danger/5 px-3 py-2 text-[13px] text-danger">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>Batal</Button>
+          <Button type="submit">Simpan Template</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ContextModal({
+  room,
+  onClose,
+  onSave,
+}: {
+  room: Room;
+  onClose: () => void;
+  onSave: (brief: string, skills: RoomSharedSkill[]) => Promise<void>;
+}) {
+  const [briefText, setBriefText] = useState("");
+  const [skills, setSkills] = useState<RoomSharedSkill[]>([]);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setBriefText(typeof room.settings?.brief === "string" ? room.settings.brief : "");
+    setSkills(parseSharedSkillsSetting(room.settings).map((s) => ({ ...s })));
+    setError("");
+  }, [room]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const hasHalfRow = skills.some(
+      (s) => (s.name.trim() && !s.content.trim()) || (!s.name.trim() && s.content.trim()),
+    );
+    if (hasHalfRow) {
+      setError("Setiap skill wajib memiliki nama dan isi sekaligus.");
+      return;
+    }
+    const cleaned = skills
+      .filter((s) => s.name.trim() && s.content.trim())
+      .map((s) => ({ name: s.name.trim(), content: s.content.trim(), enabled: s.enabled }));
+    setSaving(true);
+    setError("");
+    try {
+      await onSave(briefText, cleaned);
+    } catch {
+      setError("Gagal menyimpan konteks bersama.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function updateSkill(idx: number, patch: Partial<RoomSharedSkill>) {
+    setSkills((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
+  }
+
+  const inputCls =
+    "h-10 w-full rounded-md border border-border bg-surface px-3 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20";
+
+  return (
+    <Modal open title="Konteks & Skill Bersama" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <div>
+          <label htmlFor="ctx-brief" className="mb-0.5 block text-[13px] font-semibold text-text">
+            Brief / Konteks Bersama
+          </label>
+          <textarea
+            id="ctx-brief"
+            value={briefText}
+            onChange={(e) => setBriefText(e.target.value)}
+            rows={4}
+            placeholder="Konteks yang dibaca semua agent di room ini pada setiap dispatch…"
+            className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+          />
+          <p className="mt-1 text-[12px] text-text-muted">
+            Brief dibekukan ke setiap tugas room saat dispatch (maks 8.000 karakter terbaca) dan tercatat di snapshot run.
+          </p>
+        </div>
+        <div>
+          <p className="mb-2 text-[13px] font-semibold text-text">Skill Bersama Room</p>
+          <div className="max-h-72 space-y-3 overflow-y-auto pr-1">
+            {skills.map((s, i) => (
+              <div key={i} className="space-y-2 rounded-lg border border-border p-3">
+                <div className="flex items-center gap-2">
+                  <input
+                    aria-label={`Nama skill bersama ${i + 1}`}
+                    value={s.name}
+                    onChange={(e) => updateSkill(i, { name: e.target.value })}
+                    placeholder="Nama skill"
+                    className={`${inputCls} flex-1`}
+                  />
+                  <Checkbox id={`skill-on-${i}`} checked={s.enabled} onChange={(v) => updateSkill(i, { enabled: v })}>
+                    Aktif
+                  </Checkbox>
+                  <button
+                    type="button"
+                    aria-label={`Hapus skill bersama ${i + 1}`}
+                    onClick={() => setSkills((prev) => prev.filter((_, x) => x !== i))}
+                    className="cursor-pointer px-1 text-text-muted hover:text-danger"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <textarea
+                  aria-label={`Isi skill bersama ${i + 1}`}
+                  value={s.content}
+                  onChange={(e) => updateSkill(i, { content: e.target.value })}
+                  rows={3}
+                  placeholder="Isi instruksi skill yang dibaca semua agent…"
+                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+                />
+              </div>
+            ))}
+            {skills.length === 0 && (
+              <p className="text-[13px] text-text-muted">Belum ada skill bersama. Tambahkan skill pertama.</p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSkills((prev) => [...prev, { name: "", content: "", enabled: true }])}
+            className="mt-2 cursor-pointer text-[13px] font-semibold text-brand-800 hover:underline"
+          >
+            Tambah Skill
+          </button>
+        </div>
+        {error && <p className="rounded-lg bg-danger/5 px-3 py-2 text-[13px] text-danger">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>Batal</Button>
+          <Button type="submit" loading={saving}>Simpan Konteks</Button>
+        </div>
+      </form>
     </Modal>
   );
 }

@@ -350,4 +350,55 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await expect(page.getByRole("heading", { name: /1\. Identitas/ })).toBeVisible();
     await page.screenshot({ path: path.join(SHOT_DIR, "mobile-create.png") });
   });
+
+  test("shared context modal, slash template, and auto channel role", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const ts = Date.now() + 61;
+    const { agents: [alpha, beta], email } = await seedAgents(request, ts);
+    await loginAs(page, email);
+
+    await page.goto("/rooms/new");
+    await page.fill("#room-name", `Party E2E ${ts}`);
+    await page.locator(`#member-${alpha.id}`).check();
+    await page.locator(`#member-${beta.id}`).check();
+    await page.getByRole("button", { name: /Buat & Buka Room/ }).click();
+    await page.waitForURL(/\/rooms\/[0-9a-f-]+$/);
+    await expect(page.getByText("Anggota (2)")).toBeVisible();
+    const composer = page.getByLabel("Isi pesan room");
+    const chat = page.locator('[aria-label="Pesan room"]');
+
+    // --- shared context + shared skill modal ---
+    await page.getByRole("button", { name: /Konteks & Skill Bersama/ }).click();
+    await page.fill("#ctx-brief", `Brief E2E ${ts}: selalu ringkas.`);
+    await page.getByRole("button", { name: "Tambah Skill" }).click();
+    await page.getByLabel("Nama skill bersama 1").fill(`Gaya E2E ${ts}`);
+    await page.getByLabel("Isi skill bersama 1").fill("Tulis singkat dan jelas.");
+    await page.screenshot({ path: path.join(SHOT_DIR, "party-context.png") });
+    await page.getByRole("button", { name: "Simpan Konteks" }).click();
+    await expect(page.getByText("Konteks bersama disimpan")).toBeVisible({ timeout: 10_000 });
+    const infoPanel = page.locator("aside", { hasText: "Info Room" }).last();
+    await expect(infoPanel.getByText("Skill Bersama", { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(infoPanel.getByText("1 aktif")).toBeVisible();
+
+    // --- slash template expansion from the starter set ---
+    await composer.fill("/bri");
+    const slashOption = page.getByRole("option").filter({ hasText: "/brief" });
+    await expect(slashOption).toBeVisible({ timeout: 5_000 });
+    await page.screenshot({ path: path.join(SHOT_DIR, "party-slash.png") });
+    await slashOption.click();
+    await expect(composer).toHaveValue(/Buatkan brief konten/);
+    await composer.focus();
+    await page.keyboard.type(` tentang kopi ${ts}`);
+    await page.getByRole("button", { name: "Kirim", exact: true }).click();
+    await expect(chat.getByText(new RegExp(`tentang kopi ${ts}`))).toBeVisible({ timeout: 15_000 });
+    await expect(chat.getByText(/Saya menerima tugas/).first()).toBeVisible({ timeout: 20_000 });
+
+    // --- auto channel: both agents share role_key "worker" ---
+    await page.getByRole("button", { name: "Auto · worker" }).click();
+    await composer.fill(`auto halo ${ts}`);
+    await page.getByRole("button", { name: "Kirim", exact: true }).click();
+    await expect(chat.getByText(`auto halo ${ts}`, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(chat.getByText(/Auto · worker/).first()).toBeVisible({ timeout: 10_000 });
+    await expect(chat.getByText("Ke 1 agent")).toBeVisible({ timeout: 10_000 });
+  });
 });
