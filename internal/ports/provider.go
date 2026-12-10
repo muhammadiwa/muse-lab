@@ -55,6 +55,11 @@ type ExecuteRequest struct {
 	SystemPrompt   string
 	UserPrompt     string
 	TimeoutSeconds int
+	// NodeID optionally pins the provider conversation lane for this
+	// execution. Empty means the adapter chooses a fresh lane. Room
+	// executions pass the bound thread node; adapters that cannot
+	// resume by node simply run a fresh session.
+	NodeID string
 }
 
 // ToolCallRequest is a normalized model tool call from a provider stream.

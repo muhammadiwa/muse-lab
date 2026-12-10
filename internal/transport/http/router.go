@@ -135,6 +135,8 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Delete("/rooms/{roomId}", s.handleDeleteRoom)
 			protected.Put("/rooms/{roomId}/members", s.handleSetRoomMembers)
 			protected.Post("/rooms/{roomId}/messages", s.handlePostMessage)
+			protected.Post("/rooms/{roomId}/files", s.handleUploadRoomFile)
+			protected.Get("/rooms/{roomId}/files/{fileId}", s.handleGetRoomFile)
 			protected.Get("/rooms/{roomId}/messages", s.handleListMessages)
 			protected.Post("/rooms/{roomId}/messages/{messageId}/reply", s.handleReplyMessage)
 			protected.Get("/rooms/{roomId}/activity", s.handleRoomActivity)

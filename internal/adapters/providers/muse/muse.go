@@ -258,7 +258,7 @@ func (a *Adapter) Execute(ctx context.Context, req ports.ExecuteRequest) (ports.
 		prompt = req.SystemPrompt
 	}
 	timeout := time.Duration(req.TimeoutSeconds) * time.Second
-	stream, err := newMuseChatStream(conn, prompt, timeout)
+	stream, err := newMuseChatStream(conn, prompt, timeout, req.NodeID)
 	if err != nil {
 		release()
 		conn.close()

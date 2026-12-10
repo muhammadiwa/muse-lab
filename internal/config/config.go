@@ -26,6 +26,18 @@ type Config struct {
 	SecretMasterKeyFile string
 
 	CORSAllowedOrigins []string
+
+	FileStorageDir string
+
+	// FileStorageBackend selects the room attachment byte store:
+	// "local" (disk under FileStorageDir, dev/test) or "r2"
+	// (Cloudflare R2 private bucket, production). R2 credentials come
+	// from R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY env vars only.
+	FileStorageBackend string
+	R2AccountID        string
+	R2AccessKeyID      string
+	R2SecretAccessKey  string
+	R2Bucket           string
 }
 
 // Load reads configuration from the environment (after loading `.env` if
@@ -61,6 +73,12 @@ func Load() (Config, error) {
 	}
 
 	c.CORSAllowedOrigins = splitCSV(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173"))
+	c.FileStorageDir = getEnv("FILE_STORAGE_DIR", "data/files")
+	c.FileStorageBackend = strings.ToLower(strings.TrimSpace(getEnv("FILE_STORAGE_BACKEND", "local")))
+	c.R2AccountID = os.Getenv("R2_ACCOUNT_ID")
+	c.R2AccessKeyID = os.Getenv("R2_ACCESS_KEY_ID")
+	c.R2SecretAccessKey = os.Getenv("R2_SECRET_ACCESS_KEY")
+	c.R2Bucket = getEnv("R2_BUCKET", "muse-lab")
 
 	return c, nil
 }

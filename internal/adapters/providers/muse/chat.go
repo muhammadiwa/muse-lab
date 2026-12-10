@@ -51,14 +51,17 @@ type museChatStream struct {
 	emittedApprovalID string
 }
 
-func newMuseChatStream(conn *noiseConn, prompt string, timeout time.Duration) (*museChatStream, error) {
+func newMuseChatStream(conn *noiseConn, prompt string, timeout time.Duration, nodeID string) (*museChatStream, error) {
 	subBody, _ := json.Marshal(map[string]any{"delta_stream": true})
 	if err := conn.sendRequest(1, serviceDaemon, "POST", "/chat/subscribe", subBody); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(nodeID) == "" {
+		nodeID = uuid.NewString()
+	}
 	chatBody, _ := json.Marshal(map[string]any{
 		"items":        []any{map[string]any{"type": "text", "text": prompt}},
-		"node_id":      uuid.NewString(),
+		"node_id":      nodeID,
 		"capabilities": []string{"delta_stream"},
 	})
 	streamSID := conn.allocStreamID()

@@ -333,6 +333,166 @@ func TestLiveTransportDebug(t *testing.T) {
 	ws.close()
 }
 
+// TestLiveThreadResumeProbe explores whether the gateway chat protocol
+// supports resuming a conversation across streams: it plants a code in
+// stream A, then asks for it in stream B on a fresh connection under
+// three continuation hypotheses (control: fresh node_id; same node_id;
+// captured conversation id echoed back). It logs payload shapes and
+// replies only — never credentials. Exploratory: passes when the
+// streams complete; the recall lines are the evidence.
+func TestLiveThreadResumeProbe(t *testing.T) {
+	if !liveEnabled(t) {
+		return
+	}
+	label, cookie := firstConnectedCookie(t)
+	adapter := New()
+	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Second)
+	defer cancel()
+	creds, outcome, ferr := adapter.FetchGatewayCreds(ctx, cookie)
+	if outcome != GatewayReady {
+		t.Skipf("creds not ready: %s (err=%v) account=%q", outcome, ferr, label)
+	}
+	code := "7311"
+
+	runStream := func(name, prompt string, mutate func(body map[string]any)) (reply string, idFields map[string]string) {
+		conn, err := connectNoise(ctx, creds)
+		if err != nil {
+			t.Fatalf("%s: connect: %v", name, err)
+		}
+		defer conn.close()
+		subBody, _ := json.Marshal(map[string]any{"delta_stream": true})
+		if err := conn.sendRequest(1, serviceDaemon, "POST", "/chat/subscribe", subBody); err != nil {
+			t.Fatalf("%s: subscribe: %v", name, err)
+		}
+		body := map[string]any{
+			"items":        []any{map[string]any{"type": "text", "text": prompt}},
+			"node_id":      uuid.NewString(),
+			"capabilities": []string{"delta_stream"},
+		}
+		if mutate != nil {
+			mutate(body)
+		}
+		nodeID, _ := body["node_id"].(string)
+		sid := conn.allocStreamID()
+		if err := conn.sendRequest(sid, serviceDaemon, "POST", "/chat/stream", mustJSON(body)); err != nil {
+			t.Fatalf("%s: stream: %v", name, err)
+		}
+		idFields = map[string]string{}
+		var sb strings.Builder
+		deadline := time.Now().Add(120 * time.Second)
+		sawDone := false
+		doneAt := time.Time{}
+		for time.Now().Before(deadline) {
+			if sawDone && time.Since(doneAt) > 3*time.Second {
+				break
+			}
+			if len(conn.subLines) > 0 {
+				line := conn.subLines[0]
+				conn.subLines = conn.subLines[1:]
+				var ev map[string]any
+				if json.Unmarshal([]byte(line), &ev) != nil {
+					continue
+				}
+				evName, _ := ev["event"].(string)
+				payload, _ := ev["payload"].(map[string]any)
+				if payload != nil {
+					for k, v := range payload {
+						lk := strings.ToLower(k)
+						if strings.Contains(lk, "id") {
+							if sv, ok := v.(string); ok && sv != "" {
+								short := sv
+								if len(short) > 12 {
+									short = short[:12]
+								}
+								idFields[k] = sv
+								t.Logf("PROBE %s node=%s ev=%s idfield %s=%s...", name, nodeID[:8], evName, k, short)
+							}
+						}
+					}
+					if evName == "delta.message_done" {
+						if tr, ok := payload["transcript"].(map[string]any); ok {
+							if msgs, ok := tr["messages"].([]any); ok && len(msgs) > 0 {
+								if m0, ok := msgs[0].(map[string]any); ok {
+									mk := make([]string, 0, len(m0))
+									for k := range m0 {
+										mk = append(mk, k)
+									}
+									t.Logf("PROBE %s transcript message keys=%v", name, mk)
+								}
+							}
+						}
+					}
+				}
+				switch evName {
+				case "delta.text_append":
+					if payload != nil {
+						if tx, ok := payload["text"].(string); ok {
+							sb.WriteString(tx)
+						}
+					}
+				case "delta.message_done":
+					sawDone = true
+					doneAt = time.Now()
+				case "agent.status":
+					if payload != nil {
+						st, _ := payload["status"].(string)
+						if (st == "idle" || st == "completed") && sawDone {
+							doneAt = time.Now().Add(-2 * time.Second)
+						}
+					}
+				}
+				continue
+			}
+			ev, err := conn.readNextEvent(2500 * time.Millisecond)
+			if err != nil {
+				if sawDone {
+					break
+				}
+				continue
+			}
+			switch ev.kind {
+			case evResponse, evBodyChunk:
+				conn.pushSubBytes(ev.body)
+			}
+		}
+		t.Logf("PROBE %s node=%s reply=%q idfields=%v", name, nodeID[:8], sb.String(), idFields)
+		return sb.String(), idFields
+	}
+
+	probeNode := ""
+	var captured map[string]string
+	runStream("A-plant", "Ingat kata sandi berikut: "+code+". Balas hanya OK.", func(b map[string]any) {
+		probeNode = b["node_id"].(string)
+	})
+	_, captured = runStream("A2-plant-repeat", "Ingat kata sandi berikut: "+code+". Balas hanya OK.", func(b map[string]any) {
+		probeNode = b["node_id"].(string)
+	})
+	_ = captured
+	ask := "Apa kata sandi yang tadi saya sebutkan? Balas hanya angkanya."
+	runStream("B1-control-fresh-node", ask, nil)
+	runStream("B2-same-node", ask, func(b map[string]any) {
+		if probeNode != "" {
+			b["node_id"] = probeNode
+		}
+	})
+	for _, field := range []string{"conversation_id", "session_id", "chat_id", "thread_id"} {
+		v := captured[field]
+		if v == "" {
+			continue
+		}
+		f := field
+		runStream("B3-echo-"+f, ask, func(b map[string]any) {
+			b[f] = v
+		})
+		break
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
 func TestLiveChatProbe(t *testing.T) {
 	if !liveEnabled(t) {
 		return

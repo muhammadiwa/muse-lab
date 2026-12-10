@@ -235,7 +235,7 @@ func (s *Store) ClaimRun(ctx context.Context, owner string, leaseTTL time.Durati
 			WHERE status = 'queued'
 			   OR (status IN ('validating','running','streaming')
 			       AND (lease_owner IS NULL OR lease_expires_at < now()))
-			ORDER BY created_at ASC
+			ORDER BY CASE WHEN status = 'queued' THEN 1 ELSE 0 END, created_at ASC, id ASC -- expired-lease reclaim first: a validating orphan ahead of a queued run would otherwise head-of-line block the FIFO queue when the queued run hits the per-agent concurrency cap
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED
 		)

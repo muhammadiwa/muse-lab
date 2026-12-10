@@ -575,4 +575,108 @@ func (s *Store) ListRoomActivityPaged(ctx context.Context, workspaceID, roomID u
 	return domain.NewPageResult(out, page, total), nil
 }
 
+const roomFileColumns = `id, workspace_id, room_id, message_id, uploader_user_id,
+	original_name, stored_name, mime_type, size_bytes, checksum_sha256, created_at`
+
+func scanRoomFile(row interface{ Scan(...any) error }) (*domain.RoomFile, error) {
+	var f domain.RoomFile
+	if err := row.Scan(&f.ID, &f.WorkspaceID, &f.RoomID, &f.MessageID, &f.UploaderUserID,
+		&f.OriginalName, &f.StoredName, &f.MimeType, &f.SizeBytes, &f.ChecksumSHA256, &f.CreatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, err
+	}
+	return &f, nil
+}
+
+func (s *Store) CreateRoomFile(ctx context.Context, f *domain.RoomFile) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO room_files (id, workspace_id, room_id, message_id, uploader_user_id,
+			original_name, stored_name, mime_type, size_bytes, checksum_sha256)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		f.ID, f.WorkspaceID, f.RoomID, f.MessageID, f.UploaderUserID,
+		f.OriginalName, f.StoredName, f.MimeType, f.SizeBytes, f.ChecksumSHA256)
+	return err
+}
+
+func (s *Store) GetRoomFile(ctx context.Context, workspaceID, roomID, fileID uuid.UUID) (*domain.RoomFile, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+roomFileColumns+`
+		FROM room_files WHERE workspace_id=$1 AND room_id=$2 AND id=$3`, workspaceID, roomID, fileID)
+	return scanRoomFile(row)
+}
+
+func (s *Store) ListRoomFilesByIDs(ctx context.Context, workspaceID, roomID uuid.UUID, ids []uuid.UUID) ([]domain.RoomFile, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+roomFileColumns+`
+		FROM room_files WHERE workspace_id=$1 AND room_id=$2 AND id = ANY($3)`,
+		workspaceID, roomID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.RoomFile
+	for rows.Next() {
+		f, err := scanRoomFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *f)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) LinkRoomFilesToMessage(ctx context.Context, workspaceID, roomID, messageID uuid.UUID, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE room_files SET message_id=$4
+		WHERE workspace_id=$1 AND room_id=$2 AND id = ANY($3) AND message_id IS NULL`,
+		workspaceID, roomID, ids, messageID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != int64(len(ids)) {
+		return domain.ErrConflict
+	}
+	return nil
+}
+
+func (s *Store) GetRoomThreadBinding(ctx context.Context, workspaceID, roomID, agentID, accountID uuid.UUID) (*domain.RoomThreadBinding, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT workspace_id, room_id, agent_id, account_id, node_id, created_at, updated_at
+		FROM room_thread_bindings
+		WHERE workspace_id=$1 AND room_id=$2 AND agent_id=$3 AND account_id=$4`,
+		workspaceID, roomID, agentID, accountID)
+	var b domain.RoomThreadBinding
+	if err := row.Scan(&b.WorkspaceID, &b.RoomID, &b.AgentID, &b.AccountID, &b.NodeID, &b.CreatedAt, &b.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, err
+	}
+	return &b, nil
+}
+
+func (s *Store) PutRoomThreadBinding(ctx context.Context, b *domain.RoomThreadBinding) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO room_thread_bindings (workspace_id, room_id, agent_id, account_id, node_id)
+		VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT (workspace_id, room_id, agent_id, account_id)
+		DO UPDATE SET node_id=EXCLUDED.node_id, updated_at=now()`,
+		b.WorkspaceID, b.RoomID, b.AgentID, b.AccountID, b.NodeID)
+	return err
+}
+
+func (s *Store) DeleteRoomThreadBinding(ctx context.Context, workspaceID, roomID, agentID, accountID uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM room_thread_bindings
+		WHERE workspace_id=$1 AND room_id=$2 AND agent_id=$3 AND account_id=$4`,
+		workspaceID, roomID, agentID, accountID)
+	return err
+}
+
 var _ ports.RoomRepository = (*Store)(nil)

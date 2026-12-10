@@ -326,6 +326,7 @@ type PostMessageInput struct {
 	// AutoChannelRole optionally routes the message to the member with
 	// the given role_key whose bound account has the lowest quota usage.
 	AutoChannelRole string
+	AttachmentIDs   []uuid.UUID
 	ReplyToID       *uuid.UUID
 	ExecutionMode   string
 	IdempotencyKey  string
@@ -522,7 +523,7 @@ func resolveDispatchMode(raw string, targetCount int) (domain.ExecutionMode, err
 // dispatchRoomTask creates one task plus one child run per target agent
 // with frozen active versions. Sequential modes chain runs through
 // parent_run_id so the executor gates each stage on its predecessor.
-func (u *RuntimeUseCase) dispatchRoomTask(ctx context.Context, workspaceID, userID uuid.UUID, room *domain.Room, messageID uuid.UUID, prompt string, targets []uuid.UUID, mode domain.ExecutionMode) ([]domain.Task, []domain.TaskRun, error) {
+func (u *RuntimeUseCase) dispatchRoomTask(ctx context.Context, workspaceID, userID uuid.UUID, room *domain.Room, messageID uuid.UUID, prompt string, targets []uuid.UUID, mode domain.ExecutionMode, attachmentFiles []domain.RoomFile) ([]domain.Task, []domain.TaskRun, error) {
 	agentsByID := make(map[uuid.UUID]*domain.Agent, len(targets))
 	for _, id := range targets {
 		a, err := u.agents.Get(ctx, workspaceID, id)
@@ -545,8 +546,11 @@ func (u *RuntimeUseCase) dispatchRoomTask(ctx context.Context, workspaceID, user
 	}
 	// Freeze room shared context into the task so every child run sees the
 	// same snapshot: brief, enabled shared skills, per-agent member roles,
-	// and recent room history (the local continuity form; provider-side
-	// thread resume is not proven by the Muse protocol and is deferred).
+	// recent room history (the local continuity form), and attachment
+	// refs. Provider-side continuity additionally reuses the bound
+	// gateway node lane per (agent, account) at execution time (§12.21);
+	// cross-stream recall is a lane-reuse hypothesis with a fresh-lane
+	// fallback, not a proven gateway guarantee.
 	if brief, ok := room.Settings["brief"].(string); ok && strings.TrimSpace(brief) != "" {
 		input["shared_context"] = truncateRunes(strings.TrimSpace(brief), maxSharedContextRunes)
 	}
@@ -559,12 +563,15 @@ func (u *RuntimeUseCase) dispatchRoomTask(ctx context.Context, workspaceID, user
 	if hist := u.roomHistoryMessages(ctx, workspaceID, room.ID, messageID); len(hist) > 0 {
 		input["messages"] = hist
 	}
+	if refs := u.freezeAttachmentRefs(ctx, workspaceID, attachmentFiles); len(refs) > 0 {
+		input["files"] = refs
+	}
 	task := &domain.Task{
-		ID:          taskID,
-		WorkspaceID: workspaceID,
-		RoomID:      &room.ID,
-		Title:       truncateRunes(strings.TrimSpace(prompt), 80),
-		Input:       input,
+		ID:            taskID,
+		WorkspaceID:   workspaceID,
+		RoomID:        &room.ID,
+		Title:         truncateRunes(strings.TrimSpace(prompt), 80),
+		Input:         input,
 		CreatedBy:     &userID,
 		Status:        domain.TaskQueued,
 		ExecutionMode: mode,
@@ -731,9 +738,13 @@ func (u *RuntimeUseCase) PostMessage(ctx context.Context, in PostMessageInput) (
 	messageID := uuid.New()
 	var task *domain.Task
 	var runs []domain.TaskRun
+	attachmentFiles, err := u.validatePostAttachments(ctx, in.WorkspaceID, in.RoomID, in.AttachmentIDs)
+	if err != nil {
+		return nil, err
+	}
 	status := "sent"
 	if len(targets) > 0 {
-		tasks, childRuns, derr := u.dispatchRoomTask(ctx, in.WorkspaceID, in.UserID, room, messageID, body, targets, mode)
+		tasks, childRuns, derr := u.dispatchRoomTask(ctx, in.WorkspaceID, in.UserID, room, messageID, body, targets, mode, attachmentFiles)
 		if derr != nil {
 			return nil, derr
 		}
@@ -755,6 +766,9 @@ func (u *RuntimeUseCase) PostMessage(ctx context.Context, in PostMessageInput) (
 			metadata["auto_routed_agent_id"] = autoChannelAgent.String()
 		}
 	}
+	if len(attachmentFiles) > 0 {
+		metadata["attachments"] = attachmentMetadata(attachmentFiles)
+	}
 	msg := &domain.Message{
 		ID: messageID, WorkspaceID: in.WorkspaceID, RoomID: in.RoomID, ThreadID: in.ReplyToID,
 		SenderType: "user", SenderUserID: &in.UserID, Content: body,
@@ -773,6 +787,15 @@ func (u *RuntimeUseCase) PostMessage(ctx context.Context, in PostMessageInput) (
 			}
 		}
 		return nil, err
+	}
+	if len(attachmentFiles) > 0 {
+		ids := make([]uuid.UUID, 0, len(attachmentFiles))
+		for _, f := range attachmentFiles {
+			ids = append(ids, f.ID)
+		}
+		if err := u.rooms.LinkRoomFilesToMessage(ctx, in.WorkspaceID, in.RoomID, msg.ID, ids); err != nil {
+			return nil, err
+		}
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &in.WorkspaceID,

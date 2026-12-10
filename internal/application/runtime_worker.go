@@ -314,14 +314,29 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		execCtx = ports.WithProviderCredential(execCtx, plain)
 	}
 
+	// Thread binding (§12.21): room runs reuse the bound gateway node
+	// lane per (agent, account). A failed attempt that produced no text
+	// invalidates the binding so the next attempt starts a fresh lane.
+	var roomID uuid.UUID
+	if task.RoomID != nil {
+		roomID = *task.RoomID
+	}
+	invalidateOnSilentFailure := func(o streamOutcome) {
+		if !o.sawText {
+			u.invalidateThreadBinding(ctx, run.WorkspaceID, roomID, run.AgentID, acc.ID)
+		}
+	}
+
 	// Execution loop (S403): transient provider failures retry within the
 	// same claimed run with backoff; permanent failures fail at once.
 	for execAttempt := 1; ; execAttempt++ {
+		nodeID, _ := u.nodeIDForRun(ctx, run.WorkspaceID, roomID, run.AgentID, acc.ID)
 		stream, serr := provider.Execute(execCtx, ports.ExecuteRequest{
 			AgentVersion:   version,
 			SystemPrompt:   built.SystemPrompt,
 			UserPrompt:     built.UserPrompt,
 			TimeoutSeconds: timeout,
+			NodeID:         nodeID,
 		})
 		var outcome streamOutcome
 		if serr != nil {
@@ -344,6 +359,7 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		case outcomeShutdown:
 			return releaseLease()
 		case outcomeRetryable:
+			invalidateOnSilentFailure(outcome)
 			if execAttempt >= maxProviderExecutions {
 				return fail(outcome.code, outcome.detail)
 			}
@@ -360,6 +376,7 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 			case <-time.After(wait):
 			}
 		default:
+			invalidateOnSilentFailure(outcome)
 			return fail(outcome.code, outcome.detail)
 		}
 	}
@@ -390,6 +407,9 @@ type streamOutcome struct {
 	code       string
 	detail     string
 	retryAfter *time.Duration
+	// sawText reports whether this attempt produced any token text
+	// (live or replayed from a dead worker's persisted events).
+	sawText bool
 }
 
 // classifyStop maps a stopped execution to an outcome without touching
@@ -442,15 +462,21 @@ func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner strin
 		}
 	}
 	streaming := false
+	sawText := false
 	for {
 		ev, nerr := stream.Next(execCtx)
 		if nerr != nil {
-			return u.classifyStop(ctx, execCtx, run, leaseLost, nerr)
+			outcome := u.classifyStop(ctx, execCtx, run, leaseLost, nerr)
+			outcome.sawText = sawText
+			return outcome
 		}
 		if skipLeft > 0 {
 			skipLeft--
+			if ev.Kind == "token" && ev.Text != "" {
+				sawText = true
+			}
 			if ev.Kind == "done" {
-				return streamOutcome{kind: outcomeDone, usage: ev.Usage}
+				return streamOutcome{kind: outcomeDone, usage: ev.Usage, sawText: sawText}
 			}
 			if ev.Kind == "tool_call_req" && ev.ToolCall != nil {
 				res := u.handleToolCall(ctx, run, version, *ev.ToolCall)
@@ -509,6 +535,9 @@ func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner strin
 			}
 			continue
 		}
+		if ev.Kind == "token" && ev.Text != "" {
+			sawText = true
+		}
 		if ev.Kind == "token" && !streaming {
 			streaming = true
 			if terr := u.runtime.TransitionRun(ctx, run.WorkspaceID, run.ID, owner, ports.RunTransition{
@@ -522,11 +551,12 @@ func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner strin
 		}
 		switch ev.Kind {
 		case "done":
-			return streamOutcome{kind: outcomeDone, usage: ev.Usage}
+			return streamOutcome{kind: outcomeDone, usage: ev.Usage, sawText: sawText}
 		case "error":
 			outcome := streamOutcome{
 				code: "provider_error", detail: truncateDetail(ev.Code),
 				retryAfter: retryAfterDuration(ev.RetryAfterSeconds),
+				sawText:    sawText,
 			}
 			if classifyProviderError(ev.Code, nil) == errorTransient {
 				outcome.kind = outcomeRetryable

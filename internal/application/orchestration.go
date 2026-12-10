@@ -298,7 +298,7 @@ func (u *RuntimeUseCase) PostRelay(ctx context.Context, in PostRelayInput) (*Pos
 		task = existing
 		run = newRun
 	} else {
-		tasks, runs, derr := u.dispatchRoomTask(ctx, in.WorkspaceID, in.UserID, room, messageID, bodyText, []uuid.UUID{in.RecipientAgentID}, domain.ExecA2ARelay)
+		tasks, runs, derr := u.dispatchRoomTask(ctx, in.WorkspaceID, in.UserID, room, messageID, bodyText, []uuid.UUID{in.RecipientAgentID}, domain.ExecA2ARelay, nil)
 		if derr != nil {
 			return nil, derr
 		}

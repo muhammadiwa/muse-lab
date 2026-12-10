@@ -42,6 +42,35 @@ type RoomMember struct {
 	IsActive    bool
 }
 
+// RoomFile is one uploaded room attachment. Bytes live in the file store
+// under StoredName; MessageID is nil until the file is attached to a
+// posted message, and then never changes.
+type RoomFile struct {
+	ID              uuid.UUID
+	WorkspaceID     uuid.UUID
+	RoomID          uuid.UUID
+	MessageID       *uuid.UUID
+	UploaderUserID  *uuid.UUID
+	OriginalName    string
+	StoredName      string
+	MimeType        string
+	SizeBytes       int64
+	ChecksumSHA256  string
+	CreatedAt       time.Time
+}
+
+// RoomThreadBinding is one provider chat node lane for a room member
+// agent executing through one specific account.
+type RoomThreadBinding struct {
+	WorkspaceID uuid.UUID
+	RoomID      uuid.UUID
+	AgentID     uuid.UUID
+	AccountID   uuid.UUID
+	NodeID      string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 // MemberRoleRank orders room roles for permission checks (S603):
 // a sender may not raise a recipient above the recipient's current rank.
 func MemberRoleRank(role string) int {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/filestore"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/postgres"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/mock"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/vault"
@@ -270,6 +272,7 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 	runtimeSvc.RegisterToolHandler("echo", echoH)
 	runtimeSvc.RegisterToolHandler("guarded", guardedH)
 	runtimeSvc.RegisterToolHandler("fetch", fetchH)
+	runtimeSvc.SetFileStore(filestore.NewLocal(t.TempDir()))
 
 	var wsID, userID uuid.UUID
 	if err := pool.QueryRow(ctx, `SELECT w.id, w.created_by FROM workspaces w WHERE w.created_by IS NOT NULL LIMIT 1`).Scan(&wsID, &userID); err != nil {
@@ -1821,6 +1824,123 @@ func TestAgentEP03RuntimeIntegration(t *testing.T) {
 			WorkspaceID: wsID, UserID: userID, RoomID: rm6.ID, Body: "halo?",
 		}); !errors.Is(err, domain.ErrConflict) {
 			t.Fatalf("ep06 post to archived room err = %v, want ErrConflict", err)
+		}
+	}
+
+	// --- §12.21: media attachment + provider thread binding ---
+	{
+		rmM, _, err := runtimeSvc.CreateRoom(ctx, CreateRoomInput{
+			WorkspaceID: wsID, UserID: userID, Name: "EP-media Room " + suffix,
+			MemberAgentIDs: []uuid.UUID{epAgA.ID},
+		})
+		if err != nil {
+			t.Fatalf("§12.21 create room: %v", err)
+		}
+		if _, err := runtimeSvc.UploadRoomFile(ctx, wsID, rmM.ID, userID, "evil.exe",
+			bytes.NewReader([]byte{0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00})); err == nil {
+			t.Fatal("§12.21 exe upload accepted, want content-sniff rejection")
+		}
+		txtBody := "brief produk: kopi susu gula aren"
+		up, err := runtimeSvc.UploadRoomFile(ctx, wsID, rmM.ID, userID, "../../brief.txt", strings.NewReader(txtBody))
+		if err != nil {
+			t.Fatalf("§12.21 upload txt: %v", err)
+		}
+		if up.OriginalName != "brief.txt" {
+			t.Fatalf("§12.21 sanitized name = %q, want brief.txt", up.OriginalName)
+		}
+		pngMagic := append([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}, bytes.Repeat([]byte{0}, 32)...)
+		upPNG, err := runtimeSvc.UploadRoomFile(ctx, wsID, rmM.ID, userID, "shot.png", bytes.NewReader(pngMagic))
+		if err != nil {
+			t.Fatalf("§12.21 upload png: %v", err)
+		}
+		if upPNG.MimeType != "image/png" {
+			t.Fatalf("§12.21 png mime = %q, want image/png", upPNG.MimeType)
+		}
+
+		res, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rmM.ID,
+			Body: "@ep06alpha pakai brief terlampir", AttachmentIDs: []uuid.UUID{up.ID, upPNG.ID},
+		})
+		if err != nil {
+			t.Fatalf("§12.21 post with attachments: %v", err)
+		}
+		if _, ok := res.Message.Metadata["attachments"]; !ok {
+			t.Fatalf("§12.21 message metadata missing attachments: %v", res.Message.Metadata)
+		}
+		d := waitDone(res.Runs[0].ID, "w-1221-media")
+		if d.Run.Status != domain.RunSucceeded {
+			t.Fatalf("§12.21 media run status = %s, want succeeded", d.Run.Status)
+		}
+
+		taskRow, err := runtimeSvc.GetTask(ctx, wsID, res.Task.ID)
+		if err != nil {
+			t.Fatalf("§12.21 get task: %v", err)
+		}
+		filesRaw, _ := taskRow.Input["files"].([]any)
+		if len(filesRaw) != 2 {
+			t.Fatalf("§12.21 frozen files = %v, want 2 entries", taskRow.Input["files"])
+		}
+		sawText, sawBinaryRef := false, false
+		for _, fr := range filesRaw {
+			entry, _ := fr.(map[string]any)
+			if content, _ := entry["content"].(string); strings.Contains(content, "kopi susu") {
+				sawText = true
+			}
+			if ref, _ := entry["ref"].(string); ref == "shot.png" {
+				if _, hasContent := entry["content"]; !hasContent {
+					sawBinaryRef = true
+				}
+			}
+		}
+		if !sawText || !sawBinaryRef {
+			t.Fatalf("§12.21 frozen files text=%v binaryRef=%v raw=%v", sawText, sawBinaryRef, filesRaw)
+		}
+
+		linked, err := store.GetRoomFile(ctx, wsID, rmM.ID, up.ID)
+		if err != nil || linked.MessageID == nil || *linked.MessageID != res.Message.ID {
+			t.Fatalf("§12.21 file link = %+v err=%v, want message %s", linked, err, res.Message.ID)
+		}
+		if _, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rmM.ID,
+			Body: "@ep06alpha lampiran yang sama", AttachmentIDs: []uuid.UUID{up.ID},
+		}); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("§12.21 relink err = %v, want ErrConflict", err)
+		}
+		_, rc, err := runtimeSvc.OpenRoomFile(ctx, wsID, rmM.ID, up.ID)
+		if err != nil {
+			t.Fatalf("§12.21 open uploaded file: %v", err)
+		}
+		data, _ := io.ReadAll(rc)
+		rc.Close()
+		if string(data) != txtBody {
+			t.Fatalf("§12.21 round-trip bytes = %q, want %q", data, txtBody)
+		}
+		if _, _, err := runtimeSvc.OpenRoomFile(ctx, wsID, rm6.ID, up.ID); err == nil {
+			t.Fatal("§12.21 cross-room open accepted, want ACL rejection")
+		}
+
+		_, accA, err := agents.ResolveBinding(ctx, wsID, epAgA.ID)
+		if err != nil {
+			t.Fatalf("§12.21 resolve alpha binding: %v", err)
+		}
+		b1, err := store.GetRoomThreadBinding(ctx, wsID, rmM.ID, epAgA.ID, accA.ID)
+		if err != nil || b1 == nil || b1.NodeID == "" {
+			t.Fatalf("§12.21 thread binding after run = %+v err=%v, want bound node", b1, err)
+		}
+		res2, err := runtimeSvc.PostMessage(ctx, PostMessageInput{
+			WorkspaceID: wsID, UserID: userID, RoomID: rmM.ID,
+			Body: "@ep06alpha lanjutkan dari brief tadi",
+		})
+		if err != nil {
+			t.Fatalf("§12.21 follow-up post: %v", err)
+		}
+		d2 := waitDone(res2.Runs[0].ID, "w-1221-thread2")
+		if d2.Run.Status != domain.RunSucceeded {
+			t.Fatalf("§12.21 follow-up run status = %s, want succeeded", d2.Run.Status)
+		}
+		b2, err := store.GetRoomThreadBinding(ctx, wsID, rmM.ID, epAgA.ID, accA.ID)
+		if err != nil || b2.NodeID != b1.NodeID {
+			t.Fatalf("§12.21 binding not reused: b2=%+v err=%v, b1 node %s", b2, err, b1.NodeID)
 		}
 	}
 

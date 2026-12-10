@@ -101,8 +101,27 @@ type postMessageRequest struct {
 	TargetAgentIDs  []string `json:"target_agent_ids,omitempty"`
 	AutoChannelRole string   `json:"auto_channel_role,omitempty"`
 	ExecutionMode   string   `json:"execution_mode,omitempty"`
+	AttachmentIDs   []string `json:"attachment_ids,omitempty"`
 	IdempotencyKey  string   `json:"idempotency_key,omitempty"`
 	CorrelationID   string   `json:"correlation_id,omitempty"`
+}
+
+type roomFileResponse struct {
+	ID           uuid.UUID  `json:"id"`
+	RoomID       uuid.UUID  `json:"room_id"`
+	MessageID    *uuid.UUID `json:"message_id,omitempty"`
+	OriginalName string     `json:"original_name"`
+	MimeType     string     `json:"mime_type"`
+	SizeBytes    int64      `json:"size_bytes"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+func toRoomFileResponse(f *domain.RoomFile) roomFileResponse {
+	return roomFileResponse{
+		ID: f.ID, RoomID: f.RoomID, MessageID: f.MessageID,
+		OriginalName: f.OriginalName, MimeType: f.MimeType,
+		SizeBytes: f.SizeBytes, CreatedAt: f.CreatedAt,
+	}
 }
 
 type messageResponse struct {

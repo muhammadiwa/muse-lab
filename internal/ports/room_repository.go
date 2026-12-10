@@ -39,6 +39,19 @@ type RoomRepository interface {
 	// LatestRoomMessage returns the newest room message, or
 	// domain.ErrNotFound when the room has no messages yet.
 	LatestRoomMessage(ctx context.Context, workspaceID, roomID uuid.UUID) (*domain.Message, error)
+
+	// Room files (attachments): metadata + ACL records; bytes live in
+	// the FileStore. A file links to exactly one message at post time.
+	CreateRoomFile(ctx context.Context, f *domain.RoomFile) error
+	GetRoomFile(ctx context.Context, workspaceID, roomID, fileID uuid.UUID) (*domain.RoomFile, error)
+	ListRoomFilesByIDs(ctx context.Context, workspaceID, roomID uuid.UUID, ids []uuid.UUID) ([]domain.RoomFile, error)
+	LinkRoomFilesToMessage(ctx context.Context, workspaceID, roomID, messageID uuid.UUID, ids []uuid.UUID) error
+
+	// Room thread bindings: one provider node lane per
+	// (workspace, room, agent, account).
+	GetRoomThreadBinding(ctx context.Context, workspaceID, roomID, agentID, accountID uuid.UUID) (*domain.RoomThreadBinding, error)
+	PutRoomThreadBinding(ctx context.Context, b *domain.RoomThreadBinding) error
+	DeleteRoomThreadBinding(ctx context.Context, workspaceID, roomID, agentID, accountID uuid.UUID) error
 	UpdateMessageMetadata(ctx context.Context, workspaceID, id uuid.UUID, metadata map[string]any) error
 	UpdateMessageStatus(ctx context.Context, workspaceID, id uuid.UUID, status string) error
 

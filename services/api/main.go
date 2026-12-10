@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/filestore"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/postgres"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/mock"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/muse"
@@ -74,6 +75,21 @@ func run() error {
 	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, mockAdapter)
 	agentsSvc := application.NewAgentUseCase(store, store, store, vaultAdapter, audit, museAdapter, mockAdapter)
 	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, store, store, store, audit, log)
+	switch cfg.FileStorageBackend {
+	case "local":
+		runtimeSvc.SetFileStore(filestore.NewLocal(cfg.FileStorageDir))
+	case "r2":
+		r2Store, ferr := filestore.NewR2(
+			filestore.R2Endpoint(cfg.R2AccountID), cfg.R2Bucket,
+			cfg.R2AccessKeyID, cfg.R2SecretAccessKey)
+		if ferr != nil {
+			return ferr
+		}
+		runtimeSvc.SetFileStore(r2Store)
+	default:
+		return fmt.Errorf("FILE_STORAGE_BACKEND %q tidak dikenal (pakai local atau r2)", cfg.FileStorageBackend)
+	}
+	runtimeSvc.SetThreadBindingDisabled(os.Getenv("MUSE_THREAD_BINDING") == "0")
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 
 	// Durable in-process worker: claims runs under lease, recovers after

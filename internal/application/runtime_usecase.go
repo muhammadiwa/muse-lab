@@ -29,6 +29,9 @@ type RuntimeUseCase struct {
 	approvals ports.ApprovalRepository
 	tools     ports.ToolPolicyRepository
 	rooms     ports.RoomRepository
+	files     ports.FileStore
+
+	threadBindingOff bool
 
 	toolMu       sync.RWMutex
 	toolHandlers map[string]ports.ToolHandler
@@ -50,6 +53,13 @@ func NewRuntimeUseCase(
 		toolHandlers: make(map[string]ports.ToolHandler),
 	}
 }
+
+// SetFileStore wires the room attachment byte store (nil disables uploads).
+func (u *RuntimeUseCase) SetFileStore(fs ports.FileStore) { u.files = fs }
+
+// SetThreadBindingDisabled turns off provider node-lane reuse
+// (kill switch MUSE_THREAD_BINDING=0); every run then gets a fresh node.
+func (u *RuntimeUseCase) SetThreadBindingDisabled(off bool) { u.threadBindingOff = off }
 
 // Version returns one immutable agent version (executor load path).
 func (u *AgentUseCase) Version(ctx context.Context, workspaceID, versionID uuid.UUID) (*domain.AgentVersion, error) {

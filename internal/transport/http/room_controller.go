@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -219,6 +222,11 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, replyTo *uu
 		writeError(w, r, err)
 		return
 	}
+	attachmentIDs, err := parseUUIDList(req.AttachmentIDs)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	var correlation *uuid.UUID
 	if req.CorrelationID != "" {
 		id, err := uuid.Parse(req.CorrelationID)
@@ -231,6 +239,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, replyTo *uu
 	res, err := s.runtime.PostMessage(r.Context(), application.PostMessageInput{
 		WorkspaceID: ws, UserID: uid, RoomID: roomID, Body: req.Body,
 		TargetAgentIDs: targets, AutoChannelRole: req.AutoChannelRole, ReplyToID: replyTo, ExecutionMode: req.ExecutionMode,
+		AttachmentIDs:  attachmentIDs,
 		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlation,
 	})
 	if err != nil {
@@ -263,6 +272,63 @@ func (s *Server) handleReplyMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.postMessage(w, r, &parentID)
+}
+
+const maxRoomFileUploadBytes = 11 << 20 // body cap: 10 MiB file + multipart overhead
+
+func (s *Server) handleUploadRoomFile(w http.ResponseWriter, r *http.Request) {
+	ws, roomID, ok := s.roomFromURL(w, r)
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, maxRoomFileUploadBytes)
+	if err := r.ParseMultipartForm(10 << 20); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	defer file.Close()
+	f, err := s.runtime.UploadRoomFile(r.Context(), ws, roomID, uid, header.Filename, file)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"file": toRoomFileResponse(f)})
+}
+
+func (s *Server) handleGetRoomFile(w http.ResponseWriter, r *http.Request) {
+	ws, roomID, ok := s.roomFromURL(w, r)
+	if !ok {
+		return
+	}
+	fileID, err := uuid.Parse(chi.URLParam(r, "fileId"))
+	if err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	f, rc, err := s.runtime.OpenRoomFile(r.Context(), ws, roomID, fileID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	defer rc.Close()
+	inline := strings.HasPrefix(f.MimeType, "image/") || f.MimeType == "application/pdf"
+	disposition := "attachment"
+	if inline {
+		disposition = "inline"
+	}
+	h := w.Header()
+	h.Set("Content-Type", f.MimeType)
+	h.Set("Content-Length", strconv.FormatInt(f.SizeBytes, 10))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Disposition", disposition+"; filename*=UTF-8''"+url.PathEscape(f.OriginalName))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, rc)
 }
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
