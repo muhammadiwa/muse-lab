@@ -184,8 +184,8 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     const chat = page.locator('[aria-label="Pesan room"]');
     await expect(chat.getByText(new RegExp(`halo dari E2E ${ts}`))).toBeVisible({ timeout: 15_000 });
     await expect(chat.getByText("Ke 1 agent")).toBeVisible();
-    // Agent results render as run cards under the parent message (the worker
-    // stores result_summary on the run, not as a room message).
+    // Successful results render as plain agent replies in the stream (the
+    // worker stores result_summary on the run, not as a room message).
     await expect(chat.getByText(/Saya menerima tugas/)).toBeVisible({ timeout: 20_000 });
     await expect(chat.getByText(alpha.displayName).first()).toBeVisible({ timeout: 20_000 });
     await page.screenshot({ path: path.join(SHOT_DIR, "detail.png") });
@@ -240,7 +240,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await page.screenshot({ path: path.join(SHOT_DIR, "relay.png") });
   });
 
-  test("chips target, reply, pin, search, orchestration modal, members modal", async ({ page, request }) => {
+  test("mention target, reply, pin, search, orchestration modal, members modal", async ({ page, request }) => {
     test.setTimeout(120_000);
     const ts = Date.now() + 21;
     const { agents: [alpha, beta], email } = await seedAgents(request, ts);
@@ -252,11 +252,10 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     const composer = page.getByLabel("Isi pesan room");
     const chat = page.locator('[aria-label="Pesan room"]');
 
-    // --- explicit target chip (no @ in draft) ---
-    await page.getByRole("button", { name: `@${beta.slug}`, exact: true }).click();
-    await composer.fill(`chip halo ${ts}`);
+    // --- explicit @mention targets beta only (no chips) ---
+    await composer.fill(`@${beta.slug} chip halo ${ts}`);
     await page.getByRole("button", { name: "Kirim", exact: true }).click();
-    await expect(chat.getByText(`chip halo ${ts}`, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(chat.getByText(new RegExp(`chip halo ${ts}`)).first()).toBeVisible({ timeout: 15_000 });
     await expect(chat.getByText("Ke 1 agent")).toBeVisible();
     await expect(chat.getByText(/Saya menerima tugas/)).toBeVisible({ timeout: 20_000 });
 
@@ -288,7 +287,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await searchInput.fill(`tidak-ada-${ts}`);
     await expect(page.getByText(/Tidak ada pesan termuat yang cocok/)).toBeVisible({ timeout: 10_000 });
     await page.getByRole("button", { name: "Bersihkan" }).click();
-    await expect(chat.getByText(`chip halo ${ts}`, { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(chat.getByText(new RegExp(`chip halo ${ts}`)).first()).toBeVisible({ timeout: 10_000 });
 
     // --- orchestration modal from a dispatched message ---
     await chat.getByRole("button", { name: "Orkestrasi" }).first().click();
@@ -367,7 +366,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await page.screenshot({ path: path.join(SHOT_DIR, "mobile-create.png") });
   });
 
-  test("shared context modal, slash template, and auto channel role", async ({ page, request }) => {
+  test("shared context modal, slash template, and broadcast to all members", async ({ page, request }) => {
     test.setTimeout(120_000);
     const ts = Date.now() + 61;
     const { agents: [alpha, beta], email } = await seedAgents(request, ts);
@@ -404,13 +403,11 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await expect(chat.getByText(new RegExp(`tentang kopi ${ts}`))).toBeVisible({ timeout: 15_000 });
     await expect(chat.getByText(/Saya menerima tugas/).first()).toBeVisible({ timeout: 20_000 });
 
-    // --- auto channel: both agents share role_key "worker" ---
-    await page.getByRole("button", { name: "Auto · worker" }).click();
-    await composer.fill(`auto halo ${ts}`);
+    // --- broadcast: no @mention reaches both members ---
+    await composer.fill(`broadcast halo ${ts}`);
     await page.getByRole("button", { name: "Kirim", exact: true }).click();
-    await expect(chat.getByText(`auto halo ${ts}`, { exact: true })).toBeVisible({ timeout: 15_000 });
-    await expect(chat.getByText(/Auto · worker/).first()).toBeVisible({ timeout: 10_000 });
-    await expect(chat.getByText("Ke 1 agent")).toBeVisible({ timeout: 10_000 });
+    await expect(chat.getByText(`broadcast halo ${ts}`, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(chat.getByText(/Saya menerima tugas/)).toHaveCount(4, { timeout: 25_000 });
   });
 
   test("media attachment: upload, kirim, chip + pratinjau di bubble", async ({ page, request }) => {

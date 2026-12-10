@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { createPortal } from "react-dom";
 import { ArrowLeft, AtSign, BookOpen, Command, Copy, Download, FileText, MessagesSquare, Paperclip, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, SlidersHorizontal, UserPlus, Users, X } from "lucide-react";
 import {
   api, type Agent, type ApprovalRow, type Orchestration, type OrchestrationChild, type PaginationMeta, type RelayResult,
@@ -164,17 +165,6 @@ function workflowModeOf(room: Room | null): string {
 }
 
 const DRAFT_KEY_PREFIX = "mcl:room-draft:";
-const TARGETS_KEY_PREFIX = "mcl:room-targets:";
-
-function parseStoredTargets(roomId: string): string[] {
-  try {
-    const raw = localStorage.getItem(TARGETS_KEY_PREFIX + roomId);
-    const v = raw ? JSON.parse(raw) : [];
-    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
 
 interface PromptTemplate {
   shortcut: string;
@@ -201,8 +191,6 @@ const STARTER_TEMPLATES: PromptTemplate[] = [
 ];
 
 const TEMPLATES_KEY_PREFIX = "mcl:templates:";
-const AUTO_KEY_PREFIX = "mcl:room-auto:";
-
 function loadTemplates(workspaceId?: string): PromptTemplate[] {
   if (!workspaceId) return STARTER_TEMPLATES;
   const raw = localStorage.getItem(TEMPLATES_KEY_PREFIX + workspaceId);
@@ -274,7 +262,6 @@ export function RoomDetail({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [targetIds, setTargetIds] = useState<string[]>([]);
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [slash, setSlash] = useState<{ start: number; end: number; query: string } | null>(null);
@@ -282,7 +269,6 @@ export function RoomDetail({
   const [templates, setTemplates] = useState<PromptTemplate[]>(() => loadTemplates(workspace?.id));
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  const [autoRole, setAutoRole] = useState("");
   const [infoOpen, setInfoOpen] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
   const [pinBusy, setPinBusy] = useState(false);
@@ -335,14 +321,12 @@ export function RoomDetail({
     setApprovals([]);
     setChatLoading(true);
     setDraft(roomId ? (localStorage.getItem(DRAFT_KEY_PREFIX + roomId) ?? "") : "");
-    setTargetIds(roomId ? parseStoredTargets(roomId) : []);
     setReplyTo(null);
     setHasOlder(false);
     setSearchOpen(false);
     setSearchQuery("");
     setMention(null);
     setSlash(null);
-    setAutoRole(roomId ? (localStorage.getItem(AUTO_KEY_PREFIX + roomId) ?? "") : "");
     setInfoOpen(false);
     setPendingFiles((prev) => {
       prev.forEach((f) => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); });
@@ -358,18 +342,10 @@ export function RoomDetail({
     if (roomId) markRoomRead(roomId);
   }, [roomId]);
 
-  // Persist composer draft and explicit targets per room (device-local).
+  // Persist composer draft per room (device-local).
   useEffect(() => {
     if (roomId) localStorage.setItem(DRAFT_KEY_PREFIX + roomId, draft);
   }, [draft, roomId]);
-
-  useEffect(() => {
-    if (roomId) localStorage.setItem(TARGETS_KEY_PREFIX + roomId, JSON.stringify(targetIds));
-  }, [targetIds, roomId]);
-
-  useEffect(() => {
-    if (roomId) localStorage.setItem(AUTO_KEY_PREFIX + roomId, autoRole);
-  }, [autoRole, roomId]);
 
   useEffect(() => {
     setTemplates(loadTemplates(workspace?.id));
@@ -543,16 +519,6 @@ export function RoomDetail({
     return name ? `Auto · ${role} → ${name}` : `Auto · ${role}`;
   }
 
-  function toggleTarget(agentId: string) {
-    setAutoRole("");
-    setTargetIds((prev) => (prev.includes(agentId) ? prev.filter((id) => id !== agentId) : [...prev, agentId]));
-  }
-
-  function toggleAutoRole(roleKey: string) {
-    setTargetIds([]);
-    setAutoRole((prev) => (prev === roleKey ? "" : roleKey));
-  }
-
   function syncSlashFromValue(value: string, pos: number) {
     const before = value.slice(0, pos);
     const m = /(?:^|\s)\/([A-Za-z0-9_.-]*)$/.exec(before);
@@ -616,8 +582,8 @@ export function RoomDetail({
   }
 
   // Composer routing hint mirrors the reference group-chat semantics:
-  // inline @mentions win over explicit target chips, and the room
-  // workflow mode appears as a suffix.
+  // inline @mentions select specific agents; without any mention the
+  // message broadcasts to all active members.
   function composerHint(): string {
     const wf = workflowModeOf(room);
     const hops = typeof room?.settings?.max_hops === "number" ? room.settings.max_hops : null;
@@ -634,18 +600,8 @@ export function RoomDetail({
       const labels = [...new Set(tokens)].map((t) => `@${t}`).join(", ");
       return `Terdeteksi ${labels}: hanya agent yang disebut yang menerima pesan${modeSuffix}.`;
     }
-    if (targetIds.length > 0) {
-      const labels = targetIds.map((id) => `@${names.get(id)?.slug ?? id.slice(0, 8)}`);
-      if (wf === "sequential_review" && labels.length >= 2) {
-        return `Urutan review: ${labels.join(" → ")}${modeSuffix}.`;
-      }
-      return `Hanya ke ${labels.join(", ")}${modeSuffix}.`;
-    }
-    if (autoRole) {
-      return `Auto · ${autoRole}: satu agent dengan role ini yang kuotanya paling rendah menerima pesan${modeSuffix}.`;
-    }
     if (wf === "sequential_review") {
-      return "Mode review workspace: tanpa @, semua anggota berjalan berurutan. Pilih chip untuk mengatur urutan.";
+      return "Mode review workspace: tanpa @, semua anggota berjalan berurutan mengikuti urutan anggota room.";
     }
     if (wf === "a2a_relay") {
       return `Mode A2A workspace: pesan ke semua anggota; relay antar-agent dapat berantai${hops ? ` hingga ${hops} hop` : ""}.`;
@@ -712,13 +668,6 @@ export function RoomDetail({
       const payload: Record<string, unknown> = { body, idempotency_key: idemKey.current };
       if (pendingFiles.length > 0) payload.attachment_ids = pendingFiles.map((f) => f.id);
       if (mode) payload.execution_mode = mode;
-      // Inline @mentions win over target chips and auto-channel
-      // (reference semantics); chips/auto are only sent with no mention.
-      if (extractMentionTokens(body).length === 0 && targetIds.length > 0) {
-        payload.target_agent_ids = targetIds;
-      } else if (extractMentionTokens(body).length === 0 && autoRole) {
-        payload.auto_channel_role = autoRole;
-      }
       const res = replyTo
         ? await api.post<{ message: RoomMessage }>(`/rooms/${roomId}/messages/${replyTo.id}/reply`, payload)
         : await api.post<{ message: RoomMessage }>(`/rooms/${roomId}/messages`, payload);
@@ -781,25 +730,6 @@ export function RoomDetail({
     return () => clearInterval(timer);
   }, [workspace, roomId, archived, tab, taskIds, fetchOrchestrations]);
 
-  // Roles with at least two active members get an "Auto" chip: the
-  // backend routes to the member whose bound account quota is lowest.
-  const roleGroups = useMemo(() => {
-    const map = new Map<string, { key: string; display: string; count: number }>();
-    for (const mem of activeMembers) {
-      const rk = names.get(mem.agent_id)?.role_key?.trim();
-      if (!rk) continue;
-      const key = rk.toLowerCase();
-      const cur = map.get(key);
-      if (cur) cur.count++;
-      else map.set(key, { key, display: rk, count: 1 });
-    }
-    return [...map.values()].filter((g) => g.count >= 2);
-  }, [activeMembers, names]);
-
-  useEffect(() => {
-    if (autoRole && !roleGroups.some((g) => g.key === autoRole)) setAutoRole("");
-  }, [roleGroups, autoRole]);
-
   const slashCandidates = useMemo(() => {
     const q = (slash?.query ?? "").toLowerCase();
     if (!q) return templates;
@@ -823,6 +753,39 @@ export function RoomDetail({
     ];
     return all.filter((c) => !q || c.token.toLowerCase().includes(q) || c.sub.toLowerCase().includes(q));
   }, [mention, activeMembers, names]);
+
+  // Mention/slash popovers render through a body portal positioned from
+  // the textarea rect: inside the composer's scroll container they are
+  // clipped at its edges and can paint underneath the chat stream.
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; width: number } | null>(null);
+
+  useEffect(() => {
+    const slashOpen = Boolean(slash && (slashCandidates.length > 0 || templates.length === 0));
+    const mentionOpen = Boolean(mention && mentionCandidates.length > 0);
+    if (!slashOpen && !mentionOpen) {
+      setPopoverPos(null);
+      return;
+    }
+    const place = () => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const rect = ta.getBoundingClientRect();
+      const desired = slashOpen ? 320 : 288;
+      const width = Math.min(desired, window.innerWidth - 16);
+      const estHeight = 280;
+      let top = rect.bottom + 8;
+      if (top + estHeight > window.innerHeight - 8) top = Math.max(8, rect.top - estHeight - 8);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      setPopoverPos({ top, left, width });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [mention, slash, mentionCandidates, slashCandidates, templates.length]);
 
   // Latest per-agent run state derived from loaded orchestration children:
   // busy while any run is non-terminal, needsAuth after a needs_auth error.
@@ -857,42 +820,34 @@ export function RoomDetail({
     [orchByTask],
   );
 
-  useEffect(() => {
-    if (!needApprovals) return;
+  const refreshApprovals = useCallback(() => {
     api
       .get<{ approvals: ApprovalRow[] }>("/approvals?status=pending&per_page=100")
       .then((r) => setApprovals(r.approvals))
       .catch(() => {});
-  }, [needApprovals]);
+  }, []);
 
-  function approvalForChild(c: OrchestrationChild): ApprovalRow | undefined {
-    const byRun = approvals.find((a) => a.resource_type === "run" && a.resource_id === c.run_id);
-    if (byRun) return byRun;
-    return approvals
-      .filter((a) => a.requested_by_agent_id === c.agent_id)
-      .sort((x, y) => y.created_at.localeCompare(x.created_at))[0];
+  useEffect(() => {
+    if (needApprovals) refreshApprovals();
+  }, [needApprovals, refreshApprovals]);
+
+  async function retryFailedRuns(taskId: string) {
+    const orch = orchByTask[taskId];
+    if (!orch) return;
+    const failed = orch.children.filter((c) => c.status === "failed" || c.status === "cancelled");
+    if (failed.length === 0) return;
+    const results = await Promise.allSettled(failed.map((c) => api.post(`/runs/${c.run_id}/retry`, {})));
+    const ok = results.filter((r) => r.status === "fulfilled").length;
+    setNotice(ok > 0 ? `${ok} run diulangi. Hasilnya akan muncul di percakapan bila berhasil.` : "Gagal mengulangi run.");
+    void fetchOrchestrations([taskId]);
   }
 
-  async function decideApproval(appr: ApprovalRow, decision: "approved" | "rejected", taskId: string) {
-    try {
-      await api.patch(`/approvals/${appr.id}`, { decision });
-      setApprovals((prev) => prev.filter((a) => a.id !== appr.id));
-      setNotice(decision === "approved" ? "Approval disetujui. Run dilanjutkan." : "Approval ditolak. Run dibatalkan.");
-      void fetchOrchestrations([taskId]);
-    } catch (e) {
-      setSendError(e instanceof Error ? e.message : "Gagal memutuskan approval");
+  const pendingApprovalTaskId = useMemo(() => {
+    for (const [tid, o] of Object.entries(orchByTask)) {
+      if (o.children.some((c) => approvals.some((a) => a.resource_type === "run" && a.resource_id === c.run_id))) return tid;
     }
-  }
-
-  async function retryRun(child: OrchestrationChild, taskId: string) {
-    try {
-      await api.post(`/runs/${child.run_id}/retry`, {});
-      setNotice("Run diulangi. Hasil baru akan muncul di kartu ini.");
-      void fetchOrchestrations([taskId]);
-    } catch (e) {
-      setSendError(e instanceof Error ? e.message : "Gagal mengulangi run");
-    }
-  }
+    return null;
+  }, [orchByTask, approvals]);
 
   // Pin appends a snippet to the room brief (shared context), mirroring
   // the reference append-to-shared-context action. Settings are replaced
@@ -999,9 +954,6 @@ export function RoomDetail({
         <aside className="hidden min-h-0 lg:flex lg:flex-col">
           <Card className="flex h-full min-h-0 flex-col p-0">
             <div className="shrink-0 border-b border-border p-3">
-              <Button className="mb-3 w-full" onClick={() => navigate("/rooms/new")}>
-                <Plus className="h-4 w-4" /> Buat Room
-              </Button>
               <div className="flex items-center gap-2 rounded-full border border-border bg-surface-low px-3 py-2">
                 <Search className="h-3.5 w-3.5 shrink-0 text-text-muted" />
                 <input
@@ -1230,6 +1182,7 @@ export function RoomDetail({
                                 onRelay={m.sender_type === "agent" && m.sender_agent_id && !archived
                                   ? () => setRelayFor({ message: m, senderAgentId: m.sender_agent_id!, sourceText: m.content, initialBody: "" })
                                   : undefined}
+                                roleByAgent={memberRoleByAgent}
                                 onRelayRun={archived ? undefined : (child) =>
                                   setRelayFor({
                                     message: m,
@@ -1237,9 +1190,7 @@ export function RoomDetail({
                                     sourceText: child.result_summary ?? m.content,
                                     initialBody: child.result_summary ?? "",
                                   })}
-                                onRetryRun={archived ? undefined : (child) => void retryRun(child, taskId ?? "")}
-                                getApproval={approvalForChild}
-                                onDecideApproval={taskId ? (appr, decision) => void decideApproval(appr, decision, taskId) : undefined}
+                                onRetryTask={taskId && !archived ? () => void retryFailedRuns(taskId) : undefined}
                                 onOrchestration={taskId ? (tid) => setOrchestrationTaskId(tid) : undefined}
                               />
                             </Fragment>
@@ -1251,6 +1202,21 @@ export function RoomDetail({
                 </div>
 
                 <div className="max-h-[50dvh] shrink-0 overflow-y-auto border-t border-border bg-surface px-3 py-3 lg:px-4">
+                  {approvals.length > 0 && pendingApprovalTaskId && (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-[13px] text-text">
+                      <span>
+                        <strong className="font-semibold text-warning">{approvals.length} approval menunggu keputusan.</strong>{" "}
+                        Run terkait berhenti sampai diputuskan.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setOrchestrationTaskId(pendingApprovalTaskId)}
+                        className="cursor-pointer rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                      >
+                        Tinjau approval
+                      </button>
+                    </div>
+                  )}
                   {replyTo && (
                     <div className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-surface-muted px-3 py-2 text-[13px] text-text-muted">
                       <span className="min-w-0 truncate">
@@ -1280,74 +1246,24 @@ export function RoomDetail({
                       ))}
                     </div>
                   )}
-                  {activeMembers.length > 0 && (
-                    <div className="mb-2 flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto pr-1">
-                      <span className="shrink-0 text-[11px] font-medium text-text-muted">Kirim ke:</span>
-                      {activeMembers.map((mem) => {
-                        const a = names.get(mem.agent_id);
-                        const orderIdx = targetIds.indexOf(mem.agent_id);
-                        const on = orderIdx >= 0;
-                        const wf = workflowModeOf(room);
-                        return (
-                          <button
-                            key={mem.agent_id}
-                            type="button"
-                            onClick={() => toggleTarget(mem.agent_id)}
-                            disabled={archived}
-                            aria-pressed={on}
-                            className={`cursor-pointer rounded-md border px-2.5 py-1 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 ${
-                              on ? "border-brand-700/40 bg-brand-50 text-brand-800" : "border-border bg-surface-low text-text-muted hover:bg-surface-muted hover:text-text"
-                            }`}
-                          >
-                            {wf === "sequential_review" && on ? `${orderIdx + 1}·` : ""}@{a?.slug ?? mem.agent_id.slice(0, 8)}
-                          </button>
-                        );
-                      })}
-                      {targetIds.length > 0 && (
-                        <button type="button" onClick={() => setTargetIds([])} className="cursor-pointer text-[12px] font-semibold text-brand-800 hover:underline">
-                          Semua
-                        </button>
-                      )}
-                      {roleGroups.length > 0 && (
-                        <>
-                          <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
-                          {roleGroups.map((g) => (
-                            <button
-                              key={g.key}
-                              type="button"
-                              onClick={() => toggleAutoRole(g.key)}
-                              disabled={archived}
-                              aria-pressed={autoRole === g.key}
-                              title="Satu agent dengan role ini yang kuota akunnya paling rendah"
-                              className={`cursor-pointer rounded-md border border-dashed px-2.5 py-1 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 ${
-                                autoRole === g.key ? "border-brand-700/40 bg-brand-50 text-brand-800" : "border-border bg-surface-low text-text-muted hover:bg-surface-muted hover:text-text"
-                              }`}
-                            >
-                              Auto · {g.display}
-                            </button>
-                          ))}
-                        </>
-                      )}
-                      <span className="ml-auto flex shrink-0 items-center gap-3 pl-2">
-                        <button
-                          type="button"
-                          onClick={insertMentionAtCaret}
-                          disabled={archived}
-                          className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-semibold text-brand-800 transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          <AtSign className="h-3.5 w-3.5" aria-hidden="true" /> Mention Agent
-                        </button>
-                        <button
-                          type="button"
-                          onClick={insertSlashAtCaret}
-                          disabled={archived}
-                          className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-semibold text-brand-800 transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          <Command className="h-3.5 w-3.5" aria-hidden="true" /> Template
-                        </button>
-                      </span>
-                    </div>
-                  )}
+                  <div className="mb-2 flex items-center justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={insertMentionAtCaret}
+                      disabled={archived}
+                      className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-semibold text-brand-800 transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <AtSign className="h-3.5 w-3.5" aria-hidden="true" /> Mention Agent
+                    </button>
+                    <button
+                      type="button"
+                      onClick={insertSlashAtCaret}
+                      disabled={archived}
+                      className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-semibold text-brand-800 transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Command className="h-3.5 w-3.5" aria-hidden="true" /> Template
+                    </button>
+                  </div>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1372,69 +1288,6 @@ export function RoomDetail({
                       <Paperclip className="h-4 w-4" aria-hidden="true" />
                     </button>
                     <div className="relative min-w-[160px] flex-1">
-                    {mention && mentionCandidates.length > 0 && (
-                      <div
-                        className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-72 max-w-[90vw] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-popover"
-                        role="listbox"
-                        aria-label="Pilih agent yang disebut"
-                      >
-                        {mentionCandidates.map((c, i) => (
-                          <button
-                            key={c.token}
-                            type="button"
-                            role="option"
-                            aria-selected={i === mentionIdx}
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              applyMention(c);
-                            }}
-                            onMouseEnter={() => setMentionIdx(i)}
-                            className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] ${i === mentionIdx ? "bg-brand-50" : "hover:bg-surface-muted"}`}
-                          >
-                            <span className="font-bold text-brand-800">{c.label}</span>
-                            <span className="truncate text-text-muted">{c.sub}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {slash && (slashCandidates.length > 0 || templates.length === 0) && (
-                      <div
-                        className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-80 max-w-[90vw] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-popover"
-                        role="listbox"
-                        aria-label="Pilih template prompt"
-                      >
-                        {slashCandidates.map((t, i) => (
-                          <button
-                            key={t.shortcut}
-                            type="button"
-                            role="option"
-                            aria-selected={i === slashIdx}
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              applySlash(t);
-                            }}
-                            onMouseEnter={() => setSlashIdx(i)}
-                            className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] ${i === slashIdx ? "bg-brand-50" : "hover:bg-surface-muted"}`}
-                          >
-                            <span className="shrink-0 font-bold text-brand-800">/{t.shortcut}</span>
-                            <span className="truncate text-text-muted">{t.title}</span>
-                          </button>
-                        ))}
-                        {slashCandidates.length === 0 && (
-                          <p className="px-2.5 py-2 text-[12px] text-text-muted">Tidak ada template yang cocok.</p>
-                        )}
-                        <button
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setTemplatesOpen(true);
-                          }}
-                          className="mt-1 w-full cursor-pointer rounded-lg border-t border-border px-2.5 py-2 text-left text-[12px] font-semibold text-brand-800 hover:bg-brand-50"
-                        >
-                          Kelola template…
-                        </button>
-                      </div>
-                    )}
                     <textarea
                       ref={textareaRef}
                       value={draft}
@@ -1526,6 +1379,75 @@ export function RoomDetail({
                     </Button>
                   </div>
                   <p className="mt-1.5 text-[12px] leading-snug text-text-muted">{composerHint()}</p>
+                  {mention && mentionCandidates.length > 0 && popoverPos &&
+                    createPortal(
+                      <div
+                        className="fixed z-[70] max-h-64 overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-popover"
+                        style={popoverPos}
+                        role="listbox"
+                        aria-label="Pilih agent yang disebut"
+                      >
+                        {mentionCandidates.map((c, i) => (
+                          <button
+                            key={c.token}
+                            type="button"
+                            role="option"
+                            aria-selected={i === mentionIdx}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyMention(c);
+                            }}
+                            onMouseEnter={() => setMentionIdx(i)}
+                            className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] ${i === mentionIdx ? "bg-brand-50" : "hover:bg-surface-muted"}`}
+                          >
+                            <span className="font-bold text-brand-800">{c.label}</span>
+                            <span className="truncate text-text-muted">{c.sub}</span>
+                          </button>
+                        ))}
+                      </div>,
+                      document.body,
+                    )}
+                  {slash && (slashCandidates.length > 0 || templates.length === 0) && popoverPos &&
+                    createPortal(
+                      <div
+                        className="fixed z-[70] max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-popover"
+                        style={popoverPos}
+                        role="listbox"
+                        aria-label="Pilih template prompt"
+                      >
+                        {slashCandidates.map((t, i) => (
+                          <button
+                            key={t.shortcut}
+                            type="button"
+                            role="option"
+                            aria-selected={i === slashIdx}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applySlash(t);
+                            }}
+                            onMouseEnter={() => setSlashIdx(i)}
+                            className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] ${i === slashIdx ? "bg-brand-50" : "hover:bg-surface-muted"}`}
+                          >
+                            <span className="shrink-0 font-bold text-brand-800">/{t.shortcut}</span>
+                            <span className="truncate text-text-muted">{t.title}</span>
+                          </button>
+                        ))}
+                        {slashCandidates.length === 0 && (
+                          <p className="px-2.5 py-2 text-[12px] text-text-muted">Tidak ada template yang cocok.</p>
+                        )}
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setTemplatesOpen(true);
+                          }}
+                          className="mt-1 w-full cursor-pointer rounded-lg border-t border-border px-2.5 py-2 text-left text-[12px] font-semibold text-brand-800 hover:bg-brand-50"
+                        >
+                          Kelola template…
+                        </button>
+                      </div>,
+                      document.body,
+                    )}
                   {room.status === "paused" && (
                     <p className="mt-2 text-[12px] text-text-muted">Room sedang dijeda, tetapi pesan tetap dapat dikirim.</p>
                   )}
@@ -1666,7 +1588,14 @@ export function RoomDetail({
         />
       )}
       {orchestrationTaskId && (
-        <OrchestrationModal taskId={orchestrationTaskId} onClose={() => setOrchestrationTaskId(null)} />
+        <OrchestrationModal
+          taskId={orchestrationTaskId}
+          onClose={() => setOrchestrationTaskId(null)}
+          onChanged={() => {
+            void fetchOrchestrations([orchestrationTaskId]);
+            refreshApprovals();
+          }}
+        />
       )}
       <TemplatesModal
         open={templatesOpen}
@@ -1894,10 +1823,9 @@ function MessageBubble({
   pinDisabled,
   onRelay,
   onRelayRun,
-  onRetryRun,
-  getApproval,
-  onDecideApproval,
+  onRetryTask,
   onOrchestration,
+  roleByAgent,
 }: {
   message: RoomMessage;
   senderLabel: string;
@@ -1911,14 +1839,12 @@ function MessageBubble({
   pinDisabled?: boolean;
   onRelay?: () => void;
   onRelayRun?: (child: OrchestrationChild) => void;
-  onRetryRun?: (child: OrchestrationChild) => void;
-  getApproval?: (child: OrchestrationChild) => ApprovalRow | undefined;
-  onDecideApproval?: (appr: ApprovalRow, decision: "approved" | "rejected") => void;
+  onRetryTask?: () => void;
   onOrchestration?: (taskId: string) => void;
+  roleByAgent?: Map<string, string>;
 }) {
-  const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
-  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [retryBusy, setRetryBusy] = useState(false);
   const isUser = m.sender_type === "user";
 
   async function copyText(text: string) {
@@ -1931,20 +1857,54 @@ function MessageBubble({
     }
   }
 
-  function decide(appr: ApprovalRow, decision: "approved" | "rejected") {
-    if (!onDecideApproval) return;
-    setDecidingId(appr.id);
-    onDecideApproval(appr, decision);
-    window.setTimeout(() => setDecidingId(null), 1500);
-  }
   const attachments = attachmentsOf(m);
   const targets = metaStrings(m, "mentioned_agent_ids");
   const unresolved = metaStrings(m, "mention_unresolved");
   const taskId = metaString(m, "task_id");
+  const failedChildren = (orchestration?.children ?? []).filter((c) => c.status === "failed" || c.status === "cancelled").length;
+  const showRetry = isUser && Boolean(taskId) && failedChildren > 0 && Boolean(onRetryTask);
   const intent = metaString(m, "intent");
   const statusLabel = MESSAGE_STATUS_LABEL[m.status];
 
+  // Successful child results read as ordinary agent replies in the
+  // conversation; queued/running/failed/waiting runs stay in the
+  // Aktivitas tab and the orchestration modal.
+  const replies = (orchestration?.children ?? [])
+    .filter((c): c is OrchestrationChild & { result_summary: string } => c.status === "succeeded" && Boolean(c.result_summary))
+    .map((c) => (
+      <div key={c.run_id} className="mt-3 flex justify-start">
+        <div className="max-w-[85%] sm:max-w-[75%]">
+          <div className="flex items-center gap-2 px-1">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-brand-100 text-[13px] font-bold text-brand-800">
+              {c.agent_name.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="text-[13px] font-semibold text-text">{c.agent_name}</span>
+            {roleByAgent?.get(c.agent_id) && (
+              <span className="rounded-sm border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                {roleByAgent.get(c.agent_id)}
+              </span>
+            )}
+          </div>
+          <div className="mt-1.5 rounded-lg border border-border bg-surface px-4 py-3 text-sm leading-relaxed text-text shadow-card">
+            <p className="whitespace-pre-wrap break-words">{renderTextWithMentions(c.result_summary, mentionTokens, false)}</p>
+          </div>
+          {onRelayRun && (
+            <div className="mt-1.5 flex items-center gap-1.5 px-1">
+              <button
+                type="button"
+                onClick={() => onRelayRun(c)}
+                className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+              >
+                Teruskan hasil
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    ));
+
   return (
+    <>
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
       <div className="max-w-[85%] sm:max-w-[75%]">
         <div className={`flex items-center gap-2 px-1 ${isUser ? "flex-row-reverse" : ""}`}>
@@ -2000,7 +1960,22 @@ function MessageBubble({
               {statusLabel}
             </span>
           )}
-          {isUser && targets.length > 0 && (
+          {showRetry ? (
+            <button
+              type="button"
+              aria-label="Ulangi pengiriman"
+              title="Ulangi run yang gagal"
+              disabled={retryBusy}
+              onClick={() => {
+                setRetryBusy(true);
+                onRetryTask?.();
+                window.setTimeout(() => setRetryBusy(false), 2500);
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-sm bg-danger/10 px-2 py-0.5 text-[11px] font-semibold text-danger transition-colors hover:bg-danger/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" /> {retryBusy ? "Mengulangi…" : "Ulangi"}
+            </button>
+          ) : isUser && targets.length > 0 && (
             <span className="rounded-sm bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-text-muted">
               Ke {targets.length} agent
             </span>
@@ -2033,99 +2008,11 @@ function MessageBubble({
           )}
         </div>
 
-        {orchestration && orchestration.children.length > 0 && (
-          <div className="mt-2 space-y-2 pl-2 sm:pl-8">
-            {orchestration.children.map((c) => {
-              const appr = getApproval?.(c);
-              const needsAuth = c.error_code === "needs_auth";
-              return (
-                <div key={c.run_id} className="rounded-xl border border-border bg-surface px-3.5 py-2.5 text-text">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-100 text-[10px] font-bold text-brand-800">
-                      {c.agent_name.slice(0, 1).toUpperCase()}
-                    </span>
-                    <span className="text-[12px] font-bold">{c.agent_name}</span>
-                    <span className="text-[11px] text-text-muted">run #{c.run_no}</span>
-                    <span className="ml-auto flex items-center gap-1.5">
-                      <StatusPill status={c.status} />
-                      {c.status === "failed" && onRetryRun && (
-                        <button type="button" onClick={() => onRetryRun(c)} className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
-                          <RotateCcw className="h-3 w-3" /> Ulangi
-                        </button>
-                      )}
-                      {onRelayRun && (
-                        <button type="button" onClick={() => onRelayRun(c)} className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
-                          Teruskan hasil
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                  {c.result_summary ? (
-                    <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed">
-                      {renderTextWithMentions(c.result_summary, mentionTokens, false)}
-                    </p>
-                  ) : needsAuth ? (
-                    <div className="mt-1.5 rounded-lg bg-warning/10 px-3 py-2 text-[13px] text-warning">
-                      <span className="font-semibold">Sesi akun agent ini perlu login ulang.</span>{" "}
-                      Koneksikan ulang cookie akunnya, lalu ulangi run.
-                      <span className="mt-1.5 flex flex-wrap gap-2">
-                        <button type="button" onClick={() => navigate("/accounts")} className="cursor-pointer rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
-                          Reconnect di Multi Account
-                        </button>
-                        {onRetryRun && (
-                          <button type="button" onClick={() => onRetryRun(c)} className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
-                            <RotateCcw className="h-3 w-3" /> Ulangi
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                  ) : c.error_code ? (
-                    <p className="mt-1.5 text-[13px] font-semibold text-danger">Gagal: {c.error_code}</p>
-                  ) : c.status === "waiting_approval" ? (
-                    appr ? (
-                      <div className="mt-1.5 rounded-lg bg-warning/10 px-3 py-2 text-[13px] text-text">
-                        <p className="font-semibold text-warning">Menunggu approval</p>
-                        <p className="mt-0.5">{appr.action_summary}</p>
-                        <p className="mt-0.5 text-[12px] text-text-muted">
-                          Risiko: {appr.risk_level}
-                          {appr.expires_at ? ` · kedaluwarsa ${dividerLabel(appr.expires_at)}` : ""}
-                        </p>
-                        {onDecideApproval && (
-                          <span className="mt-2 flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              disabled={decidingId === appr.id}
-                              onClick={() => decide(appr, "approved")}
-                              className="cursor-pointer rounded-md bg-brand-700 px-3 py-1.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              Setujui
-                            </button>
-                            <button
-                              type="button"
-                              disabled={decidingId === appr.id}
-                              onClick={() => decide(appr, "rejected")}
-                              className="cursor-pointer rounded-md border border-danger/40 px-3 py-1.5 text-[12px] font-semibold text-danger transition-colors hover:bg-danger/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              Tolak
-                            </button>
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <p className="mt-1.5 text-[13px] text-text-muted">Menunggu approval…</p>
-                    )
-                  ) : (
-                    <p className="mt-1.5 text-[13px] text-text-muted">
-                      {c.status === "queued" ? "Antre dieksekusi…" : "Sedang berjalan…"}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+        {/* Run process state stays out of the stream (Aktivitas tab and the orchestration modal); successful results render below as replies. */}
       </div>
     </div>
+    {replies}
+    </>
   );
 }
 
@@ -2532,16 +2419,78 @@ function RelayModal({
   );
 }
 
-function OrchestrationModal({ taskId, onClose }: { taskId: string; onClose: () => void }) {
-  const [data, setData] = useState<Orchestration | null>(null);
-  const [error, setError] = useState("");
+function humanErrorText(code: string): string {
+  if (code === "provider_unavailable") return "Gateway Muse tidak tersedia (lease VM gagal). Coba ulangi beberapa saat lagi.";
+  if (code === "gateway_error") return "Gateway Muse menolak dengan kesalahan permanen. Periksa kembali koneksi akun di Multi Account.";
+  if (code === "unsupported_cvm") return "Akun memakai VM confidential yang belum didukung jalur eksekusi ini.";
+  if (code === "noise_disabled") return "Transport chat gateway nonaktif di server ini.";
+  if (code === "run_timeout") return "Run melewati batas waktu eksekusi.";
+  return `Gagal: ${code}`;
+}
 
-  useEffect(() => {
+function OrchestrationModal({ taskId, onClose, onChanged }: { taskId: string; onClose: () => void; onChanged?: () => void }) {
+  const navigate = useNavigate();
+  const [data, setData] = useState<Orchestration | null>(null);
+  const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = useCallback(() => {
     api
       .get<Orchestration>(`/tasks/${taskId}/orchestration`)
       .then(setData)
       .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat orkestrasi"));
+    api
+      .get<{ approvals: ApprovalRow[] }>("/approvals?status=pending&per_page=100")
+      .then((r) => setApprovals(r.approvals))
+      .catch(() => {});
   }, [taskId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  function approvalFor(c: OrchestrationChild): ApprovalRow | undefined {
+    return (
+      approvals.find((a) => a.resource_type === "run" && a.resource_id === c.run_id) ??
+      approvals
+        .filter((a) => a.requested_by_agent_id === c.agent_id)
+        .sort((x, y) => y.created_at.localeCompare(x.created_at))[0]
+    );
+  }
+
+  async function decide(appr: ApprovalRow, decision: "approved" | "rejected") {
+    setBusyId(appr.id);
+    setNote("");
+    setError("");
+    try {
+      await api.patch(`/approvals/${appr.id}`, { decision });
+      setNote(decision === "approved" ? "Approval disetujui. Run dilanjutkan." : "Approval ditolak. Run dibatalkan.");
+      load();
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal memutuskan approval");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function retry(c: OrchestrationChild) {
+    setBusyId(c.run_id);
+    setNote("");
+    setError("");
+    try {
+      await api.post(`/runs/${c.run_id}/retry`, {});
+      setNote("Run diulangi. Hasilnya akan muncul di percakapan bila berhasil.");
+      load();
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal mengulangi run");
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   return (
     <Modal open title="Orkestrasi Tugas" onClose={onClose}>
@@ -2559,6 +2508,7 @@ function OrchestrationModal({ taskId, onClose }: { taskId: string; onClose: () =
               {data.all_terminal ? "Semua run selesai" : "Masih berjalan"}
             </span>
           </div>
+          {note && <p className="rounded-md bg-brand-50 px-3 py-2 text-[13px] text-brand-900">{note}</p>}
           {Object.keys(data.summary).length > 0 && (
             <dl className="space-y-1 text-[13px]">
               {Object.entries(data.summary).map(([k, v]) => (
@@ -2570,17 +2520,89 @@ function OrchestrationModal({ taskId, onClose }: { taskId: string; onClose: () =
             </dl>
           )}
           <ol className="space-y-2">
-            {data.children.map((c) => (
-              <li key={c.run_id} className="rounded-lg border border-border px-3.5 py-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[13px] font-bold text-text">{c.agent_name}</span>
-                  <span className="text-[11px] text-text-muted">run #{c.run_no}</span>
-                  <span className="ml-auto"><StatusPill status={c.status} /></span>
-                </div>
-                {c.result_summary && <p className="mt-1 line-clamp-3 text-[12px] text-text-muted">{c.result_summary}</p>}
-                {c.error_code && <p className="mt-1 text-[12px] font-semibold text-danger">{c.error_code}</p>}
-              </li>
-            ))}
+            {data.children.map((c) => {
+              const appr = c.status === "waiting_approval" ? approvalFor(c) : undefined;
+              const needsAuth = c.error_code === "needs_auth";
+              return (
+                <li key={c.run_id} className="rounded-lg border border-border px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13px] font-bold text-text">{c.agent_name}</span>
+                    <span className="text-[11px] text-text-muted">run #{c.run_no}</span>
+                    <span className="ml-auto"><StatusPill status={c.status} /></span>
+                  </div>
+                  {c.result_summary && <p className="mt-1 line-clamp-3 text-[12px] text-text-muted">{c.result_summary}</p>}
+                  {needsAuth && (
+                    <div className="mt-1.5 rounded-md bg-warning/10 px-3 py-2 text-[12px] text-warning">
+                      <span className="font-semibold">Sesi akun agent ini perlu login ulang.</span> Koneksikan ulang cookie
+                      akunnya di Multi Account, lalu ulangi run.
+                      <span className="mt-1.5 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { onClose(); navigate("/accounts"); }}
+                          className="cursor-pointer rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                        >
+                          Reconnect di Multi Account
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === c.run_id}
+                          onClick={() => void retry(c)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" /> Ulangi
+                        </button>
+                      </span>
+                    </div>
+                  )}
+                  {!needsAuth && c.error_code && (
+                    <p className="mt-1 flex flex-wrap items-center gap-2 text-[12px] font-semibold text-danger">
+                      <span>{humanErrorText(c.error_code)}</span>
+                      {c.status === "failed" && (
+                        <button
+                          type="button"
+                          disabled={busyId === c.run_id}
+                          onClick={() => void retry(c)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-sm bg-surface px-2 py-0.5 text-[11px] font-semibold text-brand-800 transition-colors hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" /> Ulangi
+                        </button>
+                      )}
+                    </p>
+                  )}
+                  {c.status === "waiting_approval" &&
+                    (appr ? (
+                      <div className="mt-1.5 rounded-md bg-warning/10 px-3 py-2 text-[12px] text-text">
+                        <p className="font-semibold text-warning">Menunggu approval</p>
+                        <p className="mt-0.5">{appr.action_summary}</p>
+                        <p className="mt-0.5 text-[11px] text-text-muted">
+                          Risiko: {appr.risk_level}
+                          {appr.expires_at ? ` · kedaluwarsa ${dividerLabel(appr.expires_at)}` : ""}
+                        </p>
+                        <span className="mt-2 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={busyId === appr.id}
+                            onClick={() => void decide(appr, "approved")}
+                            className="cursor-pointer rounded-md bg-brand-700 px-3 py-1.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            Setujui
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === appr.id}
+                            onClick={() => void decide(appr, "rejected")}
+                            className="cursor-pointer rounded-md border border-danger/40 px-3 py-1.5 text-[12px] font-semibold text-danger transition-colors hover:bg-danger/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            Tolak
+                          </button>
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-[12px] text-text-muted">Menunggu approval…</p>
+                    ))}
+                </li>
+              );
+            })}
             {data.children.length === 0 && <p className="text-[13px] text-text-muted">Belum ada child run pada tugas ini.</p>}
           </ol>
         </div>
