@@ -955,14 +955,16 @@ export function RoomDetail() {
   }
 
   return (
-    <div>
-      <BackLink onClick={() => navigate("/rooms")} />
+    <div className="flex h-[calc(100dvh-6rem)] flex-col sm:h-[calc(100dvh-7rem)]">
+      <div className="shrink-0">
+        <BackLink onClick={() => navigate("/rooms")} />
+      </div>
 
-      <div className="mt-3 grid items-start gap-4 xl:grid-cols-[280px_minmax(0,1fr)_300px] lg:grid-cols-[260px_minmax(0,1fr)]">
+      <div className="mt-3 grid min-h-0 flex-1 items-stretch gap-4 overflow-y-auto lg:overflow-hidden xl:grid-cols-[260px_minmax(0,1fr)_280px] lg:grid-cols-[240px_minmax(0,1fr)]">
         {/* Left rail: room switcher (design 05) */}
-        <aside className="hidden lg:block">
-          <Card className="p-0">
-            <div className="border-b border-border p-3">
+        <aside className="hidden min-h-0 lg:flex lg:flex-col">
+          <Card className="flex h-full min-h-0 flex-col p-0">
+            <div className="shrink-0 border-b border-border p-3">
               <Button className="mb-3 w-full" onClick={() => navigate("/rooms/new")}>
                 <Plus className="h-4 w-4" /> Buat Room
               </Button>
@@ -977,7 +979,7 @@ export function RoomDetail() {
                 />
               </div>
             </div>
-            <div className="max-h-[520px] overflow-y-auto p-2">
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">
               {filteredSwitcher.length === 0 ? (
                 <p className="px-2 py-4 text-[13px] text-text-muted">
                   {switcherQuery.trim() ? "Tidak ada room yang cocok." : "Belum ada room lain."}
@@ -1021,9 +1023,9 @@ export function RoomDetail() {
         </aside>
 
         {/* Center: chat / activity */}
-        <section className="min-w-0">
-          <Card className="p-0">
-            <div className="border-b border-border px-5 pb-3 pt-4">
+        <section className="flex h-[calc(100dvh-9.5rem)] min-w-0 flex-col lg:h-full lg:min-h-0">
+          <Card className="flex h-full min-h-0 flex-col p-0">
+            <div className="shrink-0 border-b border-border px-5 pb-3 pt-4">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-[18px] font-extrabold tracking-tight text-text">{room.name}</h1>
                 <StatusPill status={room.status} />
@@ -1096,7 +1098,7 @@ export function RoomDetail() {
 
             {tab === "chat" ? (
               <>
-                <div ref={scrollRef} className="h-[480px] space-y-4 overflow-y-auto px-5 py-4 lg:h-[520px]" aria-label="Pesan room">
+                <div ref={scrollRef} className="min-h-[120px] flex-1 space-y-4 overflow-y-auto px-5 py-4" aria-label="Pesan room">
                   {chatLoading ? (
                     <p className="py-10 text-center text-sm text-text-muted">Memuat pesan…</p>
                   ) : messages.length === 0 ? (
@@ -1170,7 +1172,7 @@ export function RoomDetail() {
                   )}
                 </div>
 
-                <div className="border-t border-border px-5 py-4">
+                <div className="max-h-[50dvh] shrink-0 overflow-y-auto border-t border-border px-5 py-3">
                   {replyTo && (
                     <div className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-surface-muted px-3 py-2 text-[13px] text-text-muted">
                       <span className="min-w-0 truncate">
@@ -1201,7 +1203,7 @@ export function RoomDetail() {
                     </div>
                   )}
                   {activeMembers.length > 0 && (
-                    <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                    <div className="mb-2 flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto pr-1">
                       <span className="text-[12px] font-semibold text-text-muted">Kirim ke:</span>
                       {activeMembers.map((mem) => {
                         const a = names.get(mem.agent_id);
@@ -1385,7 +1387,7 @@ export function RoomDetail() {
                           void send();
                         }
                       }}
-                      className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="w-full rounded-md border border-border bg-surface px-3.5 py-2 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20 disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -1401,47 +1403,48 @@ export function RoomDetail() {
                         e.target.value = "";
                       }}
                     />
-                    <Button variant="secondary" onClick={() => fileInputRef.current?.click()} disabled={archived || fileBusy} className="h-[46px]">
-                      <Paperclip className="h-4 w-4" aria-hidden="true" /> {fileBusy ? "Mengunggah…" : `Lampiran${pendingFiles.length > 0 ? ` (${pendingFiles.length})` : ""}`}
+                    <Button variant="secondary" ariaLabel="Lampiran" title="Lampiran" onClick={() => fileInputRef.current?.click()} disabled={archived || fileBusy}>
+                      <Paperclip className="h-4 w-4" aria-hidden="true" /> <span className="hidden min-[1440px]:inline">{fileBusy ? "Mengunggah…" : `Lampiran${pendingFiles.length > 0 ? ` (${pendingFiles.length})` : ""}`}</span>
                     </Button>
-                    <Button variant="secondary" onClick={insertMentionAtCaret} disabled={archived} className="h-[46px]">
-                      <AtSign className="h-4 w-4" /> Mention Agent
+                    <Button variant="secondary" ariaLabel="Mention Agent" title="Mention Agent" onClick={insertMentionAtCaret} disabled={archived}>
+                      <AtSign className="h-4 w-4" /> <span className="hidden min-[1440px]:inline">Mention Agent</span>
                     </Button>
-                    <Button variant="secondary" onClick={insertSlashAtCaret} disabled={archived} className="h-[46px]">
-                      <Command className="h-4 w-4" /> Template
+                    <Button variant="secondary" ariaLabel="Template" title="Template" onClick={insertSlashAtCaret} disabled={archived}>
+                      <Command className="h-4 w-4" /> <span className="hidden min-[1440px]:inline">Template</span>
                     </Button>
                     <select
                       aria-label="Mode eksekusi"
                       value={mode}
                       disabled={archived}
                       onChange={(e) => setMode(e.target.value)}
-                      className="h-[46px] cursor-pointer rounded-md border border-border bg-surface px-2 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30 disabled:cursor-not-allowed"
+                      className="h-9 w-[104px] shrink-0 cursor-pointer rounded-md border border-border bg-surface px-2 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30 disabled:cursor-not-allowed"
                     >
                       <option value="">Otomatis</option>
                       <option value="parallel">Paralel</option>
                       <option value="sequential_review">Review berurutan</option>
                       <option value="a2a_relay">A2A relay</option>
                     </select>
-                    <span className="min-w-[180px] flex-1 text-[12px] leading-snug text-text-muted">{composerHint()}</span>
-                    <Button onClick={() => void send()} disabled={archived || (!draft.trim() && pendingFiles.length === 0)} loading={sending}>
+                    <Button onClick={() => void send()} disabled={archived || (!draft.trim() && pendingFiles.length === 0)} loading={sending} className="ml-auto">
                       <Send className="h-4 w-4" /> Kirim
                     </Button>
+                    <span className="order-last w-full text-[12px] leading-snug text-text-muted">{composerHint()}</span>
                   </div>
-                  <p className="mt-2 text-[12px] text-text-muted">
-                    Enter untuk kirim, Shift+Enter baris baru.
-                    {room.status === "paused" && " Room sedang dijeda, tetapi pesan tetap dapat dikirim."}
-                  </p>
+                  {room.status === "paused" && (
+                    <p className="mt-2 text-[12px] text-text-muted">Room sedang dijeda, tetapi pesan tetap dapat dikirim.</p>
+                  )}
                 </div>
               </>
             ) : (
-              <RoomActivity roomId={room.id} />
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                <RoomActivity roomId={room.id} />
+              </div>
             )}
           </Card>
         </section>
 
         {/* Right rail: Info Room (design 05) */}
-        <aside className={`min-w-0 lg:col-span-2 xl:col-span-1 ${infoOpen ? "" : "hidden"} xl:block`}>
-          <Card>
+        <aside className={`min-h-0 min-w-0 lg:col-span-2 xl:col-span-1 ${infoOpen ? "" : "hidden"} xl:block`}>
+          <Card className="h-full overflow-y-auto">
             <h2 className="mb-3 text-[15px] font-bold text-text">Info Room</h2>
             {room.description && <p className="mb-3 text-[13px] text-text-muted">{room.description}</p>}
             <dl className="space-y-2 text-[13px]">
