@@ -258,7 +258,6 @@ export interface AgentVersionFull {
   id: string;
   version_no: number;
   persona_name: string;
-  persona_description?: string;
   system_instruction: string;
   provider_key: string;
   model_key: string;

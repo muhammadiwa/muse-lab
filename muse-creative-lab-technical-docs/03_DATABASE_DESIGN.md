@@ -78,7 +78,7 @@ erDiagram
 
 ### 3.7 `agent_versions`
 - `id uuid PK`, `workspace_id uuid FK`, `agent_id uuid FK`, `version_no int`
-- `persona_name text`, `persona_description text`, `system_instruction text`
+- `persona_name text`, `system_instruction text`
 - `provider_key text`, `model_key text`, `temperature numeric NULL`, `max_output_tokens int NULL`
 - `timeout_seconds int`, `max_concurrency int`, `fallback_policy jsonb`
 - `tool_policy jsonb`, `context_policy jsonb`, `config_hash text`

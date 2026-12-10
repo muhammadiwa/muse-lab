@@ -193,7 +193,6 @@ Keputusan: **semua data (termasuk secret/cookie) tersimpan di PostgreSQL, tanpa 
 | agent_id | uuid | FK NOT NULL |
 | version_no | int | NOT NULL |
 | persona_name | text | NOT NULL |
-| persona_description | text | NULL |
 | system_instruction | text | NOT NULL |
 | provider_key | text | NOT NULL |
 | model_key | text | NOT NULL |

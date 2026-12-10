@@ -861,8 +861,17 @@ Jawaban atas pertanyaan pengguna: teks "System instruction" di detail adalah nil
 Temuan audit:
 
 1. Label tidak konsisten (diperbaiki): tampilan detail memakai label Inggris "System instruction" sementara wizard dan form draft memakai "Instruksi Persona" untuk field yang sama. Label detail kini "Instruksi Persona" dengan kalimat penjelasan asal dan penggunaannya, dan teks bantuan wizard serta draft diperjelas bahwa instruksi ini menjadi system prompt saat agent dijalankan. Eksekusi memang memakai `system_instruction` apa adanya sebagai system prompt (context builder dan jalur eksekusi agent sama-sama mengambil field itu), sedangkan `persona_name`, `persona_description`, dan `description` tidak pernah masuk prompt.
-2. `persona_description` adalah field mati: diterima dan dikembalikan DTO serta ikut dalam `config_hash`, tetapi tidak pernah diisi FE, tidak pernah ditampilkan, tidak pernah dipakai prompt, dan NULL pada seluruh agent produksi. Keputusan audit: dipertahankan di skema dan API demi kompatibilitas, tidak disurface ke UI, dan dinyatakan reserved sampai ada keputusan migrasi untuk menghapus atau memakainya. UI tidak boleh menambahkan input untuk field ini tanpa semantik dan konsumsi nyata.
+2. `persona_description` adalah field mati: diterima dan dikembalikan DTO serta ikut dalam `config_hash`, tetapi tidak pernah diisi FE, tidak pernah ditampilkan, tidak pernah dipakai prompt, dan NULL pada seluruh agent produksi. Keputusan lanjutan pemilik (lihat §12.23): kolom dihapus total lewat migrasi 0023, bukan dipertahankan.
 3. Celah dokumen: FINAL_API_SPECIFICATION bagian 2.5 menjanjikan `GET /personas` sebagai agregat persona dari versi aktif, tetapi endpoint itu tidak ada di backend dan tidak ada konsumen FE untuknya. Dicatat sebagai utang dokumentasi yang tertunda, bukan diam-diam diimplementasikan tanpa kebutuhan nyata.
 4. Yang sudah benar dan tidak diubah: `description` agent adalah katalog teks pendek (tampil di kartu daftar dan bisa diedit di detail), `persona_name` otomatis mengikuti nama agent sesuai keputusan UX sebelumnya (pengguna secara eksplisit menolak nama persona terpisah), dan perubahan instruksi selalu lewat versi draft baru lalu publish, bukan edit di tempat.
 
 Verifikasi: build frontend hijau setelah perubahan label, pencarian kode memastikan tidak ada sisa label lama, dan nilai aktual kesepuluh agent produksi diperiksa langsung di DB dev. Tidak ada perubahan skema, DTO, atau perilaku eksekusi pada audit ini.
+
+### 12.23 Penghapusan kolom persona_description (2026-12-10)
+
+Menindaklanjuti audit §12.22 atas keputusan pemilik, kolom `persona_description` pada `agent_versions` dihapus total:
+
+- Migrasi baru `0023_drop_persona_description.sql` menjatuhkan kolom tersebut (Down mengembalikan kolom `text` nullable). Migrasi historis 0010 tidak diubah karena sudah terapan di semua database.
+- Seluruh jejak field dihapus dari domain, repository postgres (insert dan select), usecase (input create version dan clone), DTO request/response HTTP, tipe FE `AgentVersionFull`, dan test hash konfigurasi. Melepas field ini dari input `config_hash` membuat hash yang dihitung ulang berbeda dari hash tersimpan sebelum migrasi; efeknya terbatas pada dedup konfigurasi yang melewatkan satu kali, bukan kerusakan data karena versi bersifat immutable.
+- Dua dokumen desain basis data (FINAL_DATABASE_DESIGN dan dokumen teknis 03) diperbarui agar tidak lagi mencantumkan kolomnya.
+- Migrasi 0023 terapan dan terverifikasi di DB dev `muse_lab` dan DB test `muse_lab_test`: kolom tidak ada lagi di kedua database dan baris versinya tercatat di `schema_migrations`.
