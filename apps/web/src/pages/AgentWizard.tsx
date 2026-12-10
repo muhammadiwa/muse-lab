@@ -296,7 +296,7 @@ export function AgentWizard() {
               )}
               <div>
                 <label htmlFor="wiz-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">Instruksi Persona</label>
-                <p className="mb-1.5 text-[12px] text-text-muted">Instruksi ini menjadi persona agent. Nama persona mengikuti nama agent.</p>
+                <p className="mb-1.5 text-[12px] text-text-muted">Instruksi ini menjadi system prompt saat agent dijalankan. Nama persona mengikuti nama agent.</p>
                 <textarea id="wiz-instruction" value={instruction}
                   onChange={(e) => { setInstruction(e.target.value); setErrors((p) => ({ ...p, instruction: undefined })); }}
                   rows={6} placeholder="Kamu adalah coordinator yang mendelegasikan tugas ke agent lain dan memeriksa hasilnya sebelum melapor."

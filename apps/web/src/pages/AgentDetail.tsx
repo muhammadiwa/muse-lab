@@ -362,7 +362,8 @@ export function AgentDetail() {
                 <p><span className="text-text-muted">Max output tokens:</span> <span className="font-semibold text-text">{fullVersion.max_output_tokens ?? "—"}</span></p>
                 <p><span className="text-text-muted">Timeout:</span> <span className="font-semibold text-text">{fullVersion.timeout_seconds}s</span></p>
                 <div>
-                  <p className="text-text-muted">System instruction:</p>
+                  <p className="text-text-muted">Instruksi Persona:</p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-text-muted">Teks ini menjadi system prompt saat agent dijalankan. Diisi saat agent dibuat atau lewat draft versi baru.</p>
                   <pre className="mt-1 max-h-44 overflow-auto whitespace-pre-wrap rounded-md bg-surface p-2.5 text-[12px] text-text">{fullVersion.system_instruction}</pre>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
@@ -402,7 +403,7 @@ export function AgentDetail() {
             }}>
               <div>
                 <label htmlFor="draft-instruction" className="mb-0.5 block text-[13px] font-semibold text-text">Instruksi Persona</label>
-                <p className="mb-1.5 text-[12px] text-text-muted">Nama persona mengikuti nama agent ({agent?.display_name ?? "—"}). Versi baru selalu berjalan lewat provider muse pada akun terikat.</p>
+                <p className="mb-1.5 text-[12px] text-text-muted">Nama persona mengikuti nama agent ({agent?.display_name ?? "—"}). Instruksi ini menjadi system prompt versi baru saat dijalankan lewat provider muse pada akun terikat.</p>
                 <textarea id="draft-instruction" value={draftInstruction} onChange={(e) => setDraftInstruction(e.target.value)} rows={5}
                   className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
               </div>
