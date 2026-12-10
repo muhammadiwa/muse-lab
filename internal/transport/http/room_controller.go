@@ -105,6 +105,7 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		resp := toRoomResponse(&list[i])
 		if members, merr := s.runtime.ListRoomMembers(r.Context(), ws, list[i].ID); merr == nil {
+			resp.Members = toRoomMemberResponses(members)
 			for _, m := range members {
 				if m.IsActive {
 					resp.MemberCount++
