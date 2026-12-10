@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, AtSign, BookOpen, Command, Copy, Download, FileText, Paperclip, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, SlidersHorizontal, UserPlus, Users, X } from "lucide-react";
+import { ArrowLeft, AtSign, BookOpen, Command, Copy, Download, FileText, MessagesSquare, Paperclip, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, SlidersHorizontal, UserPlus, Users, X } from "lucide-react";
 import {
   api, type Agent, type ApprovalRow, type Orchestration, type OrchestrationChild, type PaginationMeta, type RelayResult,
   type Room, type RoomAttachment, type RoomFileUpload, type RoomMessage, type RoomSharedSkill, type RunEventRow,
@@ -237,8 +237,19 @@ function parseSharedSkillsSetting(settings: Record<string, unknown> | undefined)
 
 const ONLINE = new Set(["ready", "idle", "busy"]);
 
-export function RoomDetail() {
-  const { roomId } = useParams<{ roomId: string }>();
+export function RoomDetail({
+  roomId: roomIdProp,
+  embedded = false,
+  onRoomChange,
+  onRoomArchived,
+}: {
+  roomId?: string;
+  embedded?: boolean;
+  onRoomChange?: (id: string) => void;
+  onRoomArchived?: () => void;
+} = {}) {
+  const params = useParams<{ roomId?: string }>();
+  const roomId = roomIdProp ?? params.roomId;
   const { workspace, user } = useSession();
   const navigate = useNavigate();
 
@@ -964,12 +975,26 @@ export function RoomDetail() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-6rem)] flex-col sm:h-[calc(100dvh-7rem)]">
-      <div className="shrink-0">
-        <BackLink onClick={() => navigate("/rooms")} />
-      </div>
+    <div className={embedded ? "flex min-h-0 flex-1 flex-col" : "flex h-[calc(100dvh-6rem)] flex-col sm:h-[calc(100dvh-7rem)]"}>
+      {!embedded && (
+        <div className="shrink-0">
+          <BackLink onClick={() => navigate("/rooms")} />
+        </div>
+      )}
+      {embedded && (
+        <select
+          aria-label="Pilih room"
+          value={roomId ?? ""}
+          onChange={(e) => onRoomChange?.(e.target.value)}
+          className="mb-3 h-[42px] shrink-0 cursor-pointer rounded-md border border-border bg-surface px-3 text-[13px] font-semibold text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20 lg:hidden"
+        >
+          {switcherRooms.map((r) => (
+            <option key={r.id} value={r.id}>{r.name}</option>
+          ))}
+        </select>
+      )}
 
-      <div className="mt-3 grid min-h-0 flex-1 items-stretch gap-4 overflow-y-auto lg:overflow-hidden xl:grid-cols-[260px_minmax(0,1fr)_280px] lg:grid-cols-[240px_minmax(0,1fr)]">
+      <div className={`${embedded ? "grid-rows-[minmax(0,1fr)]" : "mt-3"} grid min-h-0 flex-1 items-stretch gap-4 overflow-y-auto lg:overflow-hidden xl:grid-cols-[260px_minmax(0,1fr)_280px] lg:grid-cols-[240px_minmax(0,1fr)]`}>
         {/* Left rail: room switcher (design 05) */}
         <aside className="hidden min-h-0 lg:flex lg:flex-col">
           <Card className="flex h-full min-h-0 flex-col p-0">
@@ -998,7 +1023,11 @@ export function RoomDetail() {
                   <button
                     key={r.id}
                     type="button"
-                    onClick={() => r.id !== roomId && navigate(`/rooms/${r.id}`)}
+                    onClick={() => {
+                      if (r.id === roomId) return;
+                      if (embedded && onRoomChange) onRoomChange(r.id);
+                      else navigate(`/rooms/${r.id}`);
+                    }}
                     aria-current={r.id === roomId ? "true" : undefined}
                     className={`mb-1 w-full cursor-pointer rounded-md border px-3 py-3 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${
                       r.id === roomId
@@ -1031,7 +1060,7 @@ export function RoomDetail() {
         </aside>
 
         {/* Center: chat / activity */}
-        <section className="flex h-[calc(100dvh-9.5rem)] min-w-0 flex-col lg:h-full lg:min-h-0">
+        <section className={`flex min-w-0 flex-col lg:h-full lg:min-h-0 ${embedded ? "h-full min-h-0" : "h-[calc(100dvh-9.5rem)]"}`}>
           <Card className="flex h-full min-h-0 flex-col p-0">
             <div className="shrink-0 border-b border-border px-4 pb-3 pt-3 lg:px-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1146,7 +1175,7 @@ export function RoomDetail() {
 
             {tab === "chat" ? (
               <>
-                <div ref={scrollRef} className="min-h-[120px] flex-1 space-y-4 overflow-y-auto bg-surface-low px-4 py-4 lg:px-5" aria-label="Pesan room">
+                <div ref={scrollRef} className={`flex-1 space-y-4 overflow-y-auto bg-surface-low px-4 py-4 lg:px-5 ${embedded ? "min-h-0" : "min-h-[120px]"}`} aria-label="Pesan room">
                   {chatLoading ? (
                     <p className="py-10 text-center text-sm text-text-muted">Memuat pesan…</p>
                   ) : messages.length === 0 ? (
@@ -1617,7 +1646,10 @@ export function RoomDetail() {
         room={room}
         onClose={() => setSettingsOpen(false)}
         onSaved={() => { setSettingsOpen(false); loadRoom(); loadSwitcher(); setNotice("Pengaturan room disimpan."); }}
-        onArchived={() => navigate("/rooms")}
+        onArchived={() => {
+          if (embedded && onRoomArchived) onRoomArchived();
+          else navigate("/rooms");
+        }}
       />
       {relayFor && (
         <RelayModal
@@ -1662,6 +1694,91 @@ function BackLink({ onClick }: { onClick: () => void }) {
     <button type="button" onClick={onClick} className="inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-semibold text-brand-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
       <ArrowLeft className="h-4 w-4" /> Semua Room
     </button>
+  );
+}
+
+// RoomsWorkspace is the /rooms page: hero band (Stitch design 05) above the
+// three-panel workspace with the first room already open, so the chat appears
+// immediately without a separate list page. Room clicks swap the embedded
+// RoomDetail in place; /rooms/:id deep-links render the same workspace
+// standalone.
+export function RoomsWorkspace() {
+  const { workspace } = useSession();
+  const navigate = useNavigate();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [error, setError] = useState("");
+
+  const pickFirst = useCallback(() => {
+    if (!workspace) return;
+    setChecked(false);
+    api
+      .get<{ rooms: Room[] }>("/rooms?per_page=100")
+      .then((r) => {
+        const first = r.rooms.find((x) => x.status !== "archived") ?? r.rooms[0];
+        setSelectedId(first?.id ?? null);
+        setError("");
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat room"))
+      .finally(() => setChecked(true));
+  }, [workspace]);
+
+  useEffect(() => {
+    pickFirst();
+  }, [pickFirst]);
+
+  return (
+    <div className="flex h-[calc(100dvh-6rem)] flex-col sm:h-[calc(100dvh-7rem)]">
+      {/* Hero band (Stitch design 05) */}
+      <div className="relative mb-4 shrink-0 overflow-hidden rounded-lg border border-border bg-gradient-to-b from-surface via-surface-low to-bg">
+        <svg className="pointer-events-none absolute right-0 top-0 h-full w-full lg:w-[70%]" viewBox="0 0 1100 128" fill="none" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M160 128C310 80 460 102 640 68C790 40 920 54 1100 8V128H160Z" fill="#E7F6ED" fillOpacity="0.9" />
+          <path d="M420 128C540 90 650 106 790 76C910 50 1000 58 1100 28V128H420Z" fill="#078443" fillOpacity="0.10" />
+        </svg>
+        <div className="relative flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between lg:px-6">
+          <div>
+            <h1 className="text-[24px] font-bold leading-[30px] tracking-[-0.3px] text-text">Agent Room &amp; Multi-Agent Chat</h1>
+            <p className="mt-1 hidden max-w-xl text-[14px] leading-[21px] text-text-muted sm:block">
+              Kolaborasi multi-agent real-time, eksekusi MCP tools, dan handoff tugas dalam satu ruang.
+            </p>
+          </div>
+          <Button onClick={() => navigate("/rooms/new")} className="shrink-0 max-sm:self-start">
+            <Plus className="h-4 w-4" /> Buat Room
+          </Button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger">
+          <span>{error}</span>
+          <button type="button" onClick={pickFirst} className="cursor-pointer font-semibold underline">Coba lagi</button>
+        </div>
+      )}
+
+      {!selectedId ? (
+        checked && !error ? (
+          <Card className="flex flex-col items-center gap-3 py-12 text-center">
+            <MessagesSquare className="h-8 w-8 text-text-muted" />
+            <p className="max-w-md text-sm text-text-muted">
+              Belum ada room. Buat room pertama, tambahkan agent sebagai anggota, lalu mulai kolaborasi dari sana.
+            </p>
+            <Button onClick={() => navigate("/rooms/new")}>
+              <Plus className="h-4 w-4" /> Buat Room Pertama
+            </Button>
+          </Card>
+        ) : (
+          <p className="py-10 text-center text-sm text-text-muted">Memuat room…</p>
+        )
+      ) : (
+        <RoomDetail
+          key={selectedId}
+          roomId={selectedId}
+          embedded
+          onRoomChange={setSelectedId}
+          onRoomArchived={pickFirst}
+        />
+      )}
+    </div>
   );
 }
 

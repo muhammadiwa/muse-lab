@@ -9,9 +9,8 @@ import { Agents } from "./pages/Agents";
 import { AgentDetail } from "./pages/AgentDetail";
 import { AgentWizard } from "./pages/AgentWizard";
 import { Conversations } from "./pages/Conversations";
-import { Rooms } from "./pages/Rooms";
 import { RoomsNew } from "./pages/RoomsNew";
-import { RoomDetail } from "./pages/RoomDetail";
+import { RoomDetail, RoomsWorkspace } from "./pages/RoomDetail";
 import { Accounts } from "./pages/Accounts";
 import { ComingSoon } from "./pages/ComingSoon";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
@@ -37,7 +36,7 @@ function ProtectedArea() {
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/gateway" element={<ComingSoon />} />
         <Route path="/conversations" element={<Conversations />} />
-        <Route path="/rooms" element={<Rooms />} />
+        <Route path="/rooms" element={<RoomsWorkspace />} />
         <Route path="/rooms/new" element={<RoomsNew />} />
         <Route path="/rooms/:roomId" element={<RoomDetail />} />
         <Route path="/workflows" element={<ComingSoon />} />
