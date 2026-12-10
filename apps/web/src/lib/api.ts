@@ -56,10 +56,11 @@ async function tryRefresh(): Promise<boolean> {
   return refreshInFlight;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+// authedFetch sends one request with bearer + workspace headers and
+// refreshes the token pair once on a 401 (skipped for auth endpoints).
+async function authedFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const send = () => {
     const headers = new Headers(init.headers ?? {});
-    if (init.body !== undefined) headers.set("Content-Type", "application/json");
     const token = getAccessToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
     if (workspaceId) headers.set("X-Workspace-ID", workspaceId);
@@ -67,8 +68,6 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   };
 
   let res = await send();
-
-  // Auto-refresh once on expired access token (skip auth endpoints).
   if (res.status === 401 && !path.startsWith("/auth/")) {
     const refreshed = await tryRefresh();
     if (refreshed) {
@@ -79,14 +78,22 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       throw new ApiError(401, "UNAUTHENTICATED", "Sesi berakhir, silakan masuk kembali");
     }
   }
+  return res;
+}
 
+async function toApiError(res: Response): Promise<ApiError> {
   const body = await res.json().catch(() => null);
-  if (!res.ok) {
-    const code = body?.error?.code ?? "UNKNOWN";
-    const message = body?.error?.message ?? res.statusText;
-    throw new ApiError(res.status, code, message);
-  }
-  return body as T;
+  const code = body?.error?.code ?? "UNKNOWN";
+  const message = body?.error?.message ?? res.statusText;
+  return new ApiError(res.status, code, message);
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers ?? {});
+  if (init.body !== undefined) headers.set("Content-Type", "application/json");
+  const res = await authedFetch(path, { ...init, headers });
+  if (!res.ok) throw await toApiError(res);
+  return (await res.json().catch(() => null)) as T;
 }
 
 export const API_BASE_URL = BASE_URL;
@@ -100,6 +107,21 @@ export const api = {
   patch: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "PATCH", body: JSON.stringify(body ?? {}) }),
   del: <T>(path: string) => request<T>(path, { method: "DELETE" }),
+  // Authenticated binary fetch (room attachments): bytes never travel
+  // through a public URL; the API enforces workspace ACL.
+  getBlob: async (path: string): Promise<Blob> => {
+    const res = await authedFetch(path);
+    if (!res.ok) throw await toApiError(res);
+    return res.blob();
+  },
+  // Multipart single-file upload; the browser sets the boundary header.
+  upload: async <T>(path: string, file: File): Promise<T> => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await authedFetch(path, { method: "POST", body: form });
+    if (!res.ok) throw await toApiError(res);
+    return (await res.json().catch(() => null)) as T;
+  },
 };
 
 // --- Types ---
@@ -388,6 +410,24 @@ export interface ApprovalRow {
   status: string;
   expires_at?: string;
   created_at: string;
+}
+
+export interface RoomFileUpload {
+  id: string;
+  room_id: string;
+  message_id?: string;
+  original_name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+// Attachment descriptor frozen into a message's metadata at post time.
+export interface RoomAttachment {
+  id: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
 }
 
 export interface RoomMessage {

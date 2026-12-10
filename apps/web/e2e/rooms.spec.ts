@@ -1,6 +1,7 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
+import { deflateSync } from "node:zlib";
 import { login, ensureUser, TEST_EMAIL, TEST_PASSWORD } from "./helpers";
 
 const SHOT_DIR = path.resolve(process.cwd(), "../../docs/qa/rooms");
@@ -400,5 +401,74 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await expect(chat.getByText(`auto halo ${ts}`, { exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(chat.getByText(/Auto · worker/).first()).toBeVisible({ timeout: 10_000 });
     await expect(chat.getByText("Ke 1 agent")).toBeVisible({ timeout: 10_000 });
+  });
+
+  test("media attachment: upload, kirim, chip + pratinjau di bubble", async ({ page, request }) => {
+    const ts = Date.now();
+    const { agents, email } = await seedAgents(request, ts);
+    const roomId = await seedRoomViaApi(request, `Media Room ${ts}`, [agents[0].id], email);
+    await loginAs(page, email);
+    await page.goto(`/rooms/${roomId}`);
+    await page.waitForURL(/\/rooms\/[0-9a-f-]+$/);
+    const composer = page.getByLabel("Isi pesan room");
+    const chat = page.locator('[aria-label="Pesan room"]');
+
+    // PNG 32x32 solid jingga digenerate di test (deflate + CRC32 zlib)
+    // agar pratinjau benar-benar terlihat di screenshot QA.
+    const png = ((): Buffer => {
+      const crcTable = Array.from({ length: 256 }, (_, n) => {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        return c >>> 0;
+      });
+      const crc32 = (buf: Buffer): number => {
+        let c = 0xffffffff;
+        for (const byte of buf) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const chunk = (type: string, data: Buffer): Buffer => {
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(crc32(body) >>> 0);
+        return Buffer.concat([len, body, crc]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(32, 0);
+      ihdr.writeUInt32BE(32, 4);
+      ihdr[8] = 8; // bit depth
+      ihdr[9] = 2; // truecolor RGB
+      const px = Buffer.from([0xf9, 0x73, 0x16]); // oranye solid
+      const row = Buffer.concat([Buffer.from([0]), ...Array.from({ length: 32 }, () => px)]);
+      const raw = Buffer.concat(Array.from({ length: 32 }, () => row));
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        chunk("IHDR", ihdr),
+        chunk("IDAT", deflateSync(raw)),
+        chunk("IEND", Buffer.alloc(0)),
+      ]);
+    })();
+    await page.getByLabel("Pilih file lampiran").setInputFiles([
+      { name: "brief-media.txt", mimeType: "text/plain", buffer: Buffer.from(`brief media e2e ${ts}: kopi susu`) },
+      { name: "pixel.png", mimeType: "image/png", buffer: png },
+    ]);
+    await expect(page.getByText("brief-media.txt")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("pixel.png")).toBeVisible();
+    await page.getByText("brief-media.txt").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(SHOT_DIR, "media-composer.png") });
+
+    await composer.fill(`@${agents[0].slug} pakai brief terlampir ${ts}`);
+    await page.getByRole("button", { name: "Kirim", exact: true }).click();
+    await expect(chat.getByText(new RegExp(`brief terlampir ${ts}`))).toBeVisible({ timeout: 15_000 });
+    // Chip unduh untuk teks + pratinjau gambar (blob terautentikasi) di bubble.
+    await expect(chat.getByRole("button", { name: /brief-media\.txt/ })).toBeVisible({ timeout: 10_000 });
+    await expect(chat.locator('img[alt="pixel.png"]')).toBeVisible({ timeout: 10_000 });
+    const naturalWidth = await chat.locator('img[alt="pixel.png"]').evaluate((el) => (el as HTMLImageElement).naturalWidth);
+    expect(naturalWidth).toBe(32);
+    // Hasil run tampil seperti pesan biasa.
+    await expect(chat.getByText(/Saya menerima tugas/).first()).toBeVisible({ timeout: 20_000 });
+    await chat.locator('img[alt="pixel.png"]').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(SHOT_DIR, "media-bubble.png") });
   });
 });

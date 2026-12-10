@@ -26,6 +26,8 @@ export default defineConfig({
         AUTH_ISSUER: "muse-creative-lab",
         AUTH_SECRET: "0123456789abcdef0123456789abcdef0123456",
         CORS_ALLOWED_ORIGINS: "http://localhost:5174",
+        FILE_STORAGE_BACKEND: "local",
+        FILE_STORAGE_DIR: ".gotmp/e2e-files",
       },
       url: "http://localhost:8081/readyz",
       reuseExistingServer: false,

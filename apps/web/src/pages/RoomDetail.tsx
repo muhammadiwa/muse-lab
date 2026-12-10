@@ -1,9 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, AtSign, BookOpen, Command, Copy, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, Users, X } from "lucide-react";
+import { ArrowLeft, AtSign, BookOpen, Command, Copy, Download, FileText, Paperclip, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, Users, X } from "lucide-react";
 import {
   api, type Agent, type ApprovalRow, type Orchestration, type OrchestrationChild, type PaginationMeta, type RelayResult,
-  type Room, type RoomMessage, type RoomSharedSkill, type RunEventRow,
+  type Room, type RoomAttachment, type RoomFileUpload, type RoomMessage, type RoomSharedSkill, type RunEventRow,
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, Checkbox, Input, Modal, Pagination, StatusPill } from "../components/ui";
@@ -52,6 +52,50 @@ function metaStrings(m: RoomMessage, key: string): string[] {
 function metaString(m: RoomMessage, key: string): string | undefined {
   const raw = m.metadata?.[key];
   return typeof raw === "string" && raw ? raw : undefined;
+}
+
+function attachmentsOf(m: RoomMessage): RoomAttachment[] {
+  const raw = m.metadata?.attachments;
+  if (!Array.isArray(raw)) return [];
+  const out: RoomAttachment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    if (typeof o.id !== "string" || typeof o.name !== "string") continue;
+    out.push({
+      id: o.id,
+      name: o.name,
+      mime_type: typeof o.mime_type === "string" ? o.mime_type : "application/octet-stream",
+      size_bytes: typeof o.size_bytes === "number" ? o.size_bytes : 0,
+    });
+  }
+  return out;
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+interface PendingFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  previewUrl?: string;
+}
+
+async function downloadRoomFile(roomId: string, att: RoomAttachment): Promise<void> {
+  const blob = await api.getBlob(`/rooms/${roomId}/files/${att.id}`);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = att.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function visibilityLabel(v: string): string {
@@ -236,6 +280,8 @@ export function RoomDetail() {
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
   const [pinBusy, setPinBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [fileBusy, setFileBusy] = useState(false);
 
   const [membersOpen, setMembersOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -246,6 +292,7 @@ export function RoomDetail() {
   const idemKey = useRef<string>(crypto.randomUUID());
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const forceScroll = useRef(false);
 
   const names = agentNameMap(catalog);
@@ -290,6 +337,11 @@ export function RoomDetail() {
     setSlash(null);
     setAutoRole(roomId ? (localStorage.getItem(AUTO_KEY_PREFIX + roomId) ?? "") : "");
     setInfoOpen(false);
+    setPendingFiles((prev) => {
+      prev.forEach((f) => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); });
+      return [];
+    });
+    setFileBusy(false);
     setMode("");
     setSendError("");
     setNotice("");
@@ -594,14 +646,64 @@ export function RoomDetail() {
     return `Kirim ke semua agent aktif${modeSuffix}. Ketik @ untuk menyebut agent.`;
   }
 
+  const MAX_ATTACHMENTS = 3;
+  const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+  async function onPickFiles(files: FileList | null) {
+    if (!files?.length || !roomId) return;
+    const room = MAX_ATTACHMENTS - pendingFiles.length;
+    if (room <= 0) {
+      setSendError(`Maksimal ${MAX_ATTACHMENTS} lampiran per pesan.`);
+      return;
+    }
+    setFileBusy(true);
+    setSendError("");
+    for (const f of Array.from(files).slice(0, room)) {
+      if (f.size > MAX_ATTACHMENT_BYTES) {
+        setSendError(`“${f.name}” melebihi 10 MiB.`);
+        continue;
+      }
+      try {
+        const res = await api.upload<{ file: RoomFileUpload }>(`/rooms/${roomId}/files`, f);
+        setPendingFiles((prev) => [
+          ...prev,
+          {
+            id: res.file.id,
+            name: res.file.original_name,
+            mime: res.file.mime_type,
+            size: res.file.size_bytes,
+            previewUrl: res.file.mime_type.startsWith("image/") ? URL.createObjectURL(f) : undefined,
+          },
+        ]);
+      } catch (e) {
+        setSendError(e instanceof Error ? e.message : `Gagal mengunggah “${f.name}”`);
+      }
+    }
+    setFileBusy(false);
+  }
+
+  function removePending(id: string) {
+    setPendingFiles((prev) => {
+      const hit = prev.find((f) => f.id === id);
+      if (hit?.previewUrl) URL.revokeObjectURL(hit.previewUrl);
+      return prev.filter((f) => f.id !== id);
+    });
+  }
+
   async function send() {
     if (!roomId) return;
     const body = draft.trim();
-    if (!body || sending) return;
+    if (sending) return;
+    if (!body && pendingFiles.length === 0) return;
+    if (!body) {
+      setSendError("Tulis pesan singkat untuk mengirim lampiran.");
+      return;
+    }
     setSending(true);
     setSendError("");
     try {
       const payload: Record<string, unknown> = { body, idempotency_key: idemKey.current };
+      if (pendingFiles.length > 0) payload.attachment_ids = pendingFiles.map((f) => f.id);
       if (mode) payload.execution_mode = mode;
       // Inline @mentions win over target chips and auto-channel
       // (reference semantics); chips/auto are only sent with no mention.
@@ -615,6 +717,10 @@ export function RoomDetail() {
         : await api.post<{ message: RoomMessage }>(`/rooms/${roomId}/messages`, payload);
       appendMessages([res.message]);
       idemKey.current = crypto.randomUUID();
+      setPendingFiles((prev) => {
+        prev.forEach((f) => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); });
+        return [];
+      });
       setDraft("");
       setMention(null);
       setReplyTo(null);
@@ -1076,6 +1182,24 @@ export function RoomDetail() {
                     </div>
                   )}
                   {sendError && <p className="mb-3 rounded-lg bg-danger/5 px-3 py-2 text-[13px] text-danger">{sendError}</p>}
+                  {pendingFiles.length > 0 && (
+                    <div className="mb-3 flex flex-wrap gap-2" aria-label="Lampiran menunggu dikirim">
+                      {pendingFiles.map((f) => (
+                        <span key={f.id} className="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-surface-muted py-1 pl-1.5 pr-2 text-[12px] font-semibold text-text">
+                          {f.previewUrl ? (
+                            <img src={f.previewUrl} alt="" className="h-6 w-6 shrink-0 rounded-full object-cover" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+                          )}
+                          <span className="max-w-[180px] truncate">{f.name}</span>
+                          <span className="tabular-nums font-normal text-text-muted">{formatBytes(f.size)}</span>
+                          <button type="button" aria-label={`Hapus lampiran ${f.name}`} onClick={() => removePending(f.id)} className="cursor-pointer shrink-0 text-text-muted hover:text-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   {activeMembers.length > 0 && (
                     <div className="mb-3 flex flex-wrap items-center gap-1.5">
                       <span className="text-[12px] font-semibold text-text-muted">Kirim ke:</span>
@@ -1265,6 +1389,21 @@ export function RoomDetail() {
                     />
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      hidden
+                      accept="image/png,image/jpeg,image/gif,image/webp,text/plain,text/markdown,.md,application/pdf"
+                      aria-label="Pilih file lampiran"
+                      onChange={(e) => {
+                        void onPickFiles(e.target.files);
+                        e.target.value = "";
+                      }}
+                    />
+                    <Button variant="secondary" onClick={() => fileInputRef.current?.click()} disabled={archived || fileBusy} className="h-[46px]">
+                      <Paperclip className="h-4 w-4" aria-hidden="true" /> {fileBusy ? "Mengunggah…" : `Lampiran${pendingFiles.length > 0 ? ` (${pendingFiles.length})` : ""}`}
+                    </Button>
                     <Button variant="secondary" onClick={insertMentionAtCaret} disabled={archived} className="h-[46px]">
                       <AtSign className="h-4 w-4" /> Mention Agent
                     </Button>
@@ -1284,7 +1423,7 @@ export function RoomDetail() {
                       <option value="a2a_relay">A2A relay</option>
                     </select>
                     <span className="min-w-[180px] flex-1 text-[12px] leading-snug text-text-muted">{composerHint()}</span>
-                    <Button onClick={() => void send()} disabled={archived || !draft.trim()} loading={sending}>
+                    <Button onClick={() => void send()} disabled={archived || (!draft.trim() && pendingFiles.length === 0)} loading={sending}>
                       <Send className="h-4 w-4" /> Kirim
                     </Button>
                   </div>
@@ -1472,6 +1611,80 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   );
 }
 
+function AttachmentView({ roomId, att }: { roomId: string; att: RoomAttachment }) {
+  const isImage = att.mime_type.startsWith("image/");
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!isImage) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    api
+      .getBlob(`/rooms/${roomId}/files/${att.id}`)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [roomId, att.id, isImage]);
+
+  async function download() {
+    setBusy(true);
+    try {
+      await downloadRoomFile(roomId, att);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (isImage) {
+    if (failed) return <p className="text-[12px] opacity-80">Gambar “{att.name}” gagal dimuat.</p>;
+    if (!url) return <p className="text-[12px] opacity-70">Memuat gambar…</p>;
+    return (
+      <button
+        type="button"
+        onClick={() => void download()}
+        disabled={busy}
+        title={`Unduh ${att.name}`}
+        aria-label={`Unduh ${att.name}`}
+        className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+      >
+        <img src={url} alt={att.name} className="max-h-44 max-w-full rounded-lg object-contain" />
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void download()}
+      disabled={busy}
+      title={`Unduh ${att.name}`}
+      className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-left text-[12px] font-semibold text-text transition-colors hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+    >
+      <FileText className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+      <span className="min-w-0">
+        <span className="block max-w-[220px] truncate">{att.name}</span>
+        <span className="block tabular-nums font-normal text-text-muted">
+          {failed ? "Gagal diunduh — coba lagi" : formatBytes(att.size_bytes)}
+        </span>
+      </span>
+      <Download className="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+    </button>
+  );
+}
+
 function MessageBubble({
   message: m,
   senderLabel,
@@ -1526,6 +1739,7 @@ function MessageBubble({
     onDecideApproval(appr, decision);
     window.setTimeout(() => setDecidingId(null), 1500);
   }
+  const attachments = attachmentsOf(m);
   const targets = metaStrings(m, "mentioned_agent_ids");
   const unresolved = metaStrings(m, "mention_unresolved");
   const taskId = metaString(m, "task_id");
@@ -1568,6 +1782,13 @@ function MessageBubble({
             </p>
           )}
           <p className="whitespace-pre-wrap break-words">{renderTextWithMentions(m.content, mentionTokens, isUser)}</p>
+          {attachments.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {attachments.map((a) => (
+                <AttachmentView key={a.id} roomId={m.room_id} att={a} />
+              ))}
+            </div>
+          )}
         </div>
 
         <div className={`mt-1.5 flex flex-wrap items-center gap-1.5 px-1 ${isUser ? "flex-row-reverse" : ""}`}>
