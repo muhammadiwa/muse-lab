@@ -97,11 +97,12 @@ func toRoomResponse(r *domain.Room) roomResponse {
 }
 
 type postMessageRequest struct {
-	Body           string   `json:"body"`
-	TargetAgentIDs []string `json:"target_agent_ids,omitempty"`
-	ExecutionMode  string   `json:"execution_mode,omitempty"`
-	IdempotencyKey string   `json:"idempotency_key,omitempty"`
-	CorrelationID  string   `json:"correlation_id,omitempty"`
+	Body            string   `json:"body"`
+	TargetAgentIDs  []string `json:"target_agent_ids,omitempty"`
+	AutoChannelRole string   `json:"auto_channel_role,omitempty"`
+	ExecutionMode   string   `json:"execution_mode,omitempty"`
+	IdempotencyKey  string   `json:"idempotency_key,omitempty"`
+	CorrelationID   string   `json:"correlation_id,omitempty"`
 }
 
 type messageResponse struct {

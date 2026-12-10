@@ -95,3 +95,81 @@ func TestBuildContextAllowedAgentSeesOwnMessage(t *testing.T) {
 		t.Fatalf("excluded = %v, want 0", built.Snapshot["messages_excluded_acl"])
 	}
 }
+
+func TestBuildContextSharedRoomSections(t *testing.T) {
+	agentID := uuid.New()
+	otherID := uuid.New()
+	version := &domain.AgentVersion{
+		ID:                uuid.New(),
+		PersonaName:       "Shared Persona",
+		SystemInstruction: "sys",
+		ProviderKey:       "mock",
+		ContextPolicy:     map[string]any{},
+	}
+	input := map[string]any{
+		"prompt":          "kerjakan",
+		"shared_context":  "Brief bersama room.",
+		"member_roles":    map[string]any{agentID.String(): "lead", otherID.String(): "owner"},
+		"shared_skills":   []any{map[string]any{"name": "SEO Dasar", "content": "selalu pakai kata kunci"}},
+		"version_skills":  []any{map[string]any{"name": "Riset", "description": "kumpulkan sumber primer"}},
+		"messages":        []any{map[string]any{"role": "user", "content": "halo sebelumnya"}},
+	}
+	built := buildContext(version, agentID, input, []string{"riset"})
+	for _, want := range []string{
+		"Konteks bersama room", "Brief bersama room.",
+		"Peranmu di room ini: lead.",
+		"Skill bersama room:", "SEO Dasar", "selalu pakai kata kunci",
+		"Skill yang terikat pada versi agent ini:", "- Riset: kumpulkan sumber primer",
+		"user: halo sebelumnya", "kerjakan",
+	} {
+		if !strings.Contains(built.UserPrompt, want) {
+			t.Fatalf("prompt missing %q: %q", want, built.UserPrompt)
+		}
+	}
+	if strings.Contains(built.UserPrompt, "Peranmu di room ini: owner") {
+		t.Fatalf("prompt leaked another member's role: %q", built.UserPrompt)
+	}
+	snap := built.Snapshot
+	if snap["shared_context_chars"].(int) != len([]rune("Brief bersama room.")) {
+		t.Fatalf("shared_context_chars = %v", snap["shared_context_chars"])
+	}
+	if snap["shared_skills_included"] != 1 || snap["version_skills_included"] != 1 {
+		t.Fatalf("skills snapshot = %+v", snap)
+	}
+	if snap["member_role"] != "lead" {
+		t.Fatalf("member_role = %v, want lead", snap["member_role"])
+	}
+	// Section order: shared context and role before the transcript/prompt.
+	briefAt := strings.Index(built.UserPrompt, "Konteks bersama room")
+	histAt := strings.Index(built.UserPrompt, "halo sebelumnya")
+	promptAt := strings.Index(built.UserPrompt, "kerjakan")
+	if !(briefAt < histAt && histAt < promptAt) {
+		t.Fatalf("section order wrong: %q", built.UserPrompt)
+	}
+}
+
+func TestBuildContextSharedContextCapAndAbsent(t *testing.T) {
+	agentID := uuid.New()
+	version := &domain.AgentVersion{
+		ID:                uuid.New(),
+		PersonaName:       "Cap Persona",
+		SystemInstruction: "sys",
+		ProviderKey:       "mock",
+		ContextPolicy:     map[string]any{},
+	}
+	long := strings.Repeat("b", maxSharedContextRunes+500)
+	built := buildContext(version, agentID, map[string]any{
+		"prompt":         "x",
+		"shared_context": long,
+	}, nil)
+	if built.Snapshot["shared_context_chars"].(int) != maxSharedContextRunes {
+		t.Fatalf("shared_context_chars = %v, want cap %d", built.Snapshot["shared_context_chars"], maxSharedContextRunes)
+	}
+	built2 := buildContext(version, agentID, map[string]any{"prompt": "x"}, nil)
+	if built2.Snapshot["shared_context_chars"].(int) != 0 {
+		t.Fatalf("absent shared_context_chars = %v, want 0", built2.Snapshot["shared_context_chars"])
+	}
+	if strings.Contains(built2.UserPrompt, "Konteks bersama") {
+		t.Fatalf("absent brief leaked section: %q", built2.UserPrompt)
+	}
+}

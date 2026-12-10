@@ -232,10 +232,16 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 	}
 
 	skillRefs := []string{}
+	versionSkills := make([]any, 0)
 	if skills, serr := u.agents.ListVersionSkills(ctx, run.WorkspaceID, version.ID); serr == nil {
 		for _, sk := range skills {
 			if sk.Enabled {
 				skillRefs = append(skillRefs, sk.SkillSlug)
+				desc := ""
+				if sk.SkillDescription != nil {
+					desc = *sk.SkillDescription
+				}
+				versionSkills = append(versionSkills, map[string]any{"name": sk.SkillName, "description": desc})
 			}
 		}
 	}
@@ -253,6 +259,14 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 				effectiveInput["prompt"] = note
 			}
 		}
+	}
+	if len(versionSkills) > 0 {
+		cp := make(map[string]any, len(effectiveInput)+1)
+		for k, v := range effectiveInput {
+			cp[k] = v
+		}
+		cp["version_skills"] = versionSkills
+		effectiveInput = cp
 	}
 	built := buildContext(version, run.AgentID, effectiveInput, skillRefs)
 	if run.ParentRunID != nil {

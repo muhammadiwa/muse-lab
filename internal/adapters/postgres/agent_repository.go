@@ -581,7 +581,7 @@ func (s *Store) SetVersionSkills(ctx context.Context, workspaceID, versionID uui
 
 func (s *Store) ListVersionSkills(ctx context.Context, workspaceID, versionID uuid.UUID) ([]domain.VersionSkill, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT avs.agent_version_id, avs.skill_id, avs.enabled, avs.config, s.name, s.slug, s.status
+		SELECT avs.agent_version_id, avs.skill_id, avs.enabled, avs.config, s.name, s.slug, s.status, s.description
 		FROM agent_version_skills avs
 		JOIN agent_versions v ON v.id = avs.agent_version_id
 		JOIN agent_skills s ON s.id = avs.skill_id
@@ -596,7 +596,7 @@ func (s *Store) ListVersionSkills(ctx context.Context, workspaceID, versionID uu
 		var vs domain.VersionSkill
 		var cfg []byte
 		var status string
-		if err := rows.Scan(&vs.AgentVersionID, &vs.SkillID, &vs.Enabled, &cfg, &vs.SkillName, &vs.SkillSlug, &status); err != nil {
+		if err := rows.Scan(&vs.AgentVersionID, &vs.SkillID, &vs.Enabled, &cfg, &vs.SkillName, &vs.SkillSlug, &status, &vs.SkillDescription); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(cfg, &vs.Config)
@@ -618,7 +618,7 @@ func (s *Store) ListVersionSkillsPaged(ctx context.Context, workspaceID, version
 		return domain.PageResult[domain.VersionSkill]{}, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT avs.agent_version_id, avs.skill_id, avs.enabled, avs.config, s.name, s.slug, s.status`+from+`
+		SELECT avs.agent_version_id, avs.skill_id, avs.enabled, avs.config, s.name, s.slug, s.status, s.description`+from+`
 		ORDER BY s.name ASC LIMIT $3 OFFSET $4`, workspaceID, versionID, page.PerPage, page.Offset())
 	if err != nil {
 		return domain.PageResult[domain.VersionSkill]{}, err
@@ -629,7 +629,7 @@ func (s *Store) ListVersionSkillsPaged(ctx context.Context, workspaceID, version
 		var vs domain.VersionSkill
 		var cfg []byte
 		var status string
-		if err := rows.Scan(&vs.AgentVersionID, &vs.SkillID, &vs.Enabled, &cfg, &vs.SkillName, &vs.SkillSlug, &status); err != nil {
+		if err := rows.Scan(&vs.AgentVersionID, &vs.SkillID, &vs.Enabled, &cfg, &vs.SkillName, &vs.SkillSlug, &status, &vs.SkillDescription); err != nil {
 			return domain.PageResult[domain.VersionSkill]{}, err
 		}
 		_ = json.Unmarshal(cfg, &vs.Config)

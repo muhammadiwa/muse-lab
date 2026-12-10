@@ -323,10 +323,13 @@ type PostMessageInput struct {
 	RoomID         uuid.UUID
 	Body           string
 	TargetAgentIDs []uuid.UUID
-	ReplyToID      *uuid.UUID
-	ExecutionMode  string
-	IdempotencyKey string
-	CorrelationID  *uuid.UUID
+	// AutoChannelRole optionally routes the message to the member with
+	// the given role_key whose bound account has the lowest quota usage.
+	AutoChannelRole string
+	ReplyToID       *uuid.UUID
+	ExecutionMode   string
+	IdempotencyKey  string
+	CorrelationID   *uuid.UUID
 }
 
 type PostMessageResult struct {
@@ -342,6 +345,164 @@ func truncateRunes(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+// enabledRoomSharedSkills extracts enabled {name, content} entries from
+// room settings.shared_skills, capped per skill for the frozen snapshot.
+func enabledRoomSharedSkills(settings map[string]any) []any {
+	raw, ok := settings["shared_skills"].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]any, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if en, ok := m["enabled"].(bool); ok && !en {
+			continue
+		}
+		name, _ := m["name"].(string)
+		content, _ := m["content"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(content) == "" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"name":    strings.TrimSpace(name),
+			"content": truncateRunes(strings.TrimSpace(content), maxSharedSkillRunes),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (u *RuntimeUseCase) roomMemberRoles(ctx context.Context, workspaceID, roomID uuid.UUID, targets []uuid.UUID) map[string]any {
+	members, err := u.rooms.ListRoomMembers(ctx, workspaceID, roomID, false)
+	if err != nil {
+		return nil
+	}
+	roleByAgent := make(map[uuid.UUID]string, len(members))
+	for _, m := range members {
+		roleByAgent[m.AgentID] = m.MemberRole
+	}
+	out := make(map[string]any, len(targets))
+	for _, tid := range targets {
+		if r, ok := roleByAgent[tid]; ok && r != "" {
+			out[tid.String()] = r
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// roomHistoryMessages freezes the latest room messages (before the new
+// one) as a transcript for buildContext. Best-effort: failures yield no
+// history rather than blocking dispatch.
+func (u *RuntimeUseCase) roomHistoryMessages(ctx context.Context, workspaceID, roomID, excludeID uuid.UUID) []any {
+	rows, err := u.rooms.ListMessagesBefore(ctx, workspaceID, roomID, nil, nil, 30)
+	if err != nil {
+		return nil
+	}
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	names := make(map[uuid.UUID]string)
+	out := make([]any, 0, len(rows))
+	for _, m := range rows {
+		if m.ID == excludeID {
+			continue
+		}
+		content := truncateRunes(strings.TrimSpace(m.Content), 1000)
+		if content == "" {
+			continue
+		}
+		role := "user"
+		switch m.SenderType {
+		case "agent":
+			role = "agent"
+			if m.SenderAgentID != nil {
+				name, ok := names[*m.SenderAgentID]
+				if !ok {
+					name = "agent"
+					if a, gerr := u.agents.Get(ctx, workspaceID, *m.SenderAgentID); gerr == nil && a.DisplayName != "" {
+						name = a.DisplayName
+					}
+					names[*m.SenderAgentID] = name
+				}
+				role = name
+			}
+		case "system", "tool":
+			role = m.SenderType
+		}
+		out = append(out, map[string]any{"role": role, "content": content})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// autoChannelCandidate is one member agent considered for auto routing.
+type autoChannelCandidate struct {
+	AgentID     uuid.UUID
+	Order       int
+	PercentUsed *float64
+}
+
+// pickAutoChannelCandidate chooses the candidate whose bound account has
+// the lowest quota usage. Exhausted accounts (>=100) are ineligible;
+// unknown usage scores neutral (50) so it never beats a known low usage
+// but still wins over exhausted accounts. Ties break by member order.
+func pickAutoChannelCandidate(cands []autoChannelCandidate) *uuid.UUID {
+	var best *autoChannelCandidate
+	bestScore := 0.0
+	for i := range cands {
+		c := &cands[i]
+		score := 50.0
+		if c.PercentUsed != nil {
+			if *c.PercentUsed >= 100 {
+				continue
+			}
+			score = *c.PercentUsed
+		}
+		if best == nil || score < bestScore || (score == bestScore && c.Order < best.Order) {
+			best = c
+			bestScore = score
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	id := best.AgentID
+	return &id
+}
+
+func (u *RuntimeUseCase) pickAutoChannelAgent(ctx context.Context, workspaceID uuid.UUID, members []domain.RoomMember, role string) (*uuid.UUID, error) {
+	want := strings.ToLower(strings.TrimSpace(role))
+	cands := make([]autoChannelCandidate, 0, len(members))
+	for i, m := range members {
+		a, err := u.agents.Get(ctx, workspaceID, m.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		if a.RoleKey == nil || strings.ToLower(strings.TrimSpace(*a.RoleKey)) != want {
+			continue
+		}
+		cand := autoChannelCandidate{AgentID: m.AgentID, Order: i}
+		if _, acc, rerr := u.agents.ResolveBinding(ctx, workspaceID, m.AgentID); rerr == nil && acc != nil {
+			if p, ok := acc.QuotaSnapshot["percent_used"].(float64); ok {
+				v := p
+				cand.PercentUsed = &v
+			}
+		}
+		cands = append(cands, cand)
+	}
+	return pickAutoChannelCandidate(cands), nil
 }
 
 func resolveDispatchMode(raw string, targetCount int) (domain.ExecutionMode, error) {
@@ -377,16 +538,33 @@ func (u *RuntimeUseCase) dispatchRoomTask(ctx context.Context, workspaceID, user
 		return nil, nil, domain.ErrInvalidInput
 	}
 	taskID := uuid.New()
+	input := map[string]any{
+		"prompt":     prompt,
+		"room_id":    room.ID.String(),
+		"message_id": messageID.String(),
+	}
+	// Freeze room shared context into the task so every child run sees the
+	// same snapshot: brief, enabled shared skills, per-agent member roles,
+	// and recent room history (the local continuity form; provider-side
+	// thread resume is not proven by the Muse protocol and is deferred).
+	if brief, ok := room.Settings["brief"].(string); ok && strings.TrimSpace(brief) != "" {
+		input["shared_context"] = truncateRunes(strings.TrimSpace(brief), maxSharedContextRunes)
+	}
+	if skills := enabledRoomSharedSkills(room.Settings); len(skills) > 0 {
+		input["shared_skills"] = skills
+	}
+	if roles := u.roomMemberRoles(ctx, workspaceID, room.ID, targets); len(roles) > 0 {
+		input["member_roles"] = roles
+	}
+	if hist := u.roomHistoryMessages(ctx, workspaceID, room.ID, messageID); len(hist) > 0 {
+		input["messages"] = hist
+	}
 	task := &domain.Task{
 		ID:          taskID,
 		WorkspaceID: workspaceID,
 		RoomID:      &room.ID,
 		Title:       truncateRunes(strings.TrimSpace(prompt), 80),
-		Input: map[string]any{
-			"prompt":     prompt,
-			"room_id":    room.ID.String(),
-			"message_id": messageID.String(),
-		},
+		Input:       input,
 		CreatedBy:     &userID,
 		Status:        domain.TaskQueued,
 		ExecutionMode: mode,
@@ -494,6 +672,8 @@ func (u *RuntimeUseCase) PostMessage(ctx context.Context, in PostMessageInput) (
 
 	var targets []uuid.UUID
 	var unresolved []string
+	var autoChannelRole string
+	var autoChannelAgent *uuid.UUID
 	switch {
 	case len(in.TargetAgentIDs) > 0:
 		seen := map[uuid.UUID]bool{}
@@ -510,6 +690,17 @@ func (u *RuntimeUseCase) PostMessage(ctx context.Context, in PostMessageInput) (
 		tokens := parseMentions(body)
 		if len(tokens) > 0 {
 			targets, unresolved = u.resolveMentions(ctx, in.WorkspaceID, members, tokens)
+		} else if role := strings.TrimSpace(in.AutoChannelRole); role != "" {
+			picked, perr := u.pickAutoChannelAgent(ctx, in.WorkspaceID, members, role)
+			if perr != nil {
+				return nil, perr
+			}
+			if picked == nil {
+				return nil, domain.ErrConflict
+			}
+			targets = []uuid.UUID{*picked}
+			autoChannelRole = role
+			autoChannelAgent = picked
 		} else if parent != nil {
 			if rawIDs, ok := parent.Metadata["mentioned_agent_ids"].([]any); ok {
 				for _, raw := range rawIDs {
@@ -557,6 +748,12 @@ func (u *RuntimeUseCase) PostMessage(ctx context.Context, in PostMessageInput) (
 	}
 	if task != nil {
 		metadata["task_id"] = task.ID.String()
+	}
+	if autoChannelRole != "" {
+		metadata["auto_routed_channel"] = autoChannelRole
+		if autoChannelAgent != nil {
+			metadata["auto_routed_agent_id"] = autoChannelAgent.String()
+		}
 	}
 	msg := &domain.Message{
 		ID: messageID, WorkspaceID: in.WorkspaceID, RoomID: in.RoomID, ThreadID: in.ReplyToID,

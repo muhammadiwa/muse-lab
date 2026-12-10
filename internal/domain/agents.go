@@ -191,6 +191,8 @@ type VersionSkill struct {
 	SkillName      string
 	SkillSlug      string
 	SkillStatus    SkillStatus
+	// SkillDescription mirrors agent_skills.description for prompt context.
+	SkillDescription *string
 }
 
 // DashboardCounts aggregates KPI values for the dashboard.

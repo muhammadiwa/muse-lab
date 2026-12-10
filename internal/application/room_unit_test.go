@@ -144,3 +144,82 @@ func TestMemberRoleRankOrdering(t *testing.T) {
 		t.Error("superadmin should be invalid")
 	}
 }
+
+func pctPtr(v float64) *float64 { return &v }
+
+func TestPickAutoChannelCandidate(t *testing.T) {
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	cases := []struct {
+		name string
+		cans []autoChannelCandidate
+		want *uuid.UUID
+	}{
+		{"lowest usage wins", []autoChannelCandidate{
+			{AgentID: a, Order: 0, PercentUsed: pctPtr(80)},
+			{AgentID: b, Order: 1, PercentUsed: pctPtr(10)},
+		}, &b},
+		{"exhausted skipped", []autoChannelCandidate{
+			{AgentID: a, Order: 0, PercentUsed: pctPtr(100)},
+			{AgentID: b, Order: 1, PercentUsed: pctPtr(95)},
+		}, &b},
+		{"unknown neutral loses to known low", []autoChannelCandidate{
+			{AgentID: a, Order: 0},
+			{AgentID: b, Order: 1, PercentUsed: pctPtr(10)},
+		}, &b},
+		{"unknown beats exhausted", []autoChannelCandidate{
+			{AgentID: a, Order: 0, PercentUsed: pctPtr(120)},
+			{AgentID: b, Order: 1},
+		}, &b},
+		{"tie breaks by member order", []autoChannelCandidate{
+			{AgentID: b, Order: 2, PercentUsed: pctPtr(30)},
+			{AgentID: a, Order: 1, PercentUsed: pctPtr(30)},
+		}, &a},
+		{"all exhausted yields nil", []autoChannelCandidate{
+			{AgentID: a, Order: 0, PercentUsed: pctPtr(100)},
+			{AgentID: b, Order: 1, PercentUsed: pctPtr(150)},
+		}, nil},
+		{"empty yields nil", nil, nil},
+		{"third candidate considered", []autoChannelCandidate{
+			{AgentID: a, Order: 0, PercentUsed: pctPtr(60)},
+			{AgentID: b, Order: 1, PercentUsed: pctPtr(70)},
+			{AgentID: c, Order: 2, PercentUsed: pctPtr(5)},
+		}, &c},
+	}
+	for _, tc := range cases {
+		got := pickAutoChannelCandidate(tc.cans)
+		if (got == nil) != (tc.want == nil) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+			continue
+		}
+		if got != nil && *got != *tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, *got, *tc.want)
+		}
+	}
+}
+
+func TestEnabledRoomSharedSkills(t *testing.T) {
+	settings := map[string]any{
+		"shared_skills": []any{
+			map[string]any{"name": "Aktif", "content": "isi aktif", "enabled": true},
+			map[string]any{"name": "Mati", "content": "isi mati", "enabled": false},
+			map[string]any{"name": "", "content": "tanpa nama"},
+			map[string]any{"name": "Tanpa Isi", "content": "  "},
+			map[string]any{"name": "DefaultAktif", "content": "isi default"},
+			"bukan map",
+		},
+	}
+	out := enabledRoomSharedSkills(settings)
+	if len(out) != 2 {
+		t.Fatalf("enabled skills = %d (%v), want 2", len(out), out)
+	}
+	long := enabledRoomSharedSkills(map[string]any{
+		"shared_skills": []any{map[string]any{"name": "Panjang", "content": strings.Repeat("x", maxSharedSkillRunes+10)}},
+	})
+	first := long[0].(map[string]any)
+	if got := len([]rune(first["content"].(string))); got != maxSharedSkillRunes {
+		t.Fatalf("content runes = %d, want cap %d", got, maxSharedSkillRunes)
+	}
+	if enabledRoomSharedSkills(map[string]any{}) != nil {
+		t.Fatal("absent shared_skills should yield nil")
+	}
+}

@@ -230,7 +230,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, replyTo *uu
 	}
 	res, err := s.runtime.PostMessage(r.Context(), application.PostMessageInput{
 		WorkspaceID: ws, UserID: uid, RoomID: roomID, Body: req.Body,
-		TargetAgentIDs: targets, ReplyToID: replyTo, ExecutionMode: req.ExecutionMode,
+		TargetAgentIDs: targets, AutoChannelRole: req.AutoChannelRole, ReplyToID: replyTo, ExecutionMode: req.ExecutionMode,
 		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlation,
 	})
 	if err != nil {
