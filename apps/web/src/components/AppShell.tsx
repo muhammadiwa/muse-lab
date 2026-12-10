@@ -15,7 +15,7 @@ const NAV_SECTIONS = [
       { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
       { to: "/agents", label: "Agent", icon: Bot },
       { to: "/accounts", label: "Multi Account", icon: Users },
-      { to: "/conversations", label: "Agent Room", icon: MessagesSquare },
+      { to: "/rooms", label: "Agent Room", icon: MessagesSquare },
     ],
   },
   {

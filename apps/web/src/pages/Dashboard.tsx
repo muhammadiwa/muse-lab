@@ -4,7 +4,7 @@ import {
   Users, UserRound, Layers, Share2, Play, MessagesSquare, Settings, MoreHorizontal,
   Network, CalendarDays, ArrowRight, Workflow, Boxes, Code2, CloudUpload, Zap, BarChart3, ShieldCheck,
 } from "lucide-react";
-import { api, type ActivityItem, type DashboardSummary } from "../lib/api";
+import { api, resolveAgentRoomId, type ActivityItem, type DashboardSummary } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Card, HeroBand, StatusPill } from "../components/ui";
 
@@ -221,7 +221,7 @@ export function Dashboard() {
                       </div>
                       <div className="grid grid-cols-4 gap-1.5">
                         <button type="button" title="Run task (M2)" disabled className="flex h-9 cursor-not-allowed items-center justify-center rounded-lg bg-brand-100 text-brand-700 opacity-70"><Play className="h-4 w-4" /></button>
-                        <button type="button" title="Open chat" onClick={() => navigate("/conversations")} className="flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted hover:bg-surface-muted"><MessagesSquare className="h-4 w-4" /></button>
+                        <button type="button" title="Buka room agent ini" onClick={() => { void (async () => { try { navigate(`/rooms/${await resolveAgentRoomId(p.id, p.name)}`); } catch { navigate("/rooms"); } })(); }} className="flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted hover:bg-surface-muted"><MessagesSquare className="h-4 w-4" /></button>
                         <button type="button" title="Kelola" onClick={() => navigate("/agents")} className="flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted hover:bg-surface-muted"><Settings className="h-4 w-4" /></button>
                         <button type="button" title="Lainnya (M2)" disabled className="flex h-9 cursor-not-allowed items-center justify-center rounded-lg border border-border bg-surface text-text-muted opacity-70"><MoreHorizontal className="h-4 w-4" /></button>
                       </div>
@@ -347,7 +347,7 @@ export function Dashboard() {
                     <MessagesSquare className="h-5 w-5 shrink-0 text-brand-800" />
                     <h2 className="text-[15px] font-bold leading-tight text-text">Agent Room (Kolaborasi)</h2>
                   </div>
-                  <button type="button" onClick={() => navigate("/conversations")} className="cursor-pointer text-[12px] font-semibold text-brand-800 hover:underline">Lihat Semua</button>
+                  <button type="button" onClick={() => navigate("/rooms")} className="cursor-pointer text-[12px] font-semibold text-brand-800 hover:underline">Lihat Semua</button>
                 </div>
                 <p className="rounded-lg bg-surface-muted p-3 text-[12px] text-text-muted">
                   Belum ada room. Fitur kolaborasi room tiba di M2.
