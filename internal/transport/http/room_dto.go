@@ -64,6 +64,7 @@ type roomResponse struct {
 	CreatedBy   *uuid.UUID           `json:"created_by,omitempty"`
 	CreatedAt   time.Time            `json:"created_at"`
 	UpdatedAt   time.Time            `json:"updated_at"`
+	MemberCount int                  `json:"member_count"`
 	Members     []roomMemberResponse `json:"members,omitempty"`
 }
 

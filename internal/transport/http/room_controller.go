@@ -70,6 +70,11 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := toRoomResponse(room)
 	resp.Members = toRoomMemberResponses(members)
+	for _, m := range members {
+		if m.IsActive {
+			resp.MemberCount++
+		}
+	}
 	writeJSON(w, http.StatusCreated, resp)
 }
 
@@ -92,7 +97,15 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
 	list := res.Items
 	out := make([]roomResponse, 0, len(list))
 	for i := range list {
-		out = append(out, toRoomResponse(&list[i]))
+		resp := toRoomResponse(&list[i])
+		if members, merr := s.runtime.ListRoomMembers(r.Context(), ws, list[i].ID); merr == nil {
+			for _, m := range members {
+				if m.IsActive {
+					resp.MemberCount++
+				}
+			}
+		}
+		out = append(out, resp)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "pagination": toPaginationResponse(res.Meta)})
 }
@@ -114,6 +127,11 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := toRoomResponse(room)
 	resp.Members = toRoomMemberResponses(members)
+	for _, m := range members {
+		if m.IsActive {
+			resp.MemberCount++
+		}
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
