@@ -3,8 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, Trash2 } from "lucide-react";
 import { api, type Account, type AccountBinding, type AccountListSummary, type AccountUsage, type ActivityItem, type Agent, type AgentBindingRow, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
-import { PageHeader } from "../components/AppShell";
-import { Button, Card, Modal, Pagination, StatusPill } from "../components/ui";
+import { Button, Card, HeroBand, Modal, Pagination, StatusPill } from "../components/ui";
 
 type Filter = "all" | "active" | "limit";
 type Tab = "overview" | "agents" | "quota" | "session" | "log";
@@ -214,10 +213,10 @@ export function Accounts() {
 
   return (
     <div>
-      <PageHeader
+      <HeroBand
         title="Manajemen Akun Muse"
         description="Kelola banyak akun Muse, pantau kuota & kesehatan cookie sesi, dan distribusikan ke seluruh agent aktif."
-        actions={<Button onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> Tambah Akun Muse</Button>}
+        actions={<Button onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> Tambah Akun</Button>}
       />
 
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}

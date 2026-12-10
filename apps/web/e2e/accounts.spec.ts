@@ -8,7 +8,7 @@ test.describe("Multi Account — FE/BE sync", () => {
     await page.goto("/accounts");
 
     const name = `Sync ${Date.now()}`;
-    await page.getByRole("button", { name: /Tambah Akun Muse/ }).click();
+    await page.getByRole("button", { name: /Tambah Akun$/ }).click();
     await page.fill("#acc-label", name);
     await page.fill("#acc-cred", `initial-credential-${Date.now()}`);
     await page.getByRole("button", { name: /^Hubungkan$/ }).click();

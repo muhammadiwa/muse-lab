@@ -144,6 +144,36 @@ export function Checkbox({
   );
 }
 
+// HeroBand is the page header card from the Stitch designs (gradient
+// surface with wave decoration, display title, description, actions).
+export function HeroBand({
+  title,
+  description,
+  actions,
+}: {
+  title: string;
+  description?: string;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="relative mb-5 overflow-hidden rounded-lg border border-border bg-gradient-to-b from-surface via-surface-low to-bg">
+      <svg className="pointer-events-none absolute right-0 top-0 h-full w-full lg:w-[70%]" viewBox="0 0 1100 128" fill="none" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M160 128C310 80 460 102 640 68C790 40 920 54 1100 8V128H160Z" fill="#E7F6ED" fillOpacity="0.9" />
+        <path d="M420 128C540 90 650 106 790 76C910 50 1000 58 1100 28V128H420Z" fill="#078443" fillOpacity="0.10" />
+      </svg>
+      <div className="relative flex flex-col gap-3 px-4 py-5 sm:flex-row sm:items-center sm:justify-between lg:px-6">
+        <div>
+          <h1 className="text-[24px] font-bold leading-[30px] tracking-[-0.3px] text-text">{title}</h1>
+          {description && (
+            <p className="mt-1 hidden max-w-xl text-[14px] leading-[21px] text-text-muted sm:block">{description}</p>
+          )}
+        </div>
+        {actions && <div className="flex shrink-0 items-center gap-2 max-sm:self-start">{actions}</div>}
+      </div>
+    </div>
+  );
+}
+
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
     <div className={`rounded-lg border border-border bg-surface p-5 shadow-card ${className}`}>

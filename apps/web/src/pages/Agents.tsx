@@ -5,8 +5,7 @@ import {
 } from "lucide-react";
 import { api, resolveAgentRoomId, type Account, type AccountListSummary, type Agent, type AgentVersion, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
-import { PageHeader } from "../components/AppShell";
-import { Button, Card, Modal, Pagination, StatusPill } from "../components/ui";
+import { Button, Card, HeroBand, Modal, Pagination, StatusPill } from "../components/ui";
 
 const PAGE_SIZES = [6, 12, 24];
 
@@ -132,7 +131,7 @@ export function Agents() {
 
   return (
     <div>
-      <PageHeader
+      <HeroBand
         title="Manajemen Agent"
         description="Kelola seluruh agent aktif, sesi akun Muse, dan integrasi MCP tools."
         actions={<Button onClick={() => navigate("/agents/new")}><Plus className="h-4 w-4" /> Buat Agent</Button>}

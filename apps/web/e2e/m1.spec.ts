@@ -7,7 +7,7 @@ test.describe("M1 — registry & dashboard", () => {
 
     // --- connect mock account ---
     await page.goto("/accounts");
-    await page.getByRole("button", { name: /Tambah Akun Muse/ }).click();
+    await page.getByRole("button", { name: /Tambah Akun$/ }).click();
     await page.fill("#acc-label", `QA Account ${Date.now()}`);
     await page.fill("#acc-cred", `mock-cookie-${Date.now()}`);
     await page.getByRole("button", { name: /^Hubungkan$/ }).click();
