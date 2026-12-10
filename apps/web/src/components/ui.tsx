@@ -26,7 +26,7 @@ export function Button({
     "inline-flex h-[46px] cursor-pointer items-center justify-center gap-2 rounded-md px-4 text-[15px] font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
   const variants = {
     primary:
-      "bg-gradient-to-b from-[#0A9150] to-[#056B36] text-white shadow-sm hover:from-[#088443] hover:to-[#04522A] active:scale-[0.99]",
+      "bg-gradient-to-r from-brand-700 to-brand-800 text-white shadow-[0_6px_14px_-3px_rgba(7,132,67,0.34)] hover:opacity-95 active:scale-[0.99]",
     secondary:
       "border border-border bg-surface text-text hover:bg-surface-muted active:scale-[0.99]",
     ghost: "text-brand-700 hover:bg-brand-50",

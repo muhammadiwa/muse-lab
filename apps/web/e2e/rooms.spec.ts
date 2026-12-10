@@ -170,7 +170,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
 
     await page.waitForURL(/\/rooms\/[0-9a-f-]+$/);
     await expect(page.getByRole("heading", { level: 1, name: roomName })).toBeVisible();
-    await expect(page.getByText("Anggota (1)")).toBeVisible();
+    await expect(page.getByText(/Anggota Room \(1\)/)).toBeVisible();
     await expect(page.getByText("Brief Awal")).toBeVisible();
 
     // --- mention via picker, send, wait for agent reply bubble ---
@@ -219,7 +219,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
 
     const roomName = `Relay E2E ${ts}`;
     await createRoomViaWizard(page, { name: roomName, memberIds: [alpha.id, beta.id] });
-    await expect(page.getByText("Anggota (2)")).toBeVisible();
+    await expect(page.getByText(/Anggota Room \(2\)/)).toBeVisible();
 
     const composer = page.getByLabel("Isi pesan room");
     await composer.fill(`@${alpha.slug} kerjakan tugas E2E ${ts}`);
@@ -248,7 +248,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
 
     const roomName = `Lengkap E2E ${ts}`;
     await createRoomViaWizard(page, { name: roomName, memberIds: [alpha.id, beta.id] });
-    await expect(page.getByText("Anggota (2)")).toBeVisible();
+    await expect(page.getByText(/Anggota Room \(2\)/)).toBeVisible();
     const composer = page.getByLabel("Isi pesan room");
     const chat = page.locator('[aria-label="Pesan room"]');
 
@@ -301,7 +301,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await page.getByRole("button", { name: /Kelola Anggota/ }).click();
     await page.locator(`#member-${beta.id}`).uncheck();
     await page.getByRole("button", { name: "Simpan Anggota" }).click();
-    await expect(page.getByText("Anggota (1)")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/Anggota Room \(1\)/)).toBeVisible({ timeout: 10_000 });
   });
 
   test("archive flow lands back on list and detail shows archived banner", async ({ page, request }) => {
@@ -374,7 +374,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await loginAs(page, email);
 
     await createRoomViaWizard(page, { name: `Party E2E ${ts}`, memberIds: [alpha.id, beta.id] });
-    await expect(page.getByText("Anggota (2)")).toBeVisible();
+    await expect(page.getByText(/Anggota Room \(2\)/)).toBeVisible();
     const composer = page.getByLabel("Isi pesan room");
     const chat = page.locator('[aria-label="Pesan room"]');
 

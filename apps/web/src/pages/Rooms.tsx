@@ -3,8 +3,13 @@ import { useNavigate } from "react-router-dom";
 import { MessagesSquare, Plus } from "lucide-react";
 import { api, type Agent, type PaginationMeta, type Room } from "../lib/api";
 import { useSession } from "../lib/session";
-import { PageHeader } from "../components/AppShell";
 import { Button, Card, Checkbox, Pagination, StatusPill } from "../components/ui";
+
+const ROOM_STATUS_LABEL: Record<string, string> = {
+  active: "Aktif",
+  paused: "Dijeda",
+  archived: "Diarsipkan",
+};
 
 export const MEMBER_ROLES = ["owner", "lead", "member", "viewer"] as const;
 export type MemberRole = (typeof MEMBER_ROLES)[number];
@@ -181,15 +186,24 @@ export function Rooms() {
 
   return (
     <div>
-      <PageHeader
-        title="Agent Room"
-        description="Ruang kolaborasi antar-agent: sebut agent dengan @slug, balas pesan, atau teruskan hasil satu agent ke agent lain."
-        actions={
-          <Button onClick={() => navigate("/rooms/new")}>
-            <Plus className="h-4 w-4" /> Room Baru
+      {/* Hero band (Stitch design 05) */}
+      <div className="relative mb-5 overflow-hidden rounded-lg border border-border bg-gradient-to-b from-surface via-surface-low to-bg">
+        <svg className="pointer-events-none absolute right-0 top-0 h-full w-full lg:w-[70%]" viewBox="0 0 1100 128" fill="none" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M160 128C310 80 460 102 640 68C790 40 920 54 1100 8V128H160Z" fill="#E7F6ED" fillOpacity="0.9" />
+          <path d="M420 128C540 90 650 106 790 76C910 50 1000 58 1100 28V128H420Z" fill="#078443" fillOpacity="0.10" />
+        </svg>
+        <div className="relative flex flex-col gap-3 px-4 py-5 sm:flex-row sm:items-center sm:justify-between lg:px-6">
+          <div>
+            <h1 className="text-[24px] font-bold leading-[30px] tracking-[-0.3px] text-text">Agent Room &amp; Multi-Agent Chat</h1>
+            <p className="mt-1 max-w-xl text-[14px] leading-[21px] text-text-muted">
+              Kolaborasi multi-agent real-time, eksekusi MCP tools, dan handoff tugas dalam satu ruang.
+            </p>
+          </div>
+          <Button onClick={() => navigate("/rooms/new")} className="shrink-0">
+            <Plus className="h-4 w-4" /> Buat Room
           </Button>
-        }
-      />
+        </div>
+      </div>
 
       {error && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger">
@@ -218,28 +232,39 @@ export function Rooms() {
                 key={room.id}
                 type="button"
                 onClick={() => navigate(`/rooms/${room.id}`)}
-                className="cursor-pointer rounded-lg border border-border bg-surface p-5 text-left shadow-card transition-colors hover:border-brand-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                className="cursor-pointer rounded-lg border border-border bg-surface p-4 text-left shadow-card transition-colors hover:border-brand-700/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
               >
-                <span className="flex items-start justify-between gap-2">
-                  <span className="min-w-0">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate text-[15px] font-bold text-text">{room.name}</span>
-                      {roomHasUnread(room) && (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-brand-700" title="Belum dibaca" aria-label="Belum dibaca" />
-                      )}
-                    </span>
-                    <span className="mt-0.5 block text-[12px] text-text-muted">
-                      {room.member_count} Agent
-                    </span>
+                <span className="flex items-start gap-3">
+                  <span className="flex shrink-0 -space-x-2 pt-0.5" aria-hidden="true">
+                    {(room.members ?? []).filter((m) => m.is_active).slice(0, 4).map((mem) => (
+                      <span
+                        key={mem.agent_id}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-100 text-[12px] font-bold text-brand-800 ring-2 ring-surface"
+                      >
+                        {(names.get(mem.agent_id)?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                      </span>
+                    ))}
                   </span>
-                  <StatusPill status={room.status} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-[14px] font-semibold text-text">{room.name}</span>
+                        {roomHasUnread(room) && (
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-brand-700" title="Belum dibaca" aria-label="Belum dibaca" />
+                        )}
+                      </span>
+                      <span className="shrink-0 text-[11px] tabular-nums text-text-muted">{relTime(room.last_message?.created_at ?? room.updated_at)}</span>
+                    </span>
+                    <span className="mt-0.5 block text-[11px] font-medium text-text-muted">
+                      {room.member_count} Agent · {ROOM_STATUS_LABEL[room.status] ?? room.status}
+                    </span>
+                    {(lastMessagePreview(room, names) ?? room.description) && (
+                      <span className="mt-1 line-clamp-2 block text-[13px] leading-relaxed text-text-muted">
+                        {lastMessagePreview(room, names) ?? room.description}
+                      </span>
+                    )}
+                  </span>
                 </span>
-                {(lastMessagePreview(room, names) ?? room.description) && (
-                  <span className="mt-2 line-clamp-2 block text-[13px] text-text-muted">
-                    {lastMessagePreview(room, names) ?? room.description}
-                  </span>
-                )}
-                <span className="mt-3 block text-[11px] text-text-muted">Diperbarui {relTime(room.updated_at)}</span>
               </button>
             ))}
           </div>
