@@ -22,18 +22,12 @@ const WORKFLOW_MODES = [
   { value: "a2a_relay", title: "A2A Relay", desc: "Hasil agent diteruskan antar-agent secara berantai." },
 ] as const;
 
-const VISIBILITY_OPTIONS = [
-  { value: "private", title: "Privat", desc: "Hanya anggota room yang bisa melihat room ini." },
-  { value: "workspace", title: "Workspace", desc: "Semua member workspace bisa melihat room ini." },
-] as const;
-
 export function RoomsNew() {
   const navigate = useNavigate();
   const [stepIdx, setStepIdx] = useState(0);
   const [name, setName] = useState("");
   const [nameError, setNameError] = useState<string | undefined>(undefined);
   const [description, setDescription] = useState("");
-  const [visibility, setVisibility] = useState<"private" | "workspace">("private");
   const [workflowMode, setWorkflowMode] = useState<string>("parallel");
   const [catalog, setCatalog] = useState<Agent[]>([]);
   const [selected, setSelected] = useState<Record<string, MemberRole>>({});
@@ -102,7 +96,6 @@ export function RoomsNew() {
       const room = await api.post<Room>("/rooms", {
         name: name.trim(),
         description: description.trim() || undefined,
-        visibility,
         settings,
         member_agent_ids: Object.keys(selected),
       });
@@ -121,7 +114,6 @@ export function RoomsNew() {
   }
 
   const modeMeta = WORKFLOW_MODES.find((m) => m.value === workflowMode);
-  const visibilityMeta = VISIBILITY_OPTIONS.find((v) => v.value === visibility);
 
   return (
     <div>
@@ -172,24 +164,6 @@ export function RoomsNew() {
                 placeholder="Koordinasikan riset, produksi, dan QA konten dalam satu room…"
                 className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
               />
-            </div>
-            <div>
-              <span className="mb-1.5 block text-[13px] font-semibold text-text" id="room-visibility-label">Visibilitas</span>
-              <div role="radiogroup" aria-labelledby="room-visibility-label" className="flex rounded-lg border border-border bg-surface-muted p-1 sm:max-w-md">
-                {VISIBILITY_OPTIONS.map((v) => (
-                  <button
-                    key={v.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={visibility === v.value}
-                    onClick={() => setVisibility(v.value)}
-                    className={`flex-1 cursor-pointer rounded-md px-3 py-2 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${visibility === v.value ? "bg-surface text-brand-800 shadow-sm ring-1 ring-brand-700/30" : "text-text-muted hover:text-text"}`}
-                  >
-                    {v.title}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-1 text-[12px] text-text-muted">{visibilityMeta?.desc}</p>
             </div>
             <div>
               <span className="mb-1.5 block text-[13px] font-semibold text-text" id="room-workflow-label">Mode Orkestrasi</span>
@@ -306,12 +280,11 @@ export function RoomsNew() {
               <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-100 text-lg font-bold text-brand-800">{(name.trim() || "R").slice(0, 1).toUpperCase()}</span>
               <div className="min-w-0">
                 <p className="truncate font-bold text-text">{name.trim() || "Nama Room"}</p>
-                <p className="text-[12px] text-text-muted">{modeMeta?.title} · {visibilityMeta?.title}</p>
+                <p className="text-[12px] text-text-muted">{modeMeta?.title}</p>
               </div>
             </div>
             <p className="mt-3 line-clamp-2 text-[13px] text-text-muted">{description.trim() || "Tujuan kolaborasi"}</p>
             <div className="mt-4 space-y-2 rounded-lg bg-surface-muted p-3 text-[13px]">
-              <div className="flex justify-between gap-3"><span className="text-text-muted">Visibilitas</span><span className="font-semibold text-text">{visibilityMeta?.title ?? "—"}</span></div>
               <div className="flex justify-between gap-3"><span className="text-text-muted">Mode orkestrasi</span><span className="font-semibold text-text">{modeMeta?.title ?? "—"}</span></div>
               {workflowMode === "a2a_relay" && (
                 <div className="flex justify-between gap-3"><span className="text-text-muted">Batas hop</span><span className="font-semibold text-text">{maxHops || "—"}</span></div>

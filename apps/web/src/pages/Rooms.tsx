@@ -127,10 +127,6 @@ export function MemberPicker({
   );
 }
 
-function visibilityLabel(v: string): string {
-  return v === "workspace" ? "Workspace" : "Privat";
-}
-
 function lastMessagePreview(room: Room, names: Map<string, Agent>): string | null {
   const lm = room.last_message;
   if (!lm) return null;
@@ -233,7 +229,7 @@ export function Rooms() {
                       )}
                     </span>
                     <span className="mt-0.5 block text-[12px] text-text-muted">
-                      {room.member_count} Agent · {visibilityLabel(room.visibility)}
+                      {room.member_count} Agent
                     </span>
                   </span>
                   <StatusPill status={room.status} />

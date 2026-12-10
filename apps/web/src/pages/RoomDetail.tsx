@@ -98,10 +98,6 @@ async function downloadRoomFile(roomId: string, att: RoomAttachment): Promise<vo
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function visibilityLabel(v: string): string {
-  return v === "workspace" ? "Workspace" : "Privat";
-}
-
 interface RelayRequest {
   message: RoomMessage;
   senderAgentId: string;
@@ -1031,7 +1027,7 @@ export function RoomDetail() {
                 <StatusPill status={room.status} />
               </div>
               <p className="mt-1 text-[13px] text-text-muted">
-                {activeMembers.length} Agent · {visibilityLabel(room.visibility)} · Diperbarui {relTime(room.updated_at)}
+                {activeMembers.length} Agent · Diperbarui {relTime(room.updated_at)}
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <div className="flex gap-1" role="tablist" aria-label="Bagian room">
@@ -1449,7 +1445,6 @@ export function RoomDetail() {
             {room.description && <p className="mb-3 text-[13px] text-text-muted">{room.description}</p>}
             <dl className="space-y-2 text-[13px]">
               <InfoRow label="Slug" value={room.slug} />
-              <InfoRow label="Visibilitas" value={visibilityLabel(room.visibility)} />
               <InfoRow label="Status" value={ROOM_STATUS_LABEL[room.status] ?? room.status} />
               <InfoRow label="Jumlah Agent" value={`${activeMembers.length} aktif`} />
               <InfoRow label="Dibuat" value={new Date(room.created_at).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })} />
@@ -2082,7 +2077,6 @@ function SettingsModal({
 }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [visibility, setVisibility] = useState<"private" | "workspace">("private");
   const [status, setStatus] = useState<"active" | "paused">("active");
   const [workflow, setWorkflow] = useState("parallel");
   const [error, setError] = useState("");
@@ -2094,7 +2088,6 @@ function SettingsModal({
     if (!open) return;
     setName(room.name);
     setDescription(room.description ?? "");
-    setVisibility(room.visibility === "workspace" ? "workspace" : "private");
     setStatus(room.status === "paused" ? "paused" : "active");
     setWorkflow(workflowModeOf(room) || "parallel");
     setError("");
@@ -2113,7 +2106,6 @@ function SettingsModal({
       await api.patch(`/rooms/${room.id}`, {
         name: name.trim(),
         description: description.trim(),
-        visibility,
         status,
         settings: { ...room.settings, workflow_mode: workflow },
       });
@@ -2156,18 +2148,6 @@ function SettingsModal({
           />
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="settings-vis" className="mb-0.5 block text-[13px] font-semibold text-text">Visibilitas</label>
-            <select
-              id="settings-vis"
-              value={visibility}
-              onChange={(e) => setVisibility(e.target.value as "private" | "workspace")}
-              className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30"
-            >
-              <option value="private">Privat</option>
-              <option value="workspace">Workspace</option>
-            </select>
-          </div>
           <div>
             <label htmlFor="settings-workflow" className="mb-0.5 block text-[13px] font-semibold text-text">Mode Orkestrasi</label>
             <select
