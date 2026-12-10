@@ -124,7 +124,7 @@ export function RoomsNew() {
   const visibilityMeta = VISIBILITY_OPTIONS.find((v) => v.value === visibility);
 
   return (
-    <div className="mx-auto w-full max-w-[1400px]">
+    <div>
       <button type="button" onClick={() => navigate("/rooms")} className="mb-4 flex cursor-pointer items-center gap-1 text-[13px] font-semibold text-text-muted hover:text-text">
         <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Kembali ke daftar room
       </button>
@@ -152,8 +152,8 @@ export function RoomsNew() {
         </Card>
       )}
 
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void create(); } }} className="min-w-0">
+      <div className="grid gap-6 lg:grid-cols-3">
+        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void create(); } }} className="min-w-0 lg:col-span-2">
         {stepIdx === 0 && (
           <Card className="space-y-4">
             <h2 className="text-[15px] font-bold text-text">Identitas &amp; Tujuan</h2>
@@ -288,7 +288,7 @@ export function RoomsNew() {
           <Button variant="secondary" onClick={() => navigate("/rooms")}>Batal</Button>
           <div className="ml-auto flex gap-2">
             {stepIdx > 0 && (
-              <Button variant="ghost" onClick={() => goStep(stepIdx - 1)}>Kembali</Button>
+              <Button variant="secondary" onClick={() => goStep(stepIdx - 1)}>Kembali</Button>
             )}
             {!isLastStep ? (
               <Button onClick={nextStep}>Berikutnya</Button>
@@ -299,40 +299,44 @@ export function RoomsNew() {
         </div>
         </form>
 
-        <aside aria-label="Ringkasan room" className="min-w-0 lg:sticky lg:top-24">
-          <Card>
-            <h2 className="mb-3 text-[15px] font-bold text-text">Ringkasan room</h2>
-            <dl className="space-y-2.5 text-[13px]">
-              <SummaryRow label="Nama" value={name.trim() || "—"} />
-              <SummaryRow label="Tujuan" value={description.trim() || "—"} truncate />
-              <SummaryRow label="Visibilitas" value={visibilityMeta?.title ?? "—"} />
-              <SummaryRow label="Mode orkestrasi" value={modeMeta?.title ?? "—"} />
-              {workflowMode === "a2a_relay" && <SummaryRow label="Batas hop" value={maxHops || "—"} />}
-              <div>
-                <dt className="text-text-muted">Peserta</dt>
-                <dd className="mt-0.5 font-semibold text-text">
-                  {selectedCount === 0
-                    ? "Belum dipilih"
-                    : `${selectedCount} agent: ${selectedNames.slice(0, 3).join(", ")}${selectedCount > 3 ? `, dan ${selectedCount - 3} lainnya` : ""}`}
-                </dd>
+        <div>
+          <Card className="sticky top-20">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-text-muted">Ringkasan Room</h3>
+            <div className="mt-4 flex items-center gap-3">
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-100 text-lg font-bold text-brand-800">{(name.trim() || "R").slice(0, 1).toUpperCase()}</span>
+              <div className="min-w-0">
+                <p className="truncate font-bold text-text">{name.trim() || "Nama Room"}</p>
+                <p className="text-[12px] text-text-muted">{modeMeta?.title} · {visibilityMeta?.title}</p>
               </div>
-              <SummaryRow label="Brief awal" value={brief.trim() ? "Diisi" : "Tidak diisi"} />
-            </dl>
+            </div>
+            <p className="mt-3 line-clamp-2 text-[13px] text-text-muted">{description.trim() || "Tujuan kolaborasi"}</p>
+            <div className="mt-4 space-y-2 rounded-lg bg-surface-muted p-3 text-[13px]">
+              <div className="flex justify-between gap-3"><span className="text-text-muted">Visibilitas</span><span className="font-semibold text-text">{visibilityMeta?.title ?? "—"}</span></div>
+              <div className="flex justify-between gap-3"><span className="text-text-muted">Mode orkestrasi</span><span className="font-semibold text-text">{modeMeta?.title ?? "—"}</span></div>
+              {workflowMode === "a2a_relay" && (
+                <div className="flex justify-between gap-3"><span className="text-text-muted">Batas hop</span><span className="font-semibold text-text">{maxHops || "—"}</span></div>
+              )}
+              <div className="flex justify-between gap-3"><span className="text-text-muted">Brief awal</span><span className="font-semibold text-text">{brief.trim() ? "Diisi" : "Tidak diisi"}</span></div>
+            </div>
+            {selectedCount > 0 ? (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {selectedNames.slice(0, 6).map((n, i) => (
+                  <span key={`${n}-${i}`} className="rounded-full bg-brand-100 px-2.5 py-0.5 text-[11px] font-semibold text-brand-800">{n}</span>
+                ))}
+                {selectedCount > 6 && (
+                  <span className="rounded-full bg-brand-100 px-2.5 py-0.5 text-[11px] font-semibold text-brand-800">+{selectedCount - 6}</span>
+                )}
+              </div>
+            ) : (
+              <p className="mt-3 text-[12px] text-text-muted">Belum ada agent dipilih.</p>
+            )}
             <p className="mt-4 border-t border-border pt-3 text-[12px] leading-snug text-text-muted">
               Room langsung terbuka setelah dibuat dan bisa diatur ulang dari Pengaturan Room.
             </p>
           </Card>
-        </aside>
+        </div>
       </div>
     </div>
   );
 }
 
-function SummaryRow({ label, value, truncate = false }: { label: string; value: string; truncate?: boolean }) {
-  return (
-    <div className="flex items-baseline justify-between gap-3">
-      <dt className="shrink-0 text-text-muted">{label}</dt>
-      <dd className={`text-right font-semibold text-text ${truncate ? "line-clamp-2" : ""}`}>{value}</dd>
-    </div>
-  );
-}
