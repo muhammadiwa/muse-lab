@@ -124,6 +124,25 @@ async function seedRoomViaApi(
   return room.id as string;
 }
 
+// Drives the create-room wizard: step 1 identity, step 2 members,
+// step 3 brief + summary + submit.
+async function createRoomViaWizard(
+  page: Page,
+  opts: { name: string; description?: string; memberIds?: string[]; brief?: string },
+): Promise<void> {
+  await page.goto("/rooms/new");
+  await page.fill("#room-name", opts.name);
+  if (opts.description) await page.fill("#room-desc", opts.description);
+  await page.getByRole("button", { name: "Berikutnya" }).click();
+  for (const id of opts.memberIds ?? []) {
+    await page.locator(`#member-${id}`).check();
+  }
+  await page.getByRole("button", { name: "Berikutnya" }).click();
+  if (opts.brief) await page.fill("#room-brief", opts.brief);
+  await page.getByRole("button", { name: /Buat & Buka Room/ }).click();
+  await page.waitForURL(/\/rooms\/[0-9a-f-]+$/);
+}
+
 test.describe("Agent Room — create, mention, relay, activity", () => {
   test("full flow against seeded mock agents", async ({ page, request }) => {
     test.setTimeout(90_000);
@@ -131,18 +150,21 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     const { agents: [alpha], email } = await seedAgents(request, ts);
     await loginAs(page, email);
 
-    // --- create room (design 05b sections) ---
+    // --- create room via wizard (one step rendered at a time) ---
     await page.goto("/rooms/new");
-    await expect(page.getByRole("heading", { name: /1\. Identitas/ })).toBeVisible();
-    await expect(page.getByRole("heading", { name: /2\. Peserta/ })).toBeVisible();
-    await expect(page.getByRole("heading", { name: /3\. Shared Context/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Identitas & Tujuan/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Peserta Muse Agents/ })).toBeHidden();
     await page.screenshot({ path: path.join(SHOT_DIR, "create.png") });
 
     const roomName = `Room E2E ${ts}`;
     await page.fill("#room-name", roomName);
     await page.fill("#room-desc", "Kolaborasi E2E");
+    await page.getByRole("button", { name: "Berikutnya" }).click();
+    await expect(page.getByRole("heading", { name: /Peserta Muse Agents/ })).toBeVisible();
     await page.locator(`#member-${alpha.id}`).check();
     await page.getByLabel(`Role ${alpha.displayName} di room`).selectOption("owner");
+    await page.getByRole("button", { name: "Berikutnya" }).click();
+    await expect(page.getByText("Ringkasan room")).toBeVisible();
     await page.fill("#room-brief", "Brief E2E: balas singkat dan jelas.");
     await page.getByRole("button", { name: /Buat & Buka Room/ }).click();
 
@@ -195,13 +217,8 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     const { agents: [alpha, beta], email } = await seedAgents(request, ts);
     await loginAs(page, email);
 
-    await page.goto("/rooms/new");
     const roomName = `Relay E2E ${ts}`;
-    await page.fill("#room-name", roomName);
-    await page.locator(`#member-${alpha.id}`).check();
-    await page.locator(`#member-${beta.id}`).check();
-    await page.getByRole("button", { name: /Buat & Buka Room/ }).click();
-    await page.waitForURL(/\/rooms\/[0-9a-f-]+$/);
+    await createRoomViaWizard(page, { name: roomName, memberIds: [alpha.id, beta.id] });
     await expect(page.getByText("Anggota (2)")).toBeVisible();
 
     const composer = page.getByLabel("Isi pesan room");
@@ -229,13 +246,8 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     const { agents: [alpha, beta], email } = await seedAgents(request, ts);
     await loginAs(page, email);
 
-    await page.goto("/rooms/new");
     const roomName = `Lengkap E2E ${ts}`;
-    await page.fill("#room-name", roomName);
-    await page.locator(`#member-${alpha.id}`).check();
-    await page.locator(`#member-${beta.id}`).check();
-    await page.getByRole("button", { name: /Buat & Buka Room/ }).click();
-    await page.waitForURL(/\/rooms\/[0-9a-f-]+$/);
+    await createRoomViaWizard(page, { name: roomName, memberIds: [alpha.id, beta.id] });
     await expect(page.getByText("Anggota (2)")).toBeVisible();
     const composer = page.getByLabel("Isi pesan room");
     const chat = page.locator('[aria-label="Pesan room"]');
@@ -348,7 +360,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await page.screenshot({ path: path.join(SHOT_DIR, "mobile-detail.png") });
 
     await page.goto("/rooms/new");
-    await expect(page.getByRole("heading", { name: /1\. Identitas/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Identitas & Tujuan/ })).toBeVisible();
     await page.screenshot({ path: path.join(SHOT_DIR, "mobile-create.png") });
   });
 
@@ -358,12 +370,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     const { agents: [alpha, beta], email } = await seedAgents(request, ts);
     await loginAs(page, email);
 
-    await page.goto("/rooms/new");
-    await page.fill("#room-name", `Party E2E ${ts}`);
-    await page.locator(`#member-${alpha.id}`).check();
-    await page.locator(`#member-${beta.id}`).check();
-    await page.getByRole("button", { name: /Buat & Buka Room/ }).click();
-    await page.waitForURL(/\/rooms\/[0-9a-f-]+$/);
+    await createRoomViaWizard(page, { name: `Party E2E ${ts}`, memberIds: [alpha.id, beta.id] });
     await expect(page.getByText("Anggota (2)")).toBeVisible();
     const composer = page.getByLabel("Isi pesan room");
     const chat = page.locator('[aria-label="Pesan room"]');
@@ -483,7 +490,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await expect(page.getByText(agents[0].displayName, { exact: true }).first()).toBeVisible({ timeout: 10_000 });
     await page.getByTitle("Buka room agent ini").first().click();
     await page.waitForURL(new RegExp(`/rooms/${roomId}$`), { timeout: 10_000 });
-    await expect(page.getByText(`Chat Route Room ${ts}`)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole("heading", { name: `Chat Route Room ${ts}` })).toBeVisible({ timeout: 10_000 });
 
     // Agent tanpa room: dibuatkan room chat baru dan diarahkan ke sana.
     await page.goto("/agents");
