@@ -58,16 +58,16 @@ export function AgentWizard() {
 
   useEffect(() => {
     if (!workspace) return;
-    api.get<{ accounts: Account[] }>("/accounts").then((r) => setAccounts(r.accounts)).catch(() => setAccounts([]));
-    api.get<{ skills: Skill[] }>("/skills")
+    api.get<{ accounts: Account[] }>("/accounts?per_page=100").then((r) => setAccounts(r.accounts)).catch(() => setAccounts([]));
+    api.get<{ skills: Skill[] }>("/skills?per_page=100")
       .then((r) => setSkillCatalog(r.skills.filter((s) => s.status === "active")))
       .catch(() => setSkillCatalog([]));
-    api.get<{ servers: McpServer[] }>("/mcp/servers")
+    api.get<{ servers: McpServer[] }>("/mcp/servers?per_page=100")
       .then(async (r) => {
         const out: ToolOption[] = [];
         for (const srv of r.servers) {
           try {
-            const t = await api.get<{ tools: McpTool[] }>(`/mcp/servers/${srv.id}/tools`);
+            const t = await api.get<{ tools: McpTool[] }>(`/mcp/servers/${srv.id}/tools?per_page=100`);
             for (const tool of t.tools) out.push({ tool, serverName: srv.name });
           } catch { /* server tanpa tools dilewati */ }
         }

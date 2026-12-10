@@ -26,7 +26,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     try {
       const me = await api.get<User>("/me");
       setUser(me);
-      const res = await api.get<{ workspaces: Workspace[] }>("/workspaces");
+      const res = await api.get<{ workspaces: Workspace[] }>("/workspaces?per_page=100");
       // Single-tenant UX: the user has exactly one workspace.
       const ws = res.workspaces[0] ?? null;
       setWorkspace(ws);

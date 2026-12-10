@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Bot, GitCommitVertical, Link2, MessagesSquare, Pause, Play } from "lucide-react";
 import {
   api, type Account, type Agent, type AgentBindingRow, type AgentMetrics,
-  type AgentTaskEntry, type AgentToolBindingRow, type AgentVersion,
+  type AgentTaskEntry, type AgentToolBindingRow, type AgentVersion, type PaginationMeta,
   type AgentVersionFull, type McpServer, type McpTool, type RunEventRow,
   type Skill, type VersionSkillRow,
 } from "../lib/api";
@@ -85,6 +85,8 @@ export function AgentDetail() {
   const [logs, setLogs] = useState<RunEventRow[]>([]);
   const [tasksPage, setTasksPage] = useState(1);
   const [logsPage, setLogsPage] = useState(1);
+  const [tasksMeta, setTasksMeta] = useState<PaginationMeta | null>(null);
+  const [logsMeta, setLogsMeta] = useState<PaginationMeta | null>(null);
   const [metrics, setMetrics] = useState<AgentMetrics | null>(null);
 
   useEffect(() => { setTasksPage(1); setLogsPage(1); }, [agentId]);
@@ -103,14 +105,14 @@ export function AgentDetail() {
 
   const loadVersions = useCallback(() => {
     if (!workspace || !agentId) return;
-    api.get<{ versions: AgentVersion[] }>(`/agents/${agentId}/versions`)
+    api.get<{ versions: AgentVersion[] }>(`/agents/${agentId}/versions?per_page=100`)
       .then((r) => setVersions(r.versions))
       .catch(() => setVersions([]));
   }, [workspace, agentId]);
 
   const loadBindings = useCallback(() => {
     if (!workspace || !agentId) return;
-    api.get<{ bindings: AgentBindingRow[] }>(`/agents/${agentId}/accounts`)
+    api.get<{ bindings: AgentBindingRow[] }>(`/agents/${agentId}/accounts?per_page=100`)
       .then((r) => {
         const roles: Record<string, string> = {};
         const prio: Record<string, number> = {};
@@ -119,7 +121,7 @@ export function AgentDetail() {
         setBindingPriority(prio);
       })
       .catch(() => { setBindingRoles({}); setBindingPriority({}); });
-    api.get<{ accounts: Account[] }>("/accounts").then((r) => setAccounts(r.accounts)).catch(() => setAccounts([]));
+    api.get<{ accounts: Account[] }>("/accounts?per_page=100").then((r) => setAccounts(r.accounts)).catch(() => setAccounts([]));
   }, [workspace, agentId]);
 
   useEffect(() => { loadAgent(); loadVersions(); loadBindings(); }, [loadAgent, loadVersions, loadBindings]);
@@ -136,14 +138,14 @@ export function AgentDetail() {
     if (!workspace || !agentId || !selectedVersionId) { setFullVersion(null); return; }
     api.get<AgentVersionFull>(`/agents/${agentId}/versions/${selectedVersionId}`)
       .then(setFullVersion).catch(() => setFullVersion(null));
-    api.get<{ skills: VersionSkillRow[] }>(`/agents/${agentId}/skills?version_id=${selectedVersionId}`)
+    api.get<{ skills: VersionSkillRow[] }>(`/agents/${agentId}/skills?version_id=${selectedVersionId}&per_page=100`)
       .then((r) => {
         setVersionSkills(r.skills);
         const checked: Record<string, boolean> = {};
         for (const s of r.skills) checked[s.skill_id] = s.enabled;
         setSkillChecked(checked);
       }).catch(() => setVersionSkills([]));
-    api.get<{ tools: AgentToolBindingRow[] }>(`/agents/${agentId}/tools?version_id=${selectedVersionId}`)
+    api.get<{ tools: AgentToolBindingRow[] }>(`/agents/${agentId}/tools?version_id=${selectedVersionId}&per_page=100`)
       .then((r) => {
         setVersionTools(r.tools);
         const sel: Record<string, { enabled: boolean; approval_mode: string }> = {};
@@ -156,17 +158,17 @@ export function AgentDetail() {
   useEffect(() => {
     if (!workspace || !agentId) return;
     if (tab === "skills" && skillCatalog.length === 0) {
-      api.get<{ skills: Skill[] }>("/skills")
+      api.get<{ skills: Skill[] }>("/skills?per_page=100")
         .then((r) => setSkillCatalog(r.skills.filter((s) => s.status === "active")))
         .catch(() => setSkillCatalog([]));
     }
     if (tab === "tools" && toolCatalog.length === 0) {
-      api.get<{ servers: McpServer[] }>("/mcp/servers")
+      api.get<{ servers: McpServer[] }>("/mcp/servers?per_page=100")
         .then(async (r) => {
           const all: { tool: McpTool; serverName: string }[] = [];
           for (const srv of r.servers) {
             try {
-              const t = await api.get<{ tools: McpTool[] }>(`/mcp/servers/${srv.id}/tools`);
+              const t = await api.get<{ tools: McpTool[] }>(`/mcp/servers/${srv.id}/tools?per_page=100`);
               for (const tool of t.tools) all.push({ tool, serverName: srv.name });
             } catch { /* server tanpa katalog dilewati */ }
           }
@@ -175,18 +177,26 @@ export function AgentDetail() {
         .catch(() => setToolCatalog([]));
     }
     if (tab === "tasks") {
-      api.get<{ tasks: AgentTaskEntry[] }>(`/agents/${agentId}/tasks?limit=50`)
-        .then((r) => setTasks(r.tasks)).catch(() => setTasks([]));
+      api.get<{ tasks: AgentTaskEntry[]; pagination: PaginationMeta }>(`/agents/${agentId}/tasks?page=${tasksPage}&per_page=10`)
+        .then((r) => { setTasks(r.tasks); setTasksMeta(r.pagination); }).catch(() => { setTasks([]); setTasksMeta(null); });
     }
     if (tab === "logs") {
-      api.get<{ events: RunEventRow[] }>(`/agents/${agentId}/logs?limit=100`)
-        .then((r) => setLogs(r.events)).catch(() => setLogs([]));
+      api.get<{ events: RunEventRow[]; pagination: PaginationMeta }>(`/agents/${agentId}/logs?page=${logsPage}&per_page=20`)
+        .then((r) => { setLogs(r.events); setLogsMeta(r.pagination); }).catch(() => { setLogs([]); setLogsMeta(null); });
     }
     if (tab === "metrics") {
       api.get<AgentMetrics>(`/agents/${agentId}/metrics`)
         .then(setMetrics).catch(() => setMetrics(null));
     }
-  }, [workspace, agentId, tab, skillCatalog.length, toolCatalog.length]);
+  }, [workspace, agentId, tab, skillCatalog.length, toolCatalog.length, tasksPage, logsPage]);
+
+  // Clamp pages when the server total shrinks beneath the current page.
+  useEffect(() => {
+    if (tasksMeta && tasksMeta.total_pages > 0 && tasksPage > tasksMeta.total_pages) setTasksPage(tasksMeta.total_pages);
+  }, [tasksMeta, tasksPage]);
+  useEffect(() => {
+    if (logsMeta && logsMeta.total_pages > 0 && logsPage > logsMeta.total_pages) setLogsPage(logsMeta.total_pages);
+  }, [logsMeta, logsPage]);
 
   const selectedVersion = useMemo(
     () => versions.find((v) => v.id === selectedVersionId) ?? null,
@@ -507,7 +517,7 @@ export function AgentDetail() {
                 <th className="px-4 py-3">Tugas</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Run agent</th><th className="px-4 py-3">Run terakhir</th><th className="px-4 py-3">Dibuat</th>
               </tr></thead>
               <tbody>
-                {tasks.slice((tasksPage - 1) * 10, tasksPage * 10).map((t) => (
+                {tasks.map((t) => (
                   <tr key={t.id} className="border-b border-border last:border-0 hover:bg-surface-muted/50">
                     <td className="max-w-[320px] px-4 py-3"><p className="truncate font-semibold text-text">{t.title}</p><p className="text-[11px] text-text-muted">{t.id.slice(0, 8)}</p></td>
                     <td className="px-4 py-3"><StatusPill status={t.status} /></td>
@@ -521,7 +531,7 @@ export function AgentDetail() {
             </table>
           )}
         </Card>
-        <Pagination page={tasksPage} pageCount={Math.max(1, Math.ceil(tasks.length / 10))} total={tasks.length} noun="tugas" pageSize={10} onPage={setTasksPage} />
+        <Pagination page={tasksMeta?.page ?? tasksPage} pageCount={Math.max(1, tasksMeta?.total_pages ?? 1)} total={tasksMeta?.total_items ?? tasks.length} noun="tugas" pageSize={tasksMeta?.per_page ?? 10} onPage={setTasksPage} />
         </div>
       )}
 
@@ -530,7 +540,7 @@ export function AgentDetail() {
         <Card className="space-y-2">
           {logs.length === 0 ? (
             <p className="py-6 text-center text-sm text-text-muted">Belum ada log run untuk agent ini.</p>
-          ) : logs.slice((logsPage - 1) * 20, logsPage * 20).map((ev, i) => (
+          ) : logs.map((ev, i) => (
             <div key={`${ev.run_id}-${ev.sequence_no}-${i}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border pb-2 text-[13px] last:border-0">
               <span className="text-text-muted">{fmtDate(ev.created_at)}</span>
               <span className="font-semibold capitalize text-text">{ev.event_type.replace(/_/g, " ")}</span>
@@ -539,7 +549,7 @@ export function AgentDetail() {
             </div>
           ))}
         </Card>
-        <Pagination page={logsPage} pageCount={Math.max(1, Math.ceil(logs.length / 20))} total={logs.length} noun="event log" pageSize={20} onPage={setLogsPage} />
+        <Pagination page={logsMeta?.page ?? logsPage} pageCount={Math.max(1, logsMeta?.total_pages ?? 1)} total={logsMeta?.total_items ?? logs.length} noun="event log" pageSize={logsMeta?.per_page ?? 20} onPage={setLogsPage} />
         </div>
       )}
 

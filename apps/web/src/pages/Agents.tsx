@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bot, Plus, Play, Pause, MessagesSquare, Settings, Grid, List, Link2, GitCommitVertical, Upload,
 } from "lucide-react";
-import { api, type Account, type Agent, type AgentVersion } from "../lib/api";
+import { api, type Account, type AccountListSummary, type Agent, type AgentVersion, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
 import { Button, Card, Modal, Pagination, StatusPill } from "../components/ui";
@@ -38,42 +38,60 @@ export function Agents() {
   const [view, setView] = useState<"grid" | "table">("grid");
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(6);
+  const [meta, setMeta] = useState<PaginationMeta | null>(null);
+  const [counts, setCounts] = useState({ all: 0, online: 0, paused: 0, draft: 0 });
+  const [accountSummary, setAccountSummary] = useState<AccountListSummary | null>(null);
 
   const [bindFor, setBindFor] = useState<Agent | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
 
-  const load = useCallback(() => {
+  const q = params.get("q")?.toLowerCase() ?? "";
+
+  // Server-side paging: the backend filters by status/q and returns one
+  // page plus its pagination meta.
+  const loadPage = useCallback(() => {
     if (!workspace) return;
-    Promise.all([
-      api.get<{ agents: Agent[] }>("/agents"),
-      api.get<{ accounts: Account[] }>("/accounts"),
-    ]).then(([a, c]) => { setAgents(a.agents); setAccounts(c.accounts); }).catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
+    const query = new URLSearchParams({ page: String(page), per_page: String(perPage) });
+    if (filter !== "all") query.set("status", filter);
+    if (q) query.set("q", q);
+    api.get<{ agents: Agent[]; pagination: PaginationMeta }>(`/agents?${query}`)
+      .then((r) => { setAgents(r.agents); setMeta(r.pagination); })
+      .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
+  }, [workspace, page, perPage, filter, q]);
+
+  const loadCounts = useCallback(() => {
+    if (!workspace) return;
+    const fetchCount = (status?: string) =>
+      api.get<{ pagination: PaginationMeta }>(`/agents?per_page=1${status ? `&status=${status}` : ""}`)
+        .then((r) => r.pagination.total_items).catch(() => 0);
+    Promise.all([fetchCount(), fetchCount("online"), fetchCount("paused"), fetchCount("draft")])
+      .then(([all, online, paused, draft]) => setCounts({ all, online, paused, draft }));
   }, [workspace]);
 
-  useEffect(load, [load]);
+  const loadAccounts = useCallback(() => {
+    if (!workspace) return;
+    api.get<{ accounts: Account[]; summary: AccountListSummary }>("/accounts?per_page=100")
+      .then((r) => { setAccounts(r.accounts); setAccountSummary(r.summary); })
+      .catch(() => {});
+  }, [workspace]);
 
-  const q = params.get("q")?.toLowerCase();
-  const filtered = useMemo(() => {
-    let list = agents;
-    if (q) list = list.filter((a) => a.display_name.toLowerCase().includes(q) || a.slug.includes(q));
-    if (filter === "online") list = list.filter((a) => ONLINE.has(a.status));
-    if (filter === "paused") list = list.filter((a) => a.status === "disabled");
-    if (filter === "draft") list = list.filter((a) => a.status === "draft");
-    return list;
-  }, [agents, q, filter]);
+  // reload refreshes page, counts, and accounts after mutations.
+  const load = useCallback(() => { loadPage(); loadCounts(); loadAccounts(); }, [loadPage, loadCounts, loadAccounts]);
 
-  const pageCount = Math.max(1, Math.ceil(filtered.length / perPage));
-  const paged = filtered.slice((page - 1) * perPage, page * perPage);
+  useEffect(loadPage, [loadPage]);
+  useEffect(() => { loadCounts(); loadAccounts(); }, [loadCounts, loadAccounts]);
 
   // Keep the current page valid when filters, search, or page size
   // shrink the result set underneath it.
   useEffect(() => { setPage(1); }, [filter, q, perPage]);
-  useEffect(() => { if (page > pageCount) setPage(pageCount); }, [page, pageCount]);
+  useEffect(() => {
+    if (meta && meta.total_pages > 0 && page > meta.total_pages) setPage(meta.total_pages);
+  }, [meta, page]);
 
   async function publish(agent: Agent) {
     setError("");
     try {
-      const { versions } = await api.get<{ versions: AgentVersion[] }>(`/agents/${agent.id}/versions`);
+      const { versions } = await api.get<{ versions: AgentVersion[] }>(`/agents/${agent.id}/versions?per_page=100`);
       if (versions.length === 0) { setError("Buat versi terlebih dahulu sebelum publish."); return; }
       const latest = [...versions].sort((x, y) => y.version_no - x.version_no)[0];
       await api.post(`/agents/${agent.id}/publish`, { version_id: latest.id });
@@ -92,7 +110,7 @@ export function Agents() {
   function openBind(agent: Agent) {
     setBindFor(agent);
     setSelected({});
-    api.get<{ bindings: { account_id: string; role: string }[] }>(`/agents/${agent.id}/accounts`)
+    api.get<{ bindings: { account_id: string; role: string }[] }>(`/agents/${agent.id}/accounts?per_page=100`)
       .then((r) => {
         const cur: Record<string, string> = {};
         for (const b of r.bindings) cur[b.account_id] = b.role;
@@ -124,21 +142,21 @@ export function Agents() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
-          <Pill active={filter === "all"} onClick={() => setFilter("all")}>Semua ({agents.length})</Pill>
-          <Pill active={filter === "online"} onClick={() => setFilter("online")}>Online ({agents.filter((a) => ONLINE.has(a.status)).length})</Pill>
-          <Pill active={filter === "paused"} onClick={() => setFilter("paused")}>Paused ({agents.filter((a) => a.status === "disabled").length})</Pill>
-          <Pill active={filter === "draft"} onClick={() => setFilter("draft")}>Draft ({agents.filter((a) => a.status === "draft").length})</Pill>
+          <Pill active={filter === "all"} onClick={() => setFilter("all")}>Semua ({counts.all})</Pill>
+          <Pill active={filter === "online"} onClick={() => setFilter("online")}>Online ({counts.online})</Pill>
+          <Pill active={filter === "paused"} onClick={() => setFilter("paused")}>Paused ({counts.paused})</Pill>
+          <Pill active={filter === "draft"} onClick={() => setFilter("draft")}>Draft ({counts.draft})</Pill>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[12px] text-text-muted">{accounts.length} Akun Muse · {accounts.filter((a) => a.connection_status === "connected").length} terhubung</span>
+          <span className="text-[12px] text-text-muted">{accountSummary ? `${accountSummary.total} Akun Muse · ${accountSummary.connected} terhubung` : `${accounts.length} Akun Muse`}</span>
           <button type="button" onClick={() => setView("grid")} className={`cursor-pointer rounded-lg border p-2 ${view === "grid" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Grid"><Grid className="h-4 w-4" /></button>
           <button type="button" onClick={() => setView("table")} className={`cursor-pointer rounded-lg border p-2 ${view === "table" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Tabel"><List className="h-4 w-4" /></button>
         </div>
       </div>
 
-      {paged.length === 0 ? (
+      {agents.length === 0 ? (
         <Card className="mt-4 py-12 text-center text-sm text-text-muted">
-          {agents.length === 0 ? "Belum ada agent. Klik \"Buat Agent\" untuk memulai." : "Tidak ada agent yang cocok dengan filter saat ini."}
+          {counts.all === 0 ? "Belum ada agent. Klik \"Buat Agent\" untuk memulai." : "Tidak ada agent yang cocok dengan filter saat ini."}
         </Card>
       ) : view === "table" ? (
         <Card className="mt-4 overflow-x-auto p-0">
@@ -147,7 +165,7 @@ export function Agents() {
               <th className="px-4 py-3">Agent</th><th className="px-4 py-3">Role</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Akun</th><th className="px-4 py-3">Terakhir Aktif</th><th className="px-4 py-3">Aksi</th>
             </tr></thead>
             <tbody>
-              {paged.map((a) => (
+              {agents.map((a) => (
                 <tr key={a.id} className="border-b border-border last:border-0 hover:bg-surface-muted/50">
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
@@ -183,7 +201,7 @@ export function Agents() {
         </Card>
       ) : (
         <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {paged.map((a) => (
+          {agents.map((a) => (
             <Card key={a.id} className="flex flex-col p-4">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-3">
@@ -226,14 +244,14 @@ export function Agents() {
         </div>
       )}
 
-      {filtered.length > 0 && (
+      {meta && meta.total_items > 0 && (
         <div className="mt-5">
           <Pagination
-            page={page}
-            pageCount={pageCount}
-            total={filtered.length}
+            page={meta.page}
+            pageCount={Math.max(1, meta.total_pages)}
+            total={meta.total_items}
             noun="agent"
-            pageSize={perPage}
+            pageSize={meta.per_page}
             pageSizeOptions={PAGE_SIZES}
             onPage={setPage}
             onPageSize={(n) => setPerPage(n)}

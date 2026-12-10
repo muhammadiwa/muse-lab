@@ -173,6 +173,23 @@ export interface AccountUsage {
   checked_at?: string;
 }
 
+// PaginationMeta mirrors the backend ?page/?per_page contract: every list
+// response carries this block next to its items.
+export interface PaginationMeta {
+  page: number;
+  per_page: number;
+  total_items: number;
+  total_pages: number;
+}
+
+export interface AccountListSummary {
+  total: number;
+  connected: number;
+  near_limit: number;
+  bound_agents: number;
+  avg_quota_percent: number | null;
+}
+
 export interface Agent {
   id: string;
   slug: string;

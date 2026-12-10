@@ -48,14 +48,14 @@ export function Conversations() {
 
   const loadHistory = useCallback((id: string) => {
     if (!id) { setHistory([]); return; }
-    api.get<{ tasks: AgentTaskEntry[] }>(`/agents/${id}/tasks?limit=30`)
+    api.get<{ tasks: AgentTaskEntry[] }>(`/agents/${id}/tasks?page=1&per_page=30`)
       .then((r) => setHistory(r.tasks))
       .catch(() => setHistory([]));
   }, []);
 
   useEffect(() => {
     if (!workspace) return;
-    api.get<{ agents: Agent[] }>("/agents")
+    api.get<{ agents: Agent[] }>("/agents?per_page=100")
       .then((r) => {
         setAgents(r.agents);
         if (!agentId) {
@@ -163,7 +163,7 @@ export function Conversations() {
     setError("");
     stopStream();
     try {
-      const runsRes = await api.get<{ runs: RunRow[] }>(`/tasks/${task.id}/runs`);
+      const runsRes = await api.get<{ runs: RunRow[] }>(`/tasks/${task.id}/runs?per_page=100`);
       const mine = runsRes.runs.filter((r) => r.agent_id === agentId);
       const run = [...mine].sort((a, b) => b.run_no - a.run_no)[0] ?? runsRes.runs[0];
       if (!run) { setError("Tugas ini belum memiliki run."); return; }

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, Trash2 } from "lucide-react";
-import { api, type Account, type AccountBinding, type AccountUsage, type ActivityItem, type Agent, type AgentBindingRow } from "../lib/api";
+import { api, type Account, type AccountBinding, type AccountListSummary, type AccountUsage, type ActivityItem, type Agent, type AgentBindingRow, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
-import { Button, Card, Modal, StatusPill } from "../components/ui";
+import { Button, Card, Modal, Pagination, StatusPill } from "../components/ui";
 
 type Filter = "all" | "active" | "limit";
 type Tab = "overview" | "agents" | "quota" | "session" | "log";
@@ -59,28 +59,46 @@ export function Accounts() {
   const [allAgents, setAllAgents] = useState<Agent[]>([]);
   const [bindAgentId, setBindAgentId] = useState("");
   const [bindRole, setBindRole] = useState("primary");
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
+  const [meta, setMeta] = useState<PaginationMeta | null>(null);
+  const [summary, setSummary] = useState<AccountListSummary | null>(null);
 
+  const query = (searchParams.get("q") ?? "").trim().toLowerCase();
+
+  // Server-side paging: status/quota/search filters go to the backend,
+  // which returns one page plus pagination meta and workspace summary.
   const load = useCallback(() => {
     if (!workspace) return;
-    api.get<{ accounts: Account[] }>("/accounts")
-      .then((r) => setAccounts(r.accounts))
+    const params = new URLSearchParams({ page: String(page), per_page: String(perPage) });
+    if (filter === "active") params.set("connection_status", "connected");
+    if (filter === "limit") params.set("min_used_percent", "80");
+    if (query) params.set("q", query);
+    api.get<{ accounts: Account[]; pagination: PaginationMeta; summary: AccountListSummary }>(`/accounts?${params}`)
+      .then((r) => { setAccounts(r.accounts); setMeta(r.pagination); setSummary(r.summary); })
       .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
-  }, [workspace]);
+  }, [workspace, page, perPage, filter, query]);
 
   const loadDetail = useCallback((id: string) => {
     api.get<Account>(`/accounts/${id}`).then(setDetail).catch(() => setDetail(null));
-    api.get<{ bindings: AccountBinding[] }>(`/accounts/${id}/bindings`).then((r) => setBindings(r.bindings)).catch(() => setBindings([]));
+    api.get<{ bindings: AccountBinding[] }>(`/accounts/${id}/bindings?per_page=100`).then((r) => setBindings(r.bindings)).catch(() => setBindings([]));
     api.get<AccountUsage>(`/accounts/${id}/usage`).then(setUsage).catch(() => setUsage(null));
-    api.get<{ activity: ActivityItem[] }>(`/activity?resource_id=${encodeURIComponent(id)}&limit=50`)
+    api.get<{ activity: ActivityItem[] }>(`/activity?resource_id=${encodeURIComponent(id)}&per_page=50`)
       .then((r) => setActivity(r.activity))
       .catch(() => setActivity([]));
   }, []);
 
   useEffect(load, [load]);
 
+  // Back to page 1 whenever the result set definition changes.
+  useEffect(() => { setPage(1); }, [filter, query, perPage]);
+  useEffect(() => {
+    if (meta && meta.total_pages > 0 && page > meta.total_pages) setPage(meta.total_pages);
+  }, [meta, page]);
+
   useEffect(() => {
     if (!workspace) return;
-    api.get<{ agents: Agent[] }>("/agents").then((r) => setAllAgents(r.agents)).catch(() => setAllAgents([]));
+    api.get<{ agents: Agent[] }>("/agents?per_page=100").then((r) => setAllAgents(r.agents)).catch(() => setAllAgents([]));
   }, [workspace]);
 
   // Load full detail (incl. masked hint), bindings, usage, and account log.
@@ -89,28 +107,14 @@ export function Accounts() {
     loadDetail(selectedId);
   }, [selectedId, loadDetail]);
 
-  const query = (searchParams.get("q") ?? "").trim().toLowerCase();
-
-  const filtered = useMemo(() => {
-    let list = accounts;
-    if (filter === "active") list = list.filter((a) => a.connection_status === "connected");
-    if (filter === "limit") list = list.filter((a) => (a.quota?.percent_used ?? 0) >= 80);
-    if (query) {
-      list = list.filter((a) =>
-        a.label.toLowerCase().includes(query) ||
-        (a.email ?? "").toLowerCase().includes(query) ||
-        (a.display_identity ?? "").toLowerCase().includes(query),
-      );
-    }
-    return list;
-  }, [accounts, filter, query]);
-
-  const activeCount = accounts.filter((a) => a.connection_status === "connected").length;
-  const limitCount = accounts.filter((a) => (a.quota?.percent_used ?? 0) >= 80).length;
-  const totalAgents = accounts.reduce((s, a) => s + a.bound_count, 0);
-  const withQuota = accounts.filter((a) => a.quota?.percent_used != null);
-  const avgQuota = withQuota.length ? Math.round(withQuota.reduce((s, a) => s + (a.quota?.percent_used ?? 0), 0) / withQuota.length) : null;
-  const onlinePct = accounts.length ? Math.round((activeCount / accounts.length) * 100) : 0;
+  // KPI figures come from the backend summary (full workspace), not the
+  // current page, so they stay correct while paging.
+  const totalCount = summary?.total ?? meta?.total_items ?? 0;
+  const activeCount = summary?.connected ?? 0;
+  const limitCount = summary?.near_limit ?? 0;
+  const totalAgents = summary?.bound_agents ?? 0;
+  const avgQuota = summary?.avg_quota_percent ?? null;
+  const onlinePct = totalCount ? Math.round((activeCount / totalCount) * 100) : 0;
 
   async function connect(e: React.FormEvent) {
     e.preventDefault();
@@ -166,7 +170,7 @@ export function Accounts() {
   // S804: two-way binding from the account side. Mutations go through the
   // agent binding replace-set so both views stay consistent.
   async function mutateAgentBindings(agentId: string, mutate: (bindings: AgentBindingRow[]) => AgentBindingRow[]) {
-    const r = await api.get<{ bindings: AgentBindingRow[] }>(`/agents/${agentId}/accounts`);
+    const r = await api.get<{ bindings: AgentBindingRow[] }>(`/agents/${agentId}/accounts?per_page=100`);
     const next = mutate(r.bindings).map((b) => ({
       account_id: b.account_id, role: b.role, priority: b.priority ?? 0, enabled: b.enabled,
     }));
@@ -219,7 +223,7 @@ export function Accounts() {
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Kpi label="Total Akun" value={String(accounts.length)} right={<span className="text-[12px] text-text-muted">Pool Akun Muse</span>} />
+        <Kpi label="Total Akun" value={String(totalCount)} right={<span className="text-[12px] text-text-muted">Pool Akun Muse</span>} />
         <Kpi label="Akun Aktif" value={String(activeCount)} right={<span className="rounded-full bg-brand-100 px-2 py-0.5 text-[11px] font-semibold text-brand-800">{onlinePct}% Online</span>} />
         <Kpi label="Agent Terhubung" value={String(totalAgents)} right={<span className="text-[12px] text-text-muted">Terdistribusi</span>} />
         <Kpi label="Rata-rata Kuota" value={avgQuota == null ? "—" : `${avgQuota}%`} right={<span className="text-[12px] text-text-muted">dari semua akun</span>} />
@@ -227,15 +231,15 @@ export function Accounts() {
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
-          <Chip active={filter === "all"} onClick={() => setFilter("all")}>Semua ({accounts.length})</Chip>
+          <Chip active={filter === "all"} onClick={() => setFilter("all")}>Semua ({totalCount})</Chip>
           <Chip active={filter === "active"} onClick={() => setFilter("active")}>Aktif ({activeCount})</Chip>
           <Chip active={filter === "limit"} onClick={() => setFilter("limit")}>Mendekati Batas ({limitCount})</Chip>
         </div>
       </div>
 
       <Card className="mt-4 overflow-x-auto p-0">
-        {filtered.length === 0 ? (
-          <p className="p-8 text-center text-sm text-text-muted">Belum ada akun. Hubungkan akun pertama Anda.</p>
+        {accounts.length === 0 ? (
+          <p className="p-8 text-center text-sm text-text-muted">{totalCount === 0 ? "Belum ada akun. Hubungkan akun pertama Anda." : "Tidak ada akun yang cocok dengan filter saat ini."}</p>
         ) : (
           <table className="w-full min-w-[860px] text-left text-sm">
             <thead className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
@@ -250,11 +254,11 @@ export function Accounts() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((a, i) => (
+              {accounts.map((a, i) => (
                 <tr key={a.id} onClick={() => { setSelectedId(a.id); setTab("overview"); }} className={`cursor-pointer border-b border-border last:border-0 ${selectedId === a.id ? "bg-brand-50" : "hover:bg-surface-muted/60"}`}>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
-                      <AccountInitials acc={a} index={i} />
+                      <AccountInitials acc={a} index={(page - 1) * perPage + i} />
                       <span className="font-bold text-text">{a.label}</span>
                     </div>
                   </td>
@@ -294,6 +298,21 @@ export function Accounts() {
           </table>
         )}
       </Card>
+
+      {meta && meta.total_items > 0 && (
+        <div className="mt-5">
+          <Pagination
+            page={meta.page}
+            pageCount={Math.max(1, meta.total_pages)}
+            total={meta.total_items}
+            noun="akun"
+            pageSize={meta.per_page}
+            pageSizeOptions={[10, 20, 50]}
+            onPage={setPage}
+            onPageSize={(n) => setPerPage(n)}
+          />
+        </div>
+      )}
 
       {detail && (
         <Card className="mt-4 p-0">
