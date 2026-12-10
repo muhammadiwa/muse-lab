@@ -494,4 +494,47 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await expect(page.getByText(new RegExp(`Chat Room Beta ${ts}`)).first()).toBeVisible({ timeout: 10_000 });
     await page.screenshot({ path: path.join(SHOT_DIR, "agent-chat-route.png") });
   });
+
+  test("layout responsif: composer terlihat tanpa scroll halaman di semua viewport", async ({ page, request }) => {
+    const ts = Date.now();
+    const { agents, email } = await seedAgents(request, ts);
+    const roomId = await seedRoomViaApi(request, `Resp Room ${ts}`, [agents[0].id, agents[1].id], email);
+    await loginAs(page, email);
+
+    for (const [w, h] of [
+      [390, 844],
+      [768, 1024],
+      [1024, 768],
+      [1920, 1080],
+    ] as const) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.goto(`/rooms/${roomId}`);
+      await page.getByLabel("Isi pesan room").waitFor({ timeout: 15000 });
+      await page.waitForTimeout(300);
+      const geo = await page.evaluate(() => {
+        const kirim = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Kirim");
+        const scroller = document.querySelector('[aria-label="Pesan room"]') as HTMLElement | null;
+        const card = scroller?.closest("section")?.firstElementChild as HTMLElement | null;
+        const composer = document.querySelector('[aria-label="Isi pesan room"]')?.closest("div.max-h-\\[50dvh\\]") as HTMLElement | null;
+        return {
+          docScrollH: document.documentElement.scrollHeight,
+          scrollW: document.documentElement.scrollWidth,
+          innerW: window.innerWidth,
+          innerH: window.innerHeight,
+          kirimBottom: kirim ? Math.round(kirim.getBoundingClientRect().bottom) : -1,
+          scrollerClientH: scroller?.clientHeight ?? 0,
+          composerOverflow: composer && card ? Math.round(composer.getBoundingClientRect().bottom - card.getBoundingClientRect().bottom) : 999,
+        };
+      });
+      expect(geo.docScrollH, `page scrolls at ${w}x${h}`).toBeLessThanOrEqual(geo.innerH);
+      expect(geo.scrollW, `horizontal overflow at ${w}x${h}`).toBeLessThanOrEqual(geo.innerW);
+      expect(geo.kirimBottom, `Kirim di luar viewport at ${w}x${h}`).toBeGreaterThan(0);
+      expect(geo.kirimBottom, `Kirim di luar viewport at ${w}x${h}`).toBeLessThanOrEqual(geo.innerH);
+      expect(geo.scrollerClientH, `area pesan terlalu kecil at ${w}x${h}`).toBeGreaterThanOrEqual(96);
+      expect(geo.composerOverflow, `composer meluap dari kartu at ${w}x${h}`).toBeLessThanOrEqual(0);
+      if (w === 390) {
+        await page.screenshot({ path: path.join(SHOT_DIR, "mobile-layout.png") });
+      }
+    }
+  });
 });
