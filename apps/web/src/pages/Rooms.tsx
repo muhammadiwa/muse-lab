@@ -47,6 +47,26 @@ export function agentNameMap(catalog: Agent[]): Map<string, Agent> {
   return new Map(catalog.map((a) => [a.id, a]));
 }
 
+// Room read markers are device-local (localStorage): last time the user
+// opened the room detail. Used for the unread dot on list cards/rail rows.
+const READ_KEY_PREFIX = "mcl:room-read:";
+
+export function getRoomReadAt(roomId: string): number {
+  const raw = localStorage.getItem(READ_KEY_PREFIX + roomId);
+  const t = raw ? Date.parse(raw) : NaN;
+  return Number.isNaN(t) ? 0 : t;
+}
+
+export function markRoomRead(roomId: string): void {
+  localStorage.setItem(READ_KEY_PREFIX + roomId, new Date().toISOString());
+}
+
+export function roomHasUnread(room: Room): boolean {
+  const last = room.last_message?.created_at ?? room.updated_at;
+  const t = last ? Date.parse(last) : 0;
+  return t > getRoomReadAt(room.id);
+}
+
 // MemberPicker lists catalog agents with a checkbox each and a role select
 // that enables once the agent is picked. Selection is agent id -> role.
 export function MemberPicker({
@@ -111,6 +131,21 @@ function visibilityLabel(v: string): string {
   return v === "workspace" ? "Workspace" : "Privat";
 }
 
+function lastMessagePreview(room: Room, names: Map<string, Agent>): string | null {
+  const lm = room.last_message;
+  if (!lm) return null;
+  if (lm.status === "queued" && lm.sender_type === "user") return "Menunggu balasan agent…";
+  const who =
+    lm.sender_type === "user"
+      ? "Anda"
+      : lm.sender_type === "agent"
+        ? lm.sender_agent_id
+          ? (names.get(lm.sender_agent_id)?.display_name ?? "Agent")
+          : "Agent"
+        : lm.sender_type;
+  return `${who}: ${lm.content}`;
+}
+
 export function Rooms() {
   const { workspace } = useSession();
   const navigate = useNavigate();
@@ -120,6 +155,12 @@ export function Rooms() {
   const [error, setError] = useState("");
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(12);
+  const [catalog, setCatalog] = useState<Agent[]>([]);
+
+  useEffect(() => {
+    loadAgentCatalog().then(setCatalog);
+  }, []);
+  const names = agentNameMap(catalog);
 
   const load = useCallback(() => {
     if (!workspace) return;
@@ -185,15 +226,22 @@ export function Rooms() {
               >
                 <span className="flex items-start justify-between gap-2">
                   <span className="min-w-0">
-                    <span className="block truncate text-[15px] font-bold text-text">{room.name}</span>
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate text-[15px] font-bold text-text">{room.name}</span>
+                      {roomHasUnread(room) && (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-brand-700" title="Belum dibaca" aria-label="Belum dibaca" />
+                      )}
+                    </span>
                     <span className="mt-0.5 block text-[12px] text-text-muted">
                       {room.member_count} Agent · {visibilityLabel(room.visibility)}
                     </span>
                   </span>
                   <StatusPill status={room.status} />
                 </span>
-                {room.description && (
-                  <span className="mt-2 line-clamp-2 block text-[13px] text-text-muted">{room.description}</span>
+                {(lastMessagePreview(room, names) ?? room.description) && (
+                  <span className="mt-2 line-clamp-2 block text-[13px] text-text-muted">
+                    {lastMessagePreview(room, names) ?? room.description}
+                  </span>
                 )}
                 <span className="mt-3 block text-[11px] text-text-muted">Diperbarui {relTime(room.updated_at)}</span>
               </button>

@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, AtSign, Plus, Search, Send, Settings as SettingsIcon, Users, X } from "lucide-react";
+import { ArrowLeft, AtSign, Copy, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, Users, X } from "lucide-react";
 import {
-  api, type Agent, type Orchestration, type OrchestrationChild, type PaginationMeta, type RelayResult,
+  api, type Agent, type ApprovalRow, type Orchestration, type OrchestrationChild, type PaginationMeta, type RelayResult,
   type Room, type RoomMessage, type RunEventRow,
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, Input, Modal, Pagination, StatusPill } from "../components/ui";
 import {
   MEMBER_ROLE_LABEL, MEMBER_ROLES, MemberPicker, agentNameMap, clockTime,
-  loadAgentCatalog, relTime, type MemberRole,
+  loadAgentCatalog, markRoomRead, relTime, roomHasUnread, type MemberRole,
 } from "./Rooms";
 
 const MESSAGE_STATUS_LABEL: Record<string, string> = {
@@ -65,6 +65,77 @@ interface RelayRequest {
   initialBody: string;
 }
 
+const MENTION_RE = /@([A-Za-z0-9_.-]+)/g;
+
+// encodeRoomCursor mirrors the backend room cursor format:
+// base64url(`${unixNano}|${messageId}`). Millisecond precision from the
+// API timestamp may refetch the boundary message; append de-dupes by id.
+function encodeRoomCursor(iso: string, id: string): string {
+  const nanos = (BigInt(Date.parse(iso)) * 1000000n).toString();
+  return btoa(`${nanos}|${id}`).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+}
+
+function extractMentionTokens(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(MENTION_RE)) {
+    const token = m[1].replace(/\.+$/, "");
+    if (token) out.push(token);
+  }
+  return out;
+}
+
+// renderTextWithMentions highlights @slug/@team tokens that resolve to a
+// room member (or team) so mentions read as mentions in the timeline.
+function renderTextWithMentions(
+  text: string,
+  tokens: Set<string>,
+  dark: boolean,
+): React.ReactNode {
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  for (const m of text.matchAll(MENTION_RE)) {
+    const idx = m.index ?? 0;
+    const token = m[1].replace(/\.+$/, "");
+    if (!token || !tokens.has(token.toLowerCase())) continue;
+    if (idx > last) parts.push(text.slice(last, idx));
+    parts.push(
+      <span key={key++} className={dark ? "font-bold text-white underline decoration-white/60" : "font-bold text-brand-800"}>
+        @{token}
+      </span>,
+    );
+    last = idx + 1 + m[1].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts.length ? parts : text;
+}
+
+function dividerLabel(iso: string): string {
+  return new Date(iso).toLocaleString("id-ID", {
+    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+  });
+}
+
+const WORKFLOW_MODES = new Set(["parallel", "sequential_review", "a2a_relay"]);
+
+function workflowModeOf(room: Room | null): string {
+  const raw = room?.settings?.workflow_mode;
+  return typeof raw === "string" && WORKFLOW_MODES.has(raw) ? raw : "";
+}
+
+const DRAFT_KEY_PREFIX = "mcl:room-draft:";
+const TARGETS_KEY_PREFIX = "mcl:room-targets:";
+
+function parseStoredTargets(roomId: string): string[] {
+  try {
+    const raw = localStorage.getItem(TARGETS_KEY_PREFIX + roomId);
+    const v = raw ? JSON.parse(raw) : [];
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 const ONLINE = new Set(["ready", "idle", "busy"]);
 
 export function RoomDetail() {
@@ -89,7 +160,16 @@ export function RoomDetail() {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [replyTo, setReplyTo] = useState<RoomMessage | null>(null);
-  const [mentionOpen, setMentionOpen] = useState(false);
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [targetIds, setTargetIds] = useState<string[]>([]);
+  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
+  const [pinBusy, setPinBusy] = useState(false);
   const [notice, setNotice] = useState("");
 
   const [membersOpen, setMembersOpen] = useState(false);
@@ -133,15 +213,41 @@ export function RoomDetail() {
     setMessages([]);
     setOrchByTask({});
     orchRef.current = {};
+    setApprovals([]);
     setChatLoading(true);
-    setDraft("");
+    setDraft(roomId ? (localStorage.getItem(DRAFT_KEY_PREFIX + roomId) ?? "") : "");
+    setTargetIds(roomId ? parseStoredTargets(roomId) : []);
     setReplyTo(null);
+    setHasOlder(false);
+    setSearchOpen(false);
+    setSearchQuery("");
+    setMention(null);
+    setInfoOpen(false);
+    setMode("");
     setSendError("");
     setNotice("");
     cursorRef.current = "";
     idemKey.current = crypto.randomUUID();
     forceScroll.current = true;
+    if (roomId) markRoomRead(roomId);
   }, [roomId]);
+
+  // Persist composer draft and explicit targets per room (device-local).
+  useEffect(() => {
+    if (roomId) localStorage.setItem(DRAFT_KEY_PREFIX + roomId, draft);
+  }, [draft, roomId]);
+
+  useEffect(() => {
+    if (roomId) localStorage.setItem(TARGETS_KEY_PREFIX + roomId, JSON.stringify(targetIds));
+  }, [targetIds, roomId]);
+
+  // Composer default mode follows the room workflow mode until the user
+  // picks a per-message override.
+  const roomIdRef = room?.id;
+  useEffect(() => {
+    if (room) setMode(workflowModeOf(room));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomIdRef]);
 
   const appendMessages = useCallback((incoming: RoomMessage[]) => {
     if (incoming.length === 0) return;
@@ -150,30 +256,25 @@ export function RoomDetail() {
       const fresh = incoming.filter((m) => !seen.has(m.id));
       return fresh.length ? [...prev, ...fresh] : prev;
     });
-  }, []);
+    if (roomId) markRoomRead(roomId);
+  }, [roomId]);
 
-  // Initial chat load walks forward pages (cursor = next_cursor) so the
-  // list ends at the newest messages, oldest first.
+  // Initial chat load fetches the newest page (before=latest) in
+  // ascending order; older pages load on demand via "Muat lebih lama".
   useEffect(() => {
     if (!workspace || !roomId) return;
     let cancelled = false;
     (async () => {
       try {
-        const all: RoomMessage[] = [];
-        let cursor = "";
-        for (let i = 0; i < 6; i++) {
-          const q = new URLSearchParams({ limit: "50" });
-          if (cursor) q.set("cursor", cursor);
-          const r = await api.get<{ messages: RoomMessage[]; next_cursor?: string }>(`/rooms/${roomId}/messages?${q}`);
-          all.push(...r.messages);
-          cursorRef.current = r.next_cursor ?? "";
-          if (!r.next_cursor || r.messages.length < 50) break;
-          cursor = r.next_cursor;
-        }
-        if (!cancelled) {
-          setMessages(all);
-          forceScroll.current = true;
-        }
+        const r = await api.get<{ messages: RoomMessage[]; has_more?: boolean }>(
+          `/rooms/${roomId}/messages?before=latest&limit=50`,
+        );
+        if (cancelled) return;
+        setMessages(r.messages);
+        setHasOlder(Boolean(r.has_more));
+        const last = r.messages[r.messages.length - 1];
+        cursorRef.current = last ? encodeRoomCursor(last.created_at, last.id) : "";
+        forceScroll.current = true;
       } catch (e) {
         if (!cancelled) setSendError(e instanceof Error ? e.message : "Gagal memuat pesan");
       } finally {
@@ -182,6 +283,32 @@ export function RoomDetail() {
     })();
     return () => { cancelled = true; };
   }, [workspace, roomId]);
+
+  async function loadOlder() {
+    if (!roomId || loadingOlder || messages.length === 0) return;
+    const first = messages[0];
+    const scroller = scrollRef.current;
+    const prevHeight = scroller?.scrollHeight ?? 0;
+    setLoadingOlder(true);
+    try {
+      const cursor = encodeRoomCursor(first.created_at, first.id);
+      const r = await api.get<{ messages: RoomMessage[]; has_more?: boolean }>(
+        `/rooms/${roomId}/messages?before=${cursor}&limit=50`,
+      );
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...r.messages.filter((m) => !seen.has(m.id)), ...prev];
+      });
+      setHasOlder(Boolean(r.has_more));
+      requestAnimationFrame(() => {
+        if (scroller) scroller.scrollTop = scroller.scrollHeight - prevHeight;
+      });
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Gagal memuat pesan lama");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
 
   // Poll for new messages from the last cursor while the chat tab is open.
   useEffect(() => {
@@ -192,7 +319,12 @@ export function RoomDetail() {
       api
         .get<{ messages: RoomMessage[]; next_cursor?: string }>(`/rooms/${roomId}/messages?${q}`)
         .then((r) => {
-          if (r.next_cursor) cursorRef.current = r.next_cursor;
+          if (r.next_cursor) {
+            cursorRef.current = r.next_cursor;
+          } else if (r.messages.length) {
+            const last = r.messages[r.messages.length - 1];
+            cursorRef.current = encodeRoomCursor(last.created_at, last.id);
+          }
           appendMessages(r.messages);
         })
         .catch(() => {});
@@ -223,25 +355,97 @@ export function RoomDetail() {
     return m.sender_type;
   }
 
-  function insertMention(token: string) {
-    const insert = `@${token} `;
+  function syncMentionFromValue(value: string, pos: number) {
+    const before = value.slice(0, pos);
+    const m = /(?:^|\s)@([A-Za-z0-9_.-]*)$/.exec(before);
+    if (!m) {
+      setMention(null);
+      return;
+    }
+    setMention({ start: pos - m[1].length - 1, end: pos, query: m[1] });
+    setMentionIdx(0);
+  }
+
+  function syncMention(ta: HTMLTextAreaElement | null) {
+    if (!ta) {
+      setMention(null);
+      return;
+    }
+    syncMentionFromValue(ta.value, ta.selectionStart ?? ta.value.length);
+  }
+
+  function applyMention(candidate: { token: string }) {
+    if (!mention) return;
+    const insert = `@${candidate.token} `;
+    const next = draft.slice(0, mention.start) + insert + draft.slice(mention.end);
+    setDraft(next);
+    setMention(null);
+    const pos = mention.start + insert.length;
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(pos, pos);
+      }
+    });
+  }
+
+  function insertMentionAtCaret() {
     const ta = textareaRef.current;
     if (!ta) {
-      setDraft((d) => (d && !d.endsWith(" ") ? `${d} ${insert}` : d + insert));
-      setMentionOpen(false);
+      setDraft((d) => (d && !/\s$/.test(d) ? `${d} @` : `${d}@`));
       return;
     }
     const start = ta.selectionStart ?? draft.length;
     const end = ta.selectionEnd ?? start;
     const pad = start > 0 && !/\s/.test(draft[start - 1]) ? " " : "";
-    const next = draft.slice(0, start) + pad + insert + draft.slice(end);
+    const next = draft.slice(0, start) + pad + "@" + draft.slice(end);
+    const pos = start + pad.length + 1;
     setDraft(next);
-    setMentionOpen(false);
+    syncMentionFromValue(next, pos);
     requestAnimationFrame(() => {
-      const pos = start + pad.length + insert.length;
       ta.focus();
       ta.setSelectionRange(pos, pos);
     });
+  }
+
+  function toggleTarget(agentId: string) {
+    setTargetIds((prev) => (prev.includes(agentId) ? prev.filter((id) => id !== agentId) : [...prev, agentId]));
+  }
+
+  // Composer routing hint mirrors the reference group-chat semantics:
+  // inline @mentions win over explicit target chips, and the room
+  // workflow mode appears as a suffix.
+  function composerHint(): string {
+    const wf = workflowModeOf(room);
+    const hops = typeof room?.settings?.max_hops === "number" ? room.settings.max_hops : null;
+    const modeSuffix =
+      wf === "sequential_review"
+        ? " · mode workspace: review berurutan"
+        : wf === "a2a_relay"
+          ? ` · mode workspace: A2A relay${hops ? ` (maks ${hops} hop)` : ""}`
+          : wf === "parallel"
+            ? " · mode workspace: paralel"
+            : "";
+    const tokens = extractMentionTokens(draft);
+    if (tokens.length > 0) {
+      const labels = [...new Set(tokens)].map((t) => `@${t}`).join(", ");
+      return `Terdeteksi ${labels}: hanya agent yang disebut yang menerima pesan${modeSuffix}.`;
+    }
+    if (targetIds.length > 0) {
+      const labels = targetIds.map((id) => `@${names.get(id)?.slug ?? id.slice(0, 8)}`);
+      if (wf === "sequential_review" && labels.length >= 2) {
+        return `Urutan review: ${labels.join(" → ")}${modeSuffix}.`;
+      }
+      return `Hanya ke ${labels.join(", ")}${modeSuffix}.`;
+    }
+    if (wf === "sequential_review") {
+      return "Mode review workspace: tanpa @, semua anggota berjalan berurutan. Pilih chip untuk mengatur urutan.";
+    }
+    if (wf === "a2a_relay") {
+      return `Mode A2A workspace: pesan ke semua anggota; relay antar-agent dapat berantai${hops ? ` hingga ${hops} hop` : ""}.`;
+    }
+    return `Kirim ke semua agent aktif${modeSuffix}. Ketik @ untuk menyebut agent.`;
   }
 
   async function send() {
@@ -253,12 +457,18 @@ export function RoomDetail() {
     try {
       const payload: Record<string, unknown> = { body, idempotency_key: idemKey.current };
       if (mode) payload.execution_mode = mode;
+      // Inline @mentions win over target chips (reference semantics);
+      // chips are only sent when the draft contains no mention token.
+      if (extractMentionTokens(body).length === 0 && targetIds.length > 0) {
+        payload.target_agent_ids = targetIds;
+      }
       const res = replyTo
         ? await api.post<{ message: RoomMessage }>(`/rooms/${roomId}/messages/${replyTo.id}/reply`, payload)
         : await api.post<{ message: RoomMessage }>(`/rooms/${roomId}/messages`, payload);
       appendMessages([res.message]);
       idemKey.current = crypto.randomUUID();
       setDraft("");
+      setMention(null);
       setReplyTo(null);
       forceScroll.current = true;
     } catch (e) {
@@ -309,6 +519,115 @@ export function RoomDetail() {
     }, 4000);
     return () => clearInterval(timer);
   }, [workspace, roomId, archived, tab, taskIds, fetchOrchestrations]);
+
+  const mentionCandidates = useMemo(() => {
+    const q = (mention?.query ?? "").toLowerCase();
+    const all = [
+      { token: "team", label: "@team", sub: "semua agent aktif di room" },
+      ...activeMembers.map((mem) => {
+        const a = names.get(mem.agent_id);
+        const slug = a?.slug ?? mem.agent_id.slice(0, 8);
+        return { token: slug, label: `@${slug}`, sub: a?.display_name ?? slug };
+      }),
+    ];
+    return all.filter((c) => !q || c.token.toLowerCase().includes(q) || c.sub.toLowerCase().includes(q));
+  }, [mention, activeMembers, names]);
+
+  // Latest per-agent run state derived from loaded orchestration children:
+  // busy while any run is non-terminal, needsAuth after a needs_auth error.
+  const memberRunState = useMemo(() => {
+    const map = new Map<string, { busy: boolean; needsAuth: boolean }>();
+    for (const o of Object.values(orchByTask)) {
+      for (const c of o.children) {
+        const cur = map.get(c.agent_id) ?? { busy: false, needsAuth: false };
+        cur.busy = !["succeeded", "failed", "cancelled"].includes(c.status);
+        cur.needsAuth = c.error_code === "needs_auth";
+        map.set(c.agent_id, cur);
+      }
+    }
+    return map;
+  }, [orchByTask]);
+
+  const needApprovals = useMemo(
+    () => Object.values(orchByTask).some((o) => o.children.some((c) => c.status === "waiting_approval")),
+    [orchByTask],
+  );
+
+  useEffect(() => {
+    if (!needApprovals) return;
+    api
+      .get<{ approvals: ApprovalRow[] }>("/approvals?status=pending&per_page=100")
+      .then((r) => setApprovals(r.approvals))
+      .catch(() => {});
+  }, [needApprovals]);
+
+  function approvalForChild(c: OrchestrationChild): ApprovalRow | undefined {
+    const byRun = approvals.find((a) => a.resource_type === "run" && a.resource_id === c.run_id);
+    if (byRun) return byRun;
+    return approvals
+      .filter((a) => a.requested_by_agent_id === c.agent_id)
+      .sort((x, y) => y.created_at.localeCompare(x.created_at))[0];
+  }
+
+  async function decideApproval(appr: ApprovalRow, decision: "approved" | "rejected", taskId: string) {
+    try {
+      await api.patch(`/approvals/${appr.id}`, { decision });
+      setApprovals((prev) => prev.filter((a) => a.id !== appr.id));
+      setNotice(decision === "approved" ? "Approval disetujui. Run dilanjutkan." : "Approval ditolak. Run dibatalkan.");
+      void fetchOrchestrations([taskId]);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Gagal memutuskan approval");
+    }
+  }
+
+  async function retryRun(child: OrchestrationChild, taskId: string) {
+    try {
+      await api.post(`/runs/${child.run_id}/retry`, {});
+      setNotice("Run diulangi. Hasil baru akan muncul di kartu ini.");
+      void fetchOrchestrations([taskId]);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Gagal mengulangi run");
+    }
+  }
+
+  // Pin appends a snippet to the room brief (shared context), mirroring
+  // the reference append-to-shared-context action. Settings are replaced
+  // wholesale by the backend, so the full map is sent back merged.
+  async function pinToBrief(senderText: string, content: string) {
+    if (!room || pinBusy) return;
+    const snippet = `[${senderText}] ${content.trim().slice(0, 500)}`;
+    const prevBrief = typeof room.settings?.brief === "string" ? room.settings.brief : "";
+    const nextBrief = prevBrief ? `${prevBrief}\n${snippet}` : snippet;
+    setPinBusy(true);
+    try {
+      const settings = { ...room.settings, brief: nextBrief };
+      await api.patch(`/rooms/${room.id}`, { settings });
+      setRoom((r) => (r ? { ...r, settings } : r));
+      setNotice("Disematkan ke brief room (panel Info Room).");
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Gagal menyematkan pesan");
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
+  const mentionTokenSet = useMemo(() => {
+    const s = new Set<string>(["team"]);
+    for (const mem of activeMembers) {
+      const a = names.get(mem.agent_id);
+      if (a) s.add(a.slug.toLowerCase());
+    }
+    return s;
+  }, [activeMembers, names]);
+
+  const visibleMessages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return messages;
+    return messages.filter(
+      (m) => m.content.toLowerCase().includes(q) || senderLabel(m).toLowerCase().includes(q),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, searchQuery, catalog, user?.id]);
 
   const filteredSwitcher = switcherRooms.filter((r) =>
     r.name.toLowerCase().includes(switcherQuery.trim().toLowerCase()),
@@ -377,9 +696,19 @@ export function RoomDetail() {
                     }`}
                   >
                     <span className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-[13px] font-bold text-text">{r.name}</span>
-                      <span className="shrink-0 text-[11px] text-text-muted">{relTime(r.updated_at)}</span>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-[13px] font-bold text-text">{r.name}</span>
+                        {r.id !== roomId && roomHasUnread(r) && (
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-brand-700" title="Belum dibaca" aria-label="Belum dibaca" />
+                        )}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-text-muted">{relTime(r.last_message?.created_at ?? r.updated_at)}</span>
                     </span>
+                    {r.last_message && (
+                      <span className="mt-0.5 line-clamp-1 block text-[12px] text-text-muted">
+                        {r.last_message.sender_type === "user" ? "Anda" : r.last_message.sender_type === "agent" ? (names.get(r.last_message.sender_agent_id ?? "")?.display_name ?? "Agent") : r.last_message.sender_type}: {r.last_message.content}
+                      </span>
+                    )}
                     <span className="mt-0.5 block text-[12px] text-text-muted">
                       {r.member_count} Agent · {ROOM_STATUS_LABEL[r.status] ?? r.status}
                     </span>
@@ -404,10 +733,52 @@ export function RoomDetail() {
               <p className="mt-1 text-[13px] text-text-muted">
                 {activeMembers.length} Agent · {visibilityLabel(room.visibility)} · Diperbarui {relTime(room.updated_at)}
               </p>
-              <div className="mt-3 flex gap-1" role="tablist" aria-label="Bagian room">
-                <TabButton active={tab === "chat"} onClick={() => setTab("chat")}>Percakapan</TabButton>
-                <TabButton active={tab === "activity"} onClick={() => setTab("activity")}>Aktivitas</TabButton>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="flex gap-1" role="tablist" aria-label="Bagian room">
+                  <TabButton active={tab === "chat"} onClick={() => setTab("chat")}>Percakapan</TabButton>
+                  <TabButton active={tab === "activity"} onClick={() => setTab("activity")}>Aktivitas</TabButton>
+                </div>
+                <div className="ml-auto flex items-center gap-1.5">
+                  {tab === "chat" && (
+                    <button
+                      type="button"
+                      aria-label="Cari di percakapan"
+                      aria-expanded={searchOpen}
+                      onClick={() => { setSearchOpen((v) => !v); if (searchOpen) setSearchQuery(""); }}
+                      className={`cursor-pointer rounded-md border p-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${searchOpen ? "border-brand-700 bg-brand-700 text-white" : "border-border text-text-muted hover:bg-surface-muted hover:text-text"}`}
+                    >
+                      <Search className="h-4 w-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-expanded={infoOpen}
+                    onClick={() => setInfoOpen((v) => !v)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-2 text-[12px] font-semibold text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 xl:hidden"
+                  >
+                    <Users className="h-4 w-4" /> Info &amp; Anggota
+                  </button>
+                </div>
               </div>
+              {searchOpen && tab === "chat" && (
+                <div className="mt-3 flex items-center gap-2">
+                  <div className="flex flex-1 items-center gap-2 rounded-full border border-border bg-surface-muted px-3 py-2">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                    <input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Cari isi pesan atau nama pengirim (pesan termuat)…"
+                      aria-label="Cari di percakapan"
+                      className="w-full bg-transparent text-[13px] text-text placeholder:text-text-muted focus:outline-none"
+                    />
+                  </div>
+                  {searchQuery && (
+                    <button type="button" onClick={() => setSearchQuery("")} className="cursor-pointer text-[12px] font-semibold text-brand-800 hover:underline">
+                      Bersihkan
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {notice && (
@@ -432,31 +803,71 @@ export function RoomDetail() {
                     <p className="py-10 text-center text-sm text-text-muted">Memuat pesan…</p>
                   ) : messages.length === 0 ? (
                     <p className="mx-auto max-w-sm py-10 text-center text-sm text-text-muted">
-                      Belum ada pesan di room ini. Kirim pesan pertama — sebut agent dengan tombol Mention Agent,
+                      Belum ada pesan di room ini. Kirim pesan pertama — ketik @ untuk menyebut agent,
                       atau kirim tanpa mention untuk mengaktifkan semua agent aktif.
                     </p>
                   ) : (
-                    messages.map((m) => (
-                      <MessageBubble
-                        key={m.id}
-                        message={m}
-                        senderLabel={senderLabel(m)}
-                        parent={m.thread_id ? byId.get(m.thread_id) : undefined}
-                        orchestration={metaString(m, "task_id") ? orchByTask[metaString(m, "task_id")!] : undefined}
-                        onReply={() => { setReplyTo(m); textareaRef.current?.focus(); }}
-                        onRelay={m.sender_type === "agent" && m.sender_agent_id && !archived
-                          ? () => setRelayFor({ message: m, senderAgentId: m.sender_agent_id!, sourceText: m.content, initialBody: "" })
-                          : undefined}
-                        onRelayRun={archived ? undefined : (child) =>
-                          setRelayFor({
-                            message: m,
-                            senderAgentId: child.agent_id,
-                            sourceText: child.result_summary ?? m.content,
-                            initialBody: child.result_summary ?? "",
-                          })}
-                        onOrchestration={metaString(m, "task_id") ? (tid) => setOrchestrationTaskId(tid) : undefined}
-                      />
-                    ))
+                    <>
+                      {hasOlder && (
+                        <div className="text-center">
+                          <button
+                            type="button"
+                            onClick={() => void loadOlder()}
+                            disabled={loadingOlder}
+                            className="cursor-pointer rounded-full border border-border bg-surface px-4 py-1.5 text-[12px] font-semibold text-brand-800 transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {loadingOlder ? "Memuat…" : "Muat pesan lebih lama"}
+                          </button>
+                        </div>
+                      )}
+                      {searchQuery.trim() && visibleMessages.length === 0 ? (
+                        <p className="py-10 text-center text-sm text-text-muted">
+                          Tidak ada pesan termuat yang cocok dengan “{searchQuery.trim()}”.
+                        </p>
+                      ) : (
+                        visibleMessages.map((m, i) => {
+                          const prev = visibleMessages[i - 1];
+                          const showDivider =
+                            !prev || Date.parse(m.created_at) - Date.parse(prev.created_at) > 30 * 60 * 1000;
+                          const taskId = metaString(m, "task_id");
+                          return (
+                            <Fragment key={m.id}>
+                              {showDivider && (
+                                <div className="flex items-center gap-3 py-1" aria-hidden="true">
+                                  <span className="h-px flex-1 bg-border" />
+                                  <span className="text-[11px] font-semibold text-text-muted">{dividerLabel(m.created_at)}</span>
+                                  <span className="h-px flex-1 bg-border" />
+                                </div>
+                              )}
+                              <MessageBubble
+                                message={m}
+                                senderLabel={senderLabel(m)}
+                                parent={m.thread_id ? byId.get(m.thread_id) : undefined}
+                                orchestration={taskId ? orchByTask[taskId] : undefined}
+                                mentionTokens={mentionTokenSet}
+                                onReply={() => { setReplyTo(m); textareaRef.current?.focus(); }}
+                                onPin={archived ? undefined : () => void pinToBrief(senderLabel(m), m.content)}
+                                pinDisabled={pinBusy}
+                                onRelay={m.sender_type === "agent" && m.sender_agent_id && !archived
+                                  ? () => setRelayFor({ message: m, senderAgentId: m.sender_agent_id!, sourceText: m.content, initialBody: "" })
+                                  : undefined}
+                                onRelayRun={archived ? undefined : (child) =>
+                                  setRelayFor({
+                                    message: m,
+                                    senderAgentId: child.agent_id,
+                                    sourceText: child.result_summary ?? m.content,
+                                    initialBody: child.result_summary ?? "",
+                                  })}
+                                onRetryRun={archived ? undefined : (child) => void retryRun(child, taskId ?? "")}
+                                getApproval={approvalForChild}
+                                onDecideApproval={taskId ? (appr, decision) => void decideApproval(appr, decision, taskId) : undefined}
+                                onOrchestration={taskId ? (tid) => setOrchestrationTaskId(tid) : undefined}
+                              />
+                            </Fragment>
+                          );
+                        })
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -472,68 +883,132 @@ export function RoomDetail() {
                     </div>
                   )}
                   {sendError && <p className="mb-3 rounded-lg bg-danger/5 px-3 py-2 text-[13px] text-danger">{sendError}</p>}
-                  <div className="relative">
-                    {mentionOpen && (
-                      <div className="absolute bottom-full left-0 z-20 mb-2 w-72 rounded-xl border border-border bg-surface p-1.5 shadow-popover" role="menu" aria-label="Pilih agent">
-                        <button type="button" role="menuitem" onClick={() => insertMention("team")} className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-surface-muted">
-                          <span className="font-bold text-brand-800">@team</span>
-                          <span className="text-text-muted">semua agent aktif di room</span>
+                  {activeMembers.length > 0 && (
+                    <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[12px] font-semibold text-text-muted">Kirim ke:</span>
+                      {activeMembers.map((mem) => {
+                        const a = names.get(mem.agent_id);
+                        const orderIdx = targetIds.indexOf(mem.agent_id);
+                        const on = orderIdx >= 0;
+                        const wf = workflowModeOf(room);
+                        return (
+                          <button
+                            key={mem.agent_id}
+                            type="button"
+                            onClick={() => toggleTarget(mem.agent_id)}
+                            disabled={archived}
+                            aria-pressed={on}
+                            className={`cursor-pointer rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 ${
+                              on ? "border-brand-700 bg-brand-700 text-white" : "border-border bg-surface text-text-muted hover:bg-surface-muted hover:text-text"
+                            }`}
+                          >
+                            {wf === "sequential_review" && on ? `${orderIdx + 1}·` : ""}@{a?.slug ?? mem.agent_id.slice(0, 8)}
+                          </button>
+                        );
+                      })}
+                      {targetIds.length > 0 && (
+                        <button type="button" onClick={() => setTargetIds([])} className="cursor-pointer text-[12px] font-semibold text-brand-800 hover:underline">
+                          Semua
                         </button>
-                        {activeMembers.map((mem) => {
-                          const a = names.get(mem.agent_id);
-                          return (
-                            <button key={mem.agent_id} type="button" role="menuitem" onClick={() => insertMention(a?.slug ?? mem.agent_id)}
-                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-surface-muted">
-                              <span className="font-bold text-brand-800">@{a?.slug ?? mem.agent_id.slice(0, 8)}</span>
-                              <span className="truncate text-text-muted">{a?.display_name ?? mem.agent_id.slice(0, 8)}</span>
-                            </button>
-                          );
-                        })}
-                        {activeMembers.length === 0 && (
-                          <p className="px-2.5 py-2 text-[12px] text-text-muted">Belum ada agent aktif di room. Tambahkan lewat Kelola Anggota.</p>
-                        )}
+                      )}
+                    </div>
+                  )}
+                  <div className="relative">
+                    {mention && mentionCandidates.length > 0 && (
+                      <div
+                        className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-72 max-w-[90vw] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-popover"
+                        role="listbox"
+                        aria-label="Pilih agent yang disebut"
+                      >
+                        {mentionCandidates.map((c, i) => (
+                          <button
+                            key={c.token}
+                            type="button"
+                            role="option"
+                            aria-selected={i === mentionIdx}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyMention(c);
+                            }}
+                            onMouseEnter={() => setMentionIdx(i)}
+                            className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] ${i === mentionIdx ? "bg-brand-50" : "hover:bg-surface-muted"}`}
+                          >
+                            <span className="font-bold text-brand-800">{c.label}</span>
+                            <span className="truncate text-text-muted">{c.sub}</span>
+                          </button>
+                        ))}
                       </div>
                     )}
-                    <div className="flex flex-wrap items-end gap-2">
-                      <div className="relative">
-                        <Button variant="secondary" onClick={() => setMentionOpen((v) => !v)} disabled={archived} className="h-[46px]">
-                          <AtSign className="h-4 w-4" /> Mention Agent
-                        </Button>
-                      </div>
-                      <textarea
-                        ref={textareaRef}
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        rows={2}
-                        disabled={archived}
-                        placeholder={archived ? "Room diarsipkan" : "Ketik pesan ke semua agent…"}
-                        aria-label="Isi pesan room"
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey) {
+                    <textarea
+                      ref={textareaRef}
+                      value={draft}
+                      onChange={(e) => {
+                        setDraft(e.target.value);
+                        syncMention(e.currentTarget);
+                      }}
+                      onClick={(e) => syncMention(e.currentTarget)}
+                      onKeyUp={(e) => {
+                        if (e.key.startsWith("Arrow")) syncMention(e.currentTarget);
+                      }}
+                      onBlur={() => window.setTimeout(() => setMention(null), 120)}
+                      rows={2}
+                      disabled={archived}
+                      placeholder={archived ? "Room diarsipkan" : "Ketik pesan ke semua agent…"}
+                      aria-label="Isi pesan room"
+                      onKeyDown={(e) => {
+                        if (mention && mentionCandidates.length > 0) {
+                          if (e.key === "ArrowDown") {
                             e.preventDefault();
-                            void send();
+                            setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                            return;
                           }
-                        }}
-                        className="min-w-[200px] flex-1 rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20 disabled:cursor-not-allowed disabled:opacity-50"
-                      />
-                      <select
-                        aria-label="Mode eksekusi"
-                        value={mode}
-                        disabled={archived}
-                        onChange={(e) => setMode(e.target.value)}
-                        className="h-[46px] cursor-pointer rounded-md border border-border bg-surface px-2 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30 disabled:cursor-not-allowed"
-                      >
-                        <option value="">Otomatis</option>
-                        <option value="parallel">Paralel</option>
-                        <option value="sequential_review">Berurutan + review</option>
-                      </select>
-                      <Button onClick={() => void send()} disabled={archived || !draft.trim()} loading={sending}>
-                        <Send className="h-4 w-4" /> Kirim
-                      </Button>
-                    </div>
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                            return;
+                          }
+                          if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                            e.preventDefault();
+                            applyMention(mentionCandidates[Math.min(mentionIdx, mentionCandidates.length - 1)]);
+                            return;
+                          }
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setMention(null);
+                            return;
+                          }
+                        }
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          void send();
+                        }
+                      }}
+                      className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20 disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <Button variant="secondary" onClick={insertMentionAtCaret} disabled={archived} className="h-[46px]">
+                      <AtSign className="h-4 w-4" /> Mention Agent
+                    </Button>
+                    <select
+                      aria-label="Mode eksekusi"
+                      value={mode}
+                      disabled={archived}
+                      onChange={(e) => setMode(e.target.value)}
+                      className="h-[46px] cursor-pointer rounded-md border border-border bg-surface px-2 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30 disabled:cursor-not-allowed"
+                    >
+                      <option value="">Otomatis</option>
+                      <option value="parallel">Paralel</option>
+                      <option value="sequential_review">Review berurutan</option>
+                      <option value="a2a_relay">A2A relay</option>
+                    </select>
+                    <span className="min-w-[180px] flex-1 text-[12px] leading-snug text-text-muted">{composerHint()}</span>
+                    <Button onClick={() => void send()} disabled={archived || !draft.trim()} loading={sending}>
+                      <Send className="h-4 w-4" /> Kirim
+                    </Button>
                   </div>
                   <p className="mt-2 text-[12px] text-text-muted">
-                    Enter untuk kirim, Shift+Enter baris baru. Tanpa @mention, pesan dikirim ke semua agent aktif.
+                    Enter untuk kirim, Shift+Enter baris baru.
                     {room.status === "paused" && " Room sedang dijeda, tetapi pesan tetap dapat dikirim."}
                   </p>
                 </div>
@@ -545,7 +1020,7 @@ export function RoomDetail() {
         </section>
 
         {/* Right rail: Info Room (design 05) */}
-        <aside className="min-w-0 lg:col-span-2 xl:col-span-1">
+        <aside className={`min-w-0 lg:col-span-2 xl:col-span-1 ${infoOpen ? "" : "hidden"} xl:block`}>
           <Card>
             <h2 className="mb-3 text-[15px] font-bold text-text">Info Room</h2>
             {room.description && <p className="mb-3 text-[13px] text-text-muted">{room.description}</p>}
@@ -557,6 +1032,18 @@ export function RoomDetail() {
               <InfoRow label="Dibuat" value={new Date(room.created_at).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })} />
               {typeof room.settings?.max_hops === "number" && (
                 <InfoRow label="Batas Hop" value={String(room.settings.max_hops)} />
+              )}
+              {workflowModeOf(room) && (
+                <InfoRow
+                  label="Mode Orkestrasi"
+                  value={
+                    workflowModeOf(room) === "sequential_review"
+                      ? "Review berurutan"
+                      : workflowModeOf(room) === "a2a_relay"
+                        ? "A2A relay"
+                        : "Paralel"
+                  }
+                />
               )}
             </dl>
             {brief && (
@@ -583,6 +1070,11 @@ export function RoomDetail() {
                       <span className="min-w-0 leading-tight">
                         <span className="block truncate text-[13px] font-semibold text-text">{a?.display_name ?? mem.agent_id.slice(0, 8)}</span>
                         <span className="block text-[11px] text-text-muted">{MEMBER_ROLE_LABEL[mem.member_role as MemberRole] ?? mem.member_role}</span>
+                        {memberRunState.get(mem.agent_id)?.needsAuth ? (
+                          <span className="block text-[11px] font-semibold text-warning">Perlu login ulang</span>
+                        ) : memberRunState.get(mem.agent_id)?.busy ? (
+                          <span className="block text-[11px] text-text-muted">Sedang berjalan</span>
+                        ) : null}
                       </span>
                     </div>
                   );
@@ -681,21 +1173,53 @@ function MessageBubble({
   senderLabel,
   parent,
   orchestration,
+  mentionTokens,
   onReply,
+  onPin,
+  pinDisabled,
   onRelay,
   onRelayRun,
+  onRetryRun,
+  getApproval,
+  onDecideApproval,
   onOrchestration,
 }: {
   message: RoomMessage;
   senderLabel: string;
   parent?: RoomMessage;
   orchestration?: Orchestration;
+  mentionTokens: Set<string>;
   onReply: () => void;
+  onPin?: () => void;
+  pinDisabled?: boolean;
   onRelay?: () => void;
   onRelayRun?: (child: OrchestrationChild) => void;
+  onRetryRun?: (child: OrchestrationChild) => void;
+  getApproval?: (child: OrchestrationChild) => ApprovalRow | undefined;
+  onDecideApproval?: (appr: ApprovalRow, decision: "approved" | "rejected") => void;
   onOrchestration?: (taskId: string) => void;
 }) {
+  const navigate = useNavigate();
+  const [copied, setCopied] = useState(false);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
   const isUser = m.sender_type === "user";
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard unavailable; nothing else to surface for a copy action.
+    }
+  }
+
+  function decide(appr: ApprovalRow, decision: "approved" | "rejected") {
+    if (!onDecideApproval) return;
+    setDecidingId(appr.id);
+    onDecideApproval(appr, decision);
+    window.setTimeout(() => setDecidingId(null), 1500);
+  }
   const targets = metaStrings(m, "mentioned_agent_ids");
   const unresolved = metaStrings(m, "mention_unresolved");
   const taskId = metaString(m, "task_id");
@@ -732,7 +1256,7 @@ function MessageBubble({
               Membalas: {parent.content}
             </p>
           )}
-          <p className="whitespace-pre-wrap break-words">{m.content}</p>
+          <p className="whitespace-pre-wrap break-words">{renderTextWithMentions(m.content, mentionTokens, isUser)}</p>
         </div>
 
         <div className={`mt-1.5 flex flex-wrap items-center gap-1.5 px-1 ${isUser ? "flex-row-reverse" : ""}`}>
@@ -754,6 +1278,14 @@ function MessageBubble({
           <button type="button" onClick={onReply} className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
             Balas
           </button>
+          <button type="button" onClick={() => void copyText(m.content)} className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+            <Copy className="h-3 w-3" /> {copied ? "Tersalin" : "Salin"}
+          </button>
+          {onPin && (
+            <button type="button" onClick={onPin} disabled={pinDisabled} className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40">
+              <Pin className="h-3 w-3" /> Sematkan ke brief
+            </button>
+          )}
           {onRelay && (
             <button type="button" onClick={onRelay} className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
               Teruskan ke agent
@@ -768,34 +1300,93 @@ function MessageBubble({
 
         {orchestration && orchestration.children.length > 0 && (
           <div className="mt-2 space-y-2 pl-2 sm:pl-8">
-            {orchestration.children.map((c) => (
-              <div key={c.run_id} className="rounded-xl border border-border bg-surface px-3.5 py-2.5 text-text">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-100 text-[10px] font-bold text-brand-800">
-                    {c.agent_name.slice(0, 1).toUpperCase()}
-                  </span>
-                  <span className="text-[12px] font-bold">{c.agent_name}</span>
-                  <span className="text-[11px] text-text-muted">run #{c.run_no}</span>
-                  <span className="ml-auto flex items-center gap-1.5">
-                    <StatusPill status={c.status} />
-                    {onRelayRun && (
-                      <button type="button" onClick={() => onRelayRun(c)} className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
-                        Teruskan hasil
-                      </button>
-                    )}
-                  </span>
+            {orchestration.children.map((c) => {
+              const appr = getApproval?.(c);
+              const needsAuth = c.error_code === "needs_auth";
+              return (
+                <div key={c.run_id} className="rounded-xl border border-border bg-surface px-3.5 py-2.5 text-text">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-100 text-[10px] font-bold text-brand-800">
+                      {c.agent_name.slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="text-[12px] font-bold">{c.agent_name}</span>
+                    <span className="text-[11px] text-text-muted">run #{c.run_no}</span>
+                    <span className="ml-auto flex items-center gap-1.5">
+                      <StatusPill status={c.status} />
+                      {c.status === "failed" && onRetryRun && (
+                        <button type="button" onClick={() => onRetryRun(c)} className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+                          <RotateCcw className="h-3 w-3" /> Ulangi
+                        </button>
+                      )}
+                      {onRelayRun && (
+                        <button type="button" onClick={() => onRelayRun(c)} className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+                          Teruskan hasil
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  {c.result_summary ? (
+                    <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed">
+                      {renderTextWithMentions(c.result_summary, mentionTokens, false)}
+                    </p>
+                  ) : needsAuth ? (
+                    <div className="mt-1.5 rounded-lg bg-warning/10 px-3 py-2 text-[13px] text-warning">
+                      <span className="font-semibold">Sesi akun agent ini perlu login ulang.</span>{" "}
+                      Koneksikan ulang cookie akunnya, lalu ulangi run.
+                      <span className="mt-1.5 flex flex-wrap gap-2">
+                        <button type="button" onClick={() => navigate("/accounts")} className="cursor-pointer rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+                          Reconnect di Multi Account
+                        </button>
+                        {onRetryRun && (
+                          <button type="button" onClick={() => onRetryRun(c)} className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+                            <RotateCcw className="h-3 w-3" /> Ulangi
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  ) : c.error_code ? (
+                    <p className="mt-1.5 text-[13px] font-semibold text-danger">Gagal: {c.error_code}</p>
+                  ) : c.status === "waiting_approval" ? (
+                    appr ? (
+                      <div className="mt-1.5 rounded-lg bg-warning/10 px-3 py-2 text-[13px] text-text">
+                        <p className="font-semibold text-warning">Menunggu approval</p>
+                        <p className="mt-0.5">{appr.action_summary}</p>
+                        <p className="mt-0.5 text-[12px] text-text-muted">
+                          Risiko: {appr.risk_level}
+                          {appr.expires_at ? ` · kedaluwarsa ${dividerLabel(appr.expires_at)}` : ""}
+                        </p>
+                        {onDecideApproval && (
+                          <span className="mt-2 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={decidingId === appr.id}
+                              onClick={() => decide(appr, "approved")}
+                              className="cursor-pointer rounded-md bg-brand-700 px-3 py-1.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              Setujui
+                            </button>
+                            <button
+                              type="button"
+                              disabled={decidingId === appr.id}
+                              onClick={() => decide(appr, "rejected")}
+                              className="cursor-pointer rounded-md border border-danger/40 px-3 py-1.5 text-[12px] font-semibold text-danger transition-colors hover:bg-danger/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              Tolak
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="mt-1.5 text-[13px] text-text-muted">Menunggu approval…</p>
+                    )
+                  ) : (
+                    <p className="mt-1.5 text-[13px] text-text-muted">
+                      {c.status === "queued" ? "Antre dieksekusi…" : "Sedang berjalan…"}
+                    </p>
+                  )}
                 </div>
-                {c.result_summary ? (
-                  <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed">{c.result_summary}</p>
-                ) : c.error_code ? (
-                  <p className="mt-1.5 text-[13px] font-semibold text-danger">Gagal: {c.error_code}</p>
-                ) : (
-                  <p className="mt-1.5 text-[13px] text-text-muted">
-                    {c.status === "queued" ? "Antre dieksekusi…" : c.status === "waiting_approval" ? "Menunggu approval…" : "Sedang berjalan…"}
-                  </p>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -958,6 +1549,7 @@ function SettingsModal({
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<"private" | "workspace">("private");
   const [status, setStatus] = useState<"active" | "paused">("active");
+  const [workflow, setWorkflow] = useState("parallel");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -969,6 +1561,7 @@ function SettingsModal({
     setDescription(room.description ?? "");
     setVisibility(room.visibility === "workspace" ? "workspace" : "private");
     setStatus(room.status === "paused" ? "paused" : "active");
+    setWorkflow(workflowModeOf(room) || "parallel");
     setError("");
     setConfirmArchive(false);
   }, [open, room]);
@@ -987,6 +1580,7 @@ function SettingsModal({
         description: description.trim(),
         visibility,
         status,
+        settings: { ...room.settings, workflow_mode: workflow },
       });
       onSaved();
     } catch (err) {
@@ -1037,6 +1631,19 @@ function SettingsModal({
             >
               <option value="private">Privat</option>
               <option value="workspace">Workspace</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="settings-workflow" className="mb-0.5 block text-[13px] font-semibold text-text">Mode Orkestrasi</label>
+            <select
+              id="settings-workflow"
+              value={workflow}
+              onChange={(e) => setWorkflow(e.target.value)}
+              className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30"
+            >
+              <option value="parallel">Paralel</option>
+              <option value="sequential_review">Review berurutan</option>
+              <option value="a2a_relay">A2A relay</option>
             </select>
           </div>
           <div>

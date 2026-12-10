@@ -346,6 +346,14 @@ export interface RoomMember {
   joined_at: string;
 }
 
+export interface RoomLastMessage {
+  content: string;
+  sender_type: string;
+  sender_agent_id?: string;
+  status: string;
+  created_at: string;
+}
+
 export interface Room {
   id: string;
   workspace_id: string;
@@ -361,6 +369,19 @@ export interface Room {
   updated_at: string;
   member_count: number;
   members?: RoomMember[];
+  last_message?: RoomLastMessage;
+}
+
+export interface ApprovalRow {
+  id: string;
+  resource_type: string;
+  resource_id: string;
+  requested_by_agent_id?: string;
+  action_summary: string;
+  risk_level: string;
+  status: string;
+  expires_at?: string;
+  created_at: string;
 }
 
 export interface RoomMessage {

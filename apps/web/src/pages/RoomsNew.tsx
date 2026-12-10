@@ -10,6 +10,7 @@ export function RoomsNew() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<"private" | "workspace">("private");
+  const [workflowMode, setWorkflowMode] = useState("parallel");
   const [catalog, setCatalog] = useState<Agent[]>([]);
   const [selected, setSelected] = useState<Record<string, MemberRole>>({});
   const [brief, setBrief] = useState("");
@@ -35,7 +36,7 @@ export function RoomsNew() {
     setSaving(true);
     setError("");
     try {
-      const settings: Record<string, unknown> = { max_hops: hops };
+      const settings: Record<string, unknown> = { max_hops: hops, workflow_mode: workflowMode };
       if (brief.trim()) settings.brief = brief.trim();
       const room = await api.post<Room>("/rooms", {
         name: name.trim(),
@@ -81,6 +82,22 @@ export function RoomsNew() {
                 placeholder="Koordinasikan riset, produksi, dan QA konten dalam satu room…"
                 className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
               />
+            </div>
+            <div>
+              <label htmlFor="room-workflow" className="mb-0.5 block text-[13px] font-semibold text-text">Mode Orkestrasi</label>
+              <select
+                id="room-workflow"
+                value={workflowMode}
+                onChange={(e) => setWorkflowMode(e.target.value)}
+                className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30"
+              >
+                <option value="parallel">Paralel — semua agent target berjalan bersamaan</option>
+                <option value="sequential_review">Review berurutan — agent berikutnya me-review hasil sebelumnya</option>
+                <option value="a2a_relay">A2A relay — hasil agent diteruskan antar-agent</option>
+              </select>
+              <p className="mt-1 text-[12px] text-text-muted">
+                Mode ini menjadi default composer room dan bisa diubah per pesan saat mengirim.
+              </p>
             </div>
             <div>
               <label htmlFor="room-visibility" className="mb-0.5 block text-[13px] font-semibold text-text">Visibilitas</label>

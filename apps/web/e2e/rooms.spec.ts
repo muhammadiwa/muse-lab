@@ -14,10 +14,19 @@ interface SeededAgent {
 
 // Seeds one mock account and two published, bound mock agents via the API so
 // room dispatch executes against the in-process worker during the test.
-async function seedAgents(request: APIRequestContext, ts: number): Promise<SeededAgent[]> {
-  await ensureUser({ request } as unknown as Page);
+// Each call uses a fresh user/workspace so the 100-item catalog page in the
+// member picker always contains the seeded agents.
+async function seedAgents(
+  request: APIRequestContext,
+  ts: number,
+): Promise<{ agents: SeededAgent[]; email: string }> {
+  const email = `rooms-${ts}@example.com`;
+  const reg = await request.post("/api/v1/auth/register", {
+    data: { email, display_name: "Room Tester", password: TEST_PASSWORD },
+  });
+  expect(reg.ok() || reg.status() === 409).toBeTruthy();
   const loginRes = await request.post("/api/v1/auth/login", {
-    data: { email: TEST_EMAIL, password: TEST_PASSWORD },
+    data: { email, password: TEST_PASSWORD },
   });
   expect(loginRes.ok()).toBeTruthy();
   const { access_token } = await loginRes.json();
@@ -70,15 +79,56 @@ async function seedAgents(request: APIRequestContext, ts: number): Promise<Seede
 
     agents.push({ id: agent.id, slug, displayName });
   }
-  return agents;
+  return { agents, email };
+}
+
+async function loginAs(page: Page, email: string): Promise<void> {
+  await page.goto("/login");
+  await page.fill("#login-email", email);
+  await page.fill("#login-password", TEST_PASSWORD);
+  await page.getByRole("button", { name: /^Masuk$/ }).click();
+  await page.waitForURL(/\/$/, { timeout: 10000 });
+}
+
+async function apiAuth(
+  request: APIRequestContext,
+  email: string = TEST_EMAIL,
+): Promise<Record<string, string>> {
+  if (email === TEST_EMAIL) {
+    await ensureUser({ request } as unknown as Page);
+  }
+  const loginRes = await request.post("/api/v1/auth/login", {
+    data: { email, password: TEST_PASSWORD },
+  });
+  expect(loginRes.ok()).toBeTruthy();
+  const { access_token } = await loginRes.json();
+  const headers = { Authorization: `Bearer ${access_token}` };
+  const ws = await (await request.get("/api/v1/workspaces", { headers })).json();
+  return { ...headers, "X-Workspace-ID": ws.workspaces[0].id };
+}
+
+async function seedRoomViaApi(
+  request: APIRequestContext,
+  name: string,
+  memberIds: string[] = [],
+  email?: string,
+): Promise<string> {
+  const h = await apiAuth(request, email);
+  const res = await request.post("/api/v1/rooms", {
+    headers: h,
+    data: { name, member_agent_ids: memberIds },
+  });
+  expect(res.ok()).toBeTruthy();
+  const room = await res.json();
+  return room.id as string;
 }
 
 test.describe("Agent Room — create, mention, relay, activity", () => {
   test("full flow against seeded mock agents", async ({ page, request }) => {
     test.setTimeout(90_000);
     const ts = Date.now();
-    const [alpha] = await seedAgents(request, ts);
-    await login(page);
+    const { agents: [alpha], email } = await seedAgents(request, ts);
+    await loginAs(page, email);
 
     // --- create room (design 05b sections) ---
     await page.goto("/rooms/new");
@@ -102,7 +152,7 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
 
     // --- mention via picker, send, wait for agent reply bubble ---
     await page.getByRole("button", { name: /Mention Agent/ }).click();
-    await page.getByRole("menuitem").filter({ hasText: `@${alpha.slug}` }).click();
+    await page.getByRole("option").filter({ hasText: `@${alpha.slug}` }).click();
     const composer = page.getByLabel("Isi pesan room");
     await expect(composer).toHaveValue(new RegExp(`@${alpha.slug}`));
     await composer.fill(`@${alpha.slug} halo dari E2E ${ts}`);
@@ -130,18 +180,19 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await page.screenshot({ path: path.join(SHOT_DIR, "activity.png") });
     await page.getByRole("tab", { name: "Percakapan" }).click();
 
-    // --- list page shows the room card with member count ---
+    // --- list page shows the room card with member count + last-message preview ---
     await page.goto("/rooms");
     const card = page.locator("button", { hasText: renamed }).first();
     await expect(card.getByText(/1 Agent/)).toBeVisible({ timeout: 10_000 });
+    await expect(card.getByText(new RegExp(`halo dari E2E ${ts}`))).toBeVisible({ timeout: 10_000 });
     await page.screenshot({ path: path.join(SHOT_DIR, "list.png") });
   });
 
   test("relay from an agent reply reaches another member", async ({ page, request }) => {
     test.setTimeout(90_000);
     const ts = Date.now() + 7;
-    const [alpha, beta] = await seedAgents(request, ts);
-    await login(page);
+    const { agents: [alpha, beta], email } = await seedAgents(request, ts);
+    await loginAs(page, email);
 
     await page.goto("/rooms/new");
     const roomName = `Relay E2E ${ts}`;
@@ -169,5 +220,134 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await expect(page.getByText(new RegExp(`Relay Delegasi ke ${beta.displayName} terkirim`))).toBeVisible({ timeout: 15_000 });
     await expect(chat.getByText(`lanjutan untuk beta ${ts}`)).toBeVisible({ timeout: 15_000 });
     await page.screenshot({ path: path.join(SHOT_DIR, "relay.png") });
+  });
+
+  test("chips target, reply, pin, search, orchestration modal, members modal", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const ts = Date.now() + 21;
+    const { agents: [alpha, beta], email } = await seedAgents(request, ts);
+    await loginAs(page, email);
+
+    await page.goto("/rooms/new");
+    const roomName = `Lengkap E2E ${ts}`;
+    await page.fill("#room-name", roomName);
+    await page.locator(`#member-${alpha.id}`).check();
+    await page.locator(`#member-${beta.id}`).check();
+    await page.getByRole("button", { name: /Buat & Buka Room/ }).click();
+    await page.waitForURL(/\/rooms\/[0-9a-f-]+$/);
+    await expect(page.getByText("Anggota (2)")).toBeVisible();
+    const composer = page.getByLabel("Isi pesan room");
+    const chat = page.locator('[aria-label="Pesan room"]');
+
+    // --- explicit target chip (no @ in draft) ---
+    await page.getByRole("button", { name: `@${beta.slug}`, exact: true }).click();
+    await composer.fill(`chip halo ${ts}`);
+    await page.getByRole("button", { name: "Kirim", exact: true }).click();
+    await expect(chat.getByText(`chip halo ${ts}`, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(chat.getByText("Ke 1 agent")).toBeVisible();
+    await expect(chat.getByText(/Saya menerima tugas/)).toBeVisible({ timeout: 20_000 });
+
+    // --- typeahead mention with keyboard ---
+    await composer.fill("@alp");
+    await expect(page.getByRole("option").first()).toBeVisible({ timeout: 5_000 });
+    await page.keyboard.press("Enter");
+    await expect(composer).toHaveValue(new RegExp(`@${alpha.slug} `));
+
+    // --- reply to the first user bubble ---
+    await chat.getByRole("button", { name: "Balas" }).first().click();
+    await composer.fill(`balasan reply ${ts}`);
+    await page.getByRole("button", { name: "Kirim", exact: true }).click();
+    await expect(chat.getByText(`balasan reply ${ts}`, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(chat.getByText(/Membalas:/)).toBeVisible({ timeout: 10_000 });
+
+    // --- pin first user message to the room brief ---
+    await chat.getByRole("button", { name: /Sematkan ke brief/ }).first().click();
+    await expect(page.getByText("Disematkan ke brief room")).toBeVisible({ timeout: 10_000 });
+    const infoPanel = page.locator("aside", { hasText: "Info Room" }).last();
+    await expect(infoPanel.getByText(new RegExp(`chip halo ${ts}`))).toBeVisible({ timeout: 10_000 });
+
+    // --- in-chat search filter ---
+    await page.getByRole("button", { name: "Cari di percakapan" }).click();
+    const searchInput = page.getByPlaceholder(/Cari isi pesan/);
+    await searchInput.fill(`tidak-ada-${ts}`);
+    await expect(page.getByText(/Tidak ada pesan termuat yang cocok/)).toBeVisible({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Bersihkan" }).click();
+    await expect(chat.getByText(`chip halo ${ts}`, { exact: true })).toBeVisible({ timeout: 10_000 });
+
+    // --- orchestration modal from a dispatched message ---
+    await chat.getByRole("button", { name: "Orkestrasi" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Orkestrasi Tugas" });
+    await expect(dialog).toBeVisible({ timeout: 10_000 });
+    await expect(dialog.getByText(beta.displayName, { exact: true })).toBeVisible({ timeout: 10_000 });
+    await dialog.getByRole("button", { name: "Tutup" }).click();
+
+    // --- members modal: remove beta ---
+    await page.getByRole("button", { name: /Kelola Anggota/ }).click();
+    await page.locator(`#member-${beta.id}`).uncheck();
+    await page.getByRole("button", { name: "Simpan Anggota" }).click();
+    await expect(page.getByText("Anggota (1)")).toBeVisible({ timeout: 10_000 });
+  });
+
+  test("archive flow lands back on list and detail shows archived banner", async ({ page, request }) => {
+    test.setTimeout(90_000);
+    const ts = Date.now() + 31;
+    const { email } = await seedAgents(request, ts);
+    await loginAs(page, email);
+    const roomId = await seedRoomViaApi(request, `Arsip E2E ${ts}`, [], email);
+
+    await page.goto(`/rooms/${roomId}`);
+    await expect(page.getByRole("heading", { level: 1, name: `Arsip E2E ${ts}` })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole("button", { name: /Pengaturan Room/ }).click();
+    await page.getByRole("button", { name: "Arsipkan Room", exact: true }).click();
+    await page.getByRole("button", { name: /Klik lagi untuk mengarsipkan/ }).click();
+    await page.waitForURL(/\/rooms$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Agent Room" })).toBeVisible();
+
+    await page.goto(`/rooms/${roomId}`);
+    await expect(page.getByText(/Room ini diarsipkan/)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByLabel("Isi pesan room")).toBeDisabled();
+  });
+
+  test("load older messages walks back beyond the newest page", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const ts = Date.now() + 41;
+    await login(page);
+    const h = await apiAuth(request);
+    const roomId = await seedRoomViaApi(request, `Lama E2E ${ts}`);
+    for (let i = 1; i <= 55; i++) {
+      const res = await request.post(`/api/v1/rooms/${roomId}/messages`, {
+        headers: h,
+        data: { body: `pesan lama ${ts} nomor ${i}` },
+      });
+      expect(res.ok()).toBeTruthy();
+    }
+
+    await page.goto(`/rooms/${roomId}`);
+    const chat = page.locator('[aria-label="Pesan room"]');
+    await expect(chat.getByText(new RegExp(`nomor 55`))).toBeVisible({ timeout: 15_000 });
+    await expect(chat.getByText(new RegExp(`nomor 1(?![0-9])`))).toHaveCount(0);
+    await page.getByRole("button", { name: "Muat pesan lebih lama" }).click();
+    await expect(chat.getByText(new RegExp(`nomor 1(?![0-9])`))).toBeVisible({ timeout: 10_000 });
+    await expect(chat.getByText(new RegExp(`nomor 55`))).toBeVisible();
+  });
+
+  test("mobile detail: info toggle reveals members panel", async ({ page, request }) => {
+    test.setTimeout(90_000);
+    const ts = Date.now() + 51;
+    const { agents: [alpha], email } = await seedAgents(request, ts);
+    await loginAs(page, email);
+    const roomId = await seedRoomViaApi(request, `Mobile E2E ${ts}`, [alpha.id], email);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/rooms/${roomId}`);
+    await expect(page.getByRole("heading", { level: 1, name: `Mobile E2E ${ts}` })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("Info Room").first()).toBeHidden();
+    await page.getByRole("button", { name: /Info & Anggota/ }).click();
+    await expect(page.getByText("Info Room").first()).toBeVisible({ timeout: 10_000 });
+    await page.screenshot({ path: path.join(SHOT_DIR, "mobile-detail.png") });
+
+    await page.goto("/rooms/new");
+    await expect(page.getByRole("heading", { name: /1\. Identitas/ })).toBeVisible();
+    await page.screenshot({ path: path.join(SHOT_DIR, "mobile-create.png") });
   });
 });
