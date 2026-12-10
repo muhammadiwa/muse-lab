@@ -1669,7 +1669,7 @@ export function RoomsWorkspace() {
           <path d="M160 128C310 80 460 102 640 68C790 40 920 54 1100 8V128H160Z" fill="#E7F6ED" fillOpacity="0.9" />
           <path d="M420 128C540 90 650 106 790 76C910 50 1000 58 1100 28V128H420Z" fill="#078443" fillOpacity="0.10" />
         </svg>
-        <div className="relative flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between lg:px-6">
+        <div className="relative flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-start sm:justify-between lg:px-6">
           <div>
             <h1 className="text-[24px] font-bold leading-[30px] tracking-[-0.3px] text-text">Agent Room &amp; Multi-Agent Chat</h1>
             <p className="mt-1 hidden max-w-xl text-[14px] leading-[21px] text-text-muted sm:block">

@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { api, type ActivityItem, type DashboardSummary } from "../lib/api";
 import { useSession } from "../lib/session";
-import { Card, StatusPill } from "../components/ui";
+import { Card, HeroBand, StatusPill } from "../components/ui";
 
 function relTime(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
@@ -122,28 +122,18 @@ export function Dashboard() {
 
   return (
     <div>
-      {/* HERO (wave is now a global background in AppShell) */}
-      <section className="relative">
-        <div className="grid grid-cols-1 items-start gap-6 pb-6 pt-4 lg:grid-cols-12">
-          <div className="flex flex-col gap-2 pt-2 lg:col-span-9">
-            <h1 className="text-[28px] font-extrabold leading-tight tracking-tight text-text lg:text-[34px]">
-              Selamat datang di Muse Creative Lab{user ? `, ${user.display_name}` : ""}
-            </h1>
-            <p className="max-w-2xl text-sm leading-relaxed text-text-muted">
-              Platform manajemen multi-agent, multi-account, dan orkestrasi agent dengan Muse Gateway,
-              MCP, serta workflow yang terintegrasi.
-            </p>
-          </div>
-          <div className="hidden items-center justify-end lg:col-span-3 lg:flex">
-            <img
-              src="/mascot-hero.png"
-              alt=""
-              aria-hidden="true"
-              className="h-36 w-36 object-contain mix-blend-multiply drop-shadow-[0_12px_20px_rgba(7,132,67,0.18)] lg:h-44 lg:w-44"
-            />
-          </div>
-        </div>
-      </section>
+      <HeroBand
+        title={`Selamat datang di Muse Creative Lab${user ? `, ${user.display_name}` : ""}`}
+        description="Platform manajemen multi-agent, multi-account, dan orkestrasi agent dengan Muse Gateway, MCP, serta workflow yang terintegrasi."
+        actions={
+          <img
+            src="/mascot-hero.png"
+            alt=""
+            aria-hidden="true"
+            className="hidden h-20 w-20 shrink-0 object-contain mix-blend-multiply drop-shadow-[0_12px_20px_rgba(7,132,67,0.18)] lg:block"
+          />
+        }
+      />
 
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
       {!data && !error && <p className="text-sm text-text-muted">Memuat…</p>}
