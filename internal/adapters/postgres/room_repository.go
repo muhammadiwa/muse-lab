@@ -61,6 +61,34 @@ func (s *Store) ListRooms(ctx context.Context, workspaceID uuid.UUID) ([]domain.
 	return out, rows.Err()
 }
 
+func (s *Store) ListRoomsPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Room], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM rooms WHERE workspace_id = $1 AND archived_at IS NULL`,
+		workspaceID).Scan(&total); err != nil {
+		return domain.PageResult[domain.Room]{}, err
+	}
+	rows, err := s.pool.Query(ctx, roomSelect+`
+		WHERE workspace_id = $1 AND archived_at IS NULL ORDER BY created_at ASC LIMIT $2 OFFSET $3`,
+		workspaceID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.Room]{}, err
+	}
+	defer rows.Close()
+	var out []domain.Room
+	for rows.Next() {
+		r, err := scanRoom(rows)
+		if err != nil {
+			return domain.PageResult[domain.Room]{}, err
+		}
+		out = append(out, *r)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.Room]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
 func (s *Store) UpdateRoom(ctx context.Context, workspaceID, id uuid.UUID, name, description, visibility, roomType *string, status *string, settings map[string]any) error {
 	var settingsJSON []byte
 	if settings != nil {
@@ -448,6 +476,69 @@ func (s *Store) ListRoomActivity(ctx context.Context, workspaceID, roomID uuid.U
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListTasksByRoomPaged(ctx context.Context, workspaceID, roomID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Task], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE workspace_id = $1 AND room_id = $2`,
+		workspaceID, roomID).Scan(&total); err != nil {
+		return domain.PageResult[domain.Task]{}, err
+	}
+	rows, err := s.pool.Query(ctx, taskSelect+`
+		WHERE workspace_id = $1 AND room_id = $2 ORDER BY created_at ASC LIMIT $3 OFFSET $4`,
+		workspaceID, roomID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.Task]{}, err
+	}
+	defer rows.Close()
+	var out []domain.Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return domain.PageResult[domain.Task]{}, err
+		}
+		out = append(out, *t)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.Task]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
+func (s *Store) ListRoomActivityPaged(ctx context.Context, workspaceID, roomID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.RunEvent], error) {
+	page = page.Normalized()
+	const from = `
+		FROM run_events e
+		JOIN task_runs r ON r.id = e.run_id
+		JOIN tasks t ON t.id = r.task_id
+		WHERE e.workspace_id = $1 AND t.room_id = $2`
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) "+from, workspaceID, roomID).Scan(&total); err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT e.id, e.workspace_id, e.run_id, e.sequence_no, e.event_type, e.payload, e.created_at`+from+`
+		ORDER BY e.created_at DESC, e.id DESC
+		LIMIT $3 OFFSET $4`, workspaceID, roomID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	defer rows.Close()
+	var out []domain.RunEvent
+	for rows.Next() {
+		var ev domain.RunEvent
+		var payload []byte
+		if err := rows.Scan(&ev.ID, &ev.WorkspaceID, &ev.RunID, &ev.SequenceNo, &ev.EventType, &payload, &ev.CreatedAt); err != nil {
+			return domain.PageResult[domain.RunEvent]{}, err
+		}
+		_ = json.Unmarshal(payload, &ev.Payload)
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
 }
 
 var _ ports.RoomRepository = (*Store)(nil)

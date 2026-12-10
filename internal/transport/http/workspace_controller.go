@@ -39,16 +39,22 @@ func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, errUnauthenticated())
 		return
 	}
-	list, err := s.workspace.ListWorkspaces(r.Context(), uid)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	res, err := s.workspace.ListWorkspacesPaged(r.Context(), uid, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	list := res.Items
 	out := make([]workspaceResponse, 0, len(list))
 	for _, ws := range list {
 		out = append(out, workspaceResponse{ID: ws.ID.String(), Name: ws.Name, Slug: ws.Slug})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"workspaces": out})
+	writeJSON(w, http.StatusOK, map[string]any{"workspaces": out, "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {

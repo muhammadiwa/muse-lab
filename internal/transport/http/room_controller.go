@@ -79,16 +79,22 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	list, err := s.runtime.ListRooms(r.Context(), ws)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	res, err := s.runtime.ListRoomsPaged(r.Context(), ws, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	list := res.Items
 	out := make([]roomResponse, 0, len(list))
 	for i := range list {
 		out = append(out, toRoomResponse(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rooms": out})
+	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
@@ -263,21 +269,17 @@ func (s *Server) handleRoomActivity(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit := 0
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 0 {
-			writeError(w, r, domain.ErrInvalidInput)
-			return
-		}
-		limit = v
-	}
-	events, err := s.runtime.ListRoomActivity(r.Context(), ws, roomID, limit)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": toRunEventResponses(events)})
+	res, err := s.runtime.ListRoomActivityPaged(r.Context(), ws, roomID, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": toRunEventResponses(res.Items), "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handlePostRelay(w http.ResponseWriter, r *http.Request) {

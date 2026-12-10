@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -121,6 +123,59 @@ func (s *Store) ListAgents(ctx context.Context, workspaceID uuid.UUID) ([]domain
 	return out, rows.Err()
 }
 
+// agentStatusFilter maps UI filter keys to stored agent statuses.
+func agentStatusFilter(status string) []string {
+	switch strings.TrimSpace(status) {
+	case "":
+		return nil
+	case "online":
+		return []string{"ready", "idle", "busy"}
+	case "paused":
+		return []string{"disabled"}
+	case "draft":
+		return []string{"draft"}
+	default:
+		return []string{status}
+	}
+}
+
+func (s *Store) ListAgentsPaged(ctx context.Context, workspaceID uuid.UUID, filter domain.AgentListFilter, page domain.PageRequest) (domain.PageResult[domain.Agent], error) {
+	page = page.Normalized()
+	where := "workspace_id = $1 AND archived_at IS NULL"
+	args := []any{workspaceID}
+	if statuses := agentStatusFilter(filter.Status); len(statuses) > 0 {
+		args = append(args, statuses)
+		where += fmt.Sprintf(" AND status = ANY($%d)", len(args))
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		args = append(args, "%"+q+"%")
+		where += fmt.Sprintf(" AND (display_name ILIKE $%d OR slug ILIKE $%d)", len(args), len(args))
+	}
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM agents WHERE "+where, args...).Scan(&total); err != nil {
+		return domain.PageResult[domain.Agent]{}, err
+	}
+	args = append(args, page.PerPage, page.Offset())
+	rows, err := s.pool.Query(ctx, agentSelect+" WHERE "+where+
+		fmt.Sprintf(" ORDER BY created_at ASC LIMIT $%d OFFSET $%d", len(args)-1, len(args)), args...)
+	if err != nil {
+		return domain.PageResult[domain.Agent]{}, err
+	}
+	defer rows.Close()
+	var out []domain.Agent
+	for rows.Next() {
+		a, err := scanAgent(rows)
+		if err != nil {
+			return domain.PageResult[domain.Agent]{}, err
+		}
+		out = append(out, *a)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.Agent]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
 const agentSelect = `
 	SELECT id, workspace_id, slug, display_name, description, avatar_key, role_key,
 	       status, active_version_id, created_by, archived_at, created_at, updated_at,
@@ -187,6 +242,34 @@ func (s *Store) ListAgentVersions(ctx context.Context, workspaceID, agentID uuid
 		out = append(out, *v)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListAgentVersionsPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.AgentVersion], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM agent_versions WHERE workspace_id=$1 AND agent_id=$2`,
+		workspaceID, agentID).Scan(&total); err != nil {
+		return domain.PageResult[domain.AgentVersion]{}, err
+	}
+	rows, err := s.pool.Query(ctx, versionSelect+`
+		WHERE workspace_id = $1 AND agent_id = $2 ORDER BY version_no DESC LIMIT $3 OFFSET $4`,
+		workspaceID, agentID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.AgentVersion]{}, err
+	}
+	defer rows.Close()
+	var out []domain.AgentVersion
+	for rows.Next() {
+		v, err := scanVersion(rows)
+		if err != nil {
+			return domain.PageResult[domain.AgentVersion]{}, err
+		}
+		out = append(out, *v)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.AgentVersion]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
 }
 
 func (s *Store) PublishAgentVersion(ctx context.Context, workspaceID, agentID, versionID uuid.UUID) error {
@@ -284,6 +367,22 @@ func (s *Store) ListBindings(ctx context.Context, workspaceID, agentID uuid.UUID
 	return scanBindings(rows, err)
 }
 
+func (s *Store) ListBindingsPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.AccountBinding], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM agent_account_bindings WHERE workspace_id=$1 AND agent_id=$2`,
+		workspaceID, agentID).Scan(&total); err != nil {
+		return domain.PageResult[domain.AccountBinding]{}, err
+	}
+	rows, err := s.pool.Query(ctx, bindingSelect+` WHERE workspace_id=$1 AND agent_id=$2
+		ORDER BY binding_role ASC, priority ASC LIMIT $3 OFFSET $4`, workspaceID, agentID, page.PerPage, page.Offset())
+	items, err := scanBindings(rows, err)
+	if err != nil {
+		return domain.PageResult[domain.AccountBinding]{}, err
+	}
+	return domain.NewPageResult(items, page, total), nil
+}
+
 func (s *Store) ListBindingsForWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]domain.AccountBinding, error) {
 	rows, err := s.pool.Query(ctx, bindingSelect+` WHERE workspace_id=$1
 		ORDER BY binding_role ASC, priority ASC`, workspaceID)
@@ -316,6 +415,22 @@ func (s *Store) ListBindingsForAccount(ctx context.Context, workspaceID, account
 	rows, err := s.pool.Query(ctx, bindingSelect+` WHERE workspace_id=$1 AND account_id=$2
 		ORDER BY binding_role ASC, priority ASC`, workspaceID, accountID)
 	return scanBindings(rows, err)
+}
+
+func (s *Store) ListBindingsForAccountPaged(ctx context.Context, workspaceID, accountID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.AccountBinding], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM agent_account_bindings WHERE workspace_id=$1 AND account_id=$2`,
+		workspaceID, accountID).Scan(&total); err != nil {
+		return domain.PageResult[domain.AccountBinding]{}, err
+	}
+	rows, err := s.pool.Query(ctx, bindingSelect+` WHERE workspace_id=$1 AND account_id=$2
+		ORDER BY binding_role ASC, priority ASC LIMIT $3 OFFSET $4`, workspaceID, accountID, page.PerPage, page.Offset())
+	items, err := scanBindings(rows, err)
+	if err != nil {
+		return domain.PageResult[domain.AccountBinding]{}, err
+	}
+	return domain.NewPageResult(items, page, total), nil
 }
 
 // --- Skills ---
@@ -361,6 +476,34 @@ func (s *Store) ListSkills(ctx context.Context, workspaceID uuid.UUID) ([]domain
 		out = append(out, *sk)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListSkillsPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Skill], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM agent_skills WHERE workspace_id=$1 AND status <> 'archived'`,
+		workspaceID).Scan(&total); err != nil {
+		return domain.PageResult[domain.Skill]{}, err
+	}
+	rows, err := s.pool.Query(ctx, skillSelect+`
+		WHERE workspace_id = $1 AND status <> 'archived'
+		ORDER BY created_at ASC LIMIT $2 OFFSET $3`, workspaceID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.Skill]{}, err
+	}
+	defer rows.Close()
+	var out []domain.Skill
+	for rows.Next() {
+		sk, err := scanSkill(rows)
+		if err != nil {
+			return domain.PageResult[domain.Skill]{}, err
+		}
+		out = append(out, *sk)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.Skill]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
 }
 
 func (s *Store) UpdateSkill(ctx context.Context, workspaceID, id uuid.UUID, name, description, contentRef, status *string, version *int) error {
@@ -461,6 +604,42 @@ func (s *Store) ListVersionSkills(ctx context.Context, workspaceID, versionID uu
 		out = append(out, vs)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListVersionSkillsPaged(ctx context.Context, workspaceID, versionID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.VersionSkill], error) {
+	page = page.Normalized()
+	const from = `
+		FROM agent_version_skills avs
+		JOIN agent_versions v ON v.id = avs.agent_version_id
+		JOIN agent_skills s ON s.id = avs.skill_id
+		WHERE v.workspace_id=$1 AND avs.agent_version_id=$2`
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) "+from, workspaceID, versionID).Scan(&total); err != nil {
+		return domain.PageResult[domain.VersionSkill]{}, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT avs.agent_version_id, avs.skill_id, avs.enabled, avs.config, s.name, s.slug, s.status`+from+`
+		ORDER BY s.name ASC LIMIT $3 OFFSET $4`, workspaceID, versionID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.VersionSkill]{}, err
+	}
+	defer rows.Close()
+	var out []domain.VersionSkill
+	for rows.Next() {
+		var vs domain.VersionSkill
+		var cfg []byte
+		var status string
+		if err := rows.Scan(&vs.AgentVersionID, &vs.SkillID, &vs.Enabled, &cfg, &vs.SkillName, &vs.SkillSlug, &status); err != nil {
+			return domain.PageResult[domain.VersionSkill]{}, err
+		}
+		_ = json.Unmarshal(cfg, &vs.Config)
+		vs.SkillStatus = domain.SkillStatus(status)
+		out = append(out, vs)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.VersionSkill]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
 }
 
 const skillSelect = `

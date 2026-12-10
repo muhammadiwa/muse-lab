@@ -63,6 +63,40 @@ func (s *Store) ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]
 	return out, rows.Err()
 }
 
+func (s *Store) ListWorkspacesForUserPaged(ctx context.Context, userID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Workspace], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*)
+		FROM workspaces w
+		JOIN workspace_members m ON m.workspace_id = w.id
+		WHERE m.user_id = $1 AND m.status = 'active' AND w.archived_at IS NULL`, userID).Scan(&total); err != nil {
+		return domain.PageResult[domain.Workspace]{}, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT w.id, w.name, w.slug, w.timezone, w.locale, w.settings, w.created_by, w.archived_at, w.created_at, w.updated_at
+		FROM workspaces w
+		JOIN workspace_members m ON m.workspace_id = w.id
+		WHERE m.user_id = $1 AND m.status = 'active' AND w.archived_at IS NULL
+		ORDER BY w.created_at DESC LIMIT $2 OFFSET $3`, userID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.Workspace]{}, err
+	}
+	defer rows.Close()
+	var out []domain.Workspace
+	for rows.Next() {
+		w, err := scanWorkspaceRow(rows)
+		if err != nil {
+			return domain.PageResult[domain.Workspace]{}, err
+		}
+		out = append(out, *w)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.Workspace]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
 func (s *Store) CreateMembership(ctx context.Context, m *domain.Membership) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO workspace_members (workspace_id, user_id, role, status)

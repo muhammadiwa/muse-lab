@@ -325,6 +325,10 @@ func (u *RuntimeUseCase) ListRuns(ctx context.Context, workspaceID, taskID uuid.
 	return u.runtime.ListRunsByTask(ctx, workspaceID, taskID)
 }
 
+func (u *RuntimeUseCase) ListRunsPaged(ctx context.Context, workspaceID, taskID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.TaskRun], error) {
+	return u.runtime.ListRunsByTaskPaged(ctx, workspaceID, taskID, page)
+}
+
 // RunDetail is a run plus its persisted events in sequence order.
 type RunDetail struct {
 	Run    *domain.TaskRun

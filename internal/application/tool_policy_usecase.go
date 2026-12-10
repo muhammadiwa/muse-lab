@@ -68,6 +68,10 @@ func (u *RuntimeUseCase) ListMCPServers(ctx context.Context, workspaceID uuid.UU
 	return u.tools.ListMCPServers(ctx, workspaceID)
 }
 
+func (u *RuntimeUseCase) ListMCPServersPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPServer], error) {
+	return u.tools.ListMCPServersPaged(ctx, workspaceID, page)
+}
+
 type UpdateMCPServerInput struct {
 	WorkspaceID  uuid.UUID
 	UserID       uuid.UUID
@@ -196,6 +200,13 @@ func (u *RuntimeUseCase) ListMCPTools(ctx context.Context, workspaceID, serverID
 	return u.tools.ListMCPTools(ctx, workspaceID, serverID)
 }
 
+func (u *RuntimeUseCase) ListMCPToolsPaged(ctx context.Context, workspaceID, serverID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPTool], error) {
+	if _, err := u.tools.GetMCPServer(ctx, workspaceID, serverID); err != nil {
+		return domain.PageResult[domain.MCPTool]{}, err
+	}
+	return u.tools.ListMCPToolsPaged(ctx, workspaceID, serverID, page)
+}
+
 type UpdateMCPToolInput struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
@@ -296,6 +307,10 @@ func (u *RuntimeUseCase) SetVersionTools(ctx context.Context, workspaceID, userI
 
 func (u *RuntimeUseCase) ListVersionTools(ctx context.Context, workspaceID, versionID uuid.UUID) ([]domain.AgentToolBinding, error) {
 	return u.tools.ListVersionTools(ctx, workspaceID, versionID)
+}
+
+func (u *RuntimeUseCase) ListVersionToolsPaged(ctx context.Context, workspaceID, versionID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.AgentToolBinding], error) {
+	return u.tools.ListVersionToolsPaged(ctx, workspaceID, versionID, page)
 }
 
 // --- Approvals (S501) ---
@@ -406,6 +421,21 @@ func (u *RuntimeUseCase) ListApprovals(ctx context.Context, workspaceID uuid.UUI
 	return list, nil
 }
 
+// ListApprovalsPaged lazily expires overdue approvals on the returned
+// page only; expiry of other pages happens when they are read.
+func (u *RuntimeUseCase) ListApprovalsPaged(ctx context.Context, workspaceID uuid.UUID, status, riskLevel, resourceType *string, page domain.PageRequest) (domain.PageResult[domain.Approval], error) {
+	res, err := u.approvals.ListApprovalsPaged(ctx, workspaceID, status, riskLevel, resourceType, page)
+	if err != nil {
+		return domain.PageResult[domain.Approval]{}, err
+	}
+	for i := range res.Items {
+		if approvalOverdue(&res.Items[i]) {
+			_, _ = u.expireApprovalIfNeeded(ctx, &res.Items[i])
+		}
+	}
+	return res, nil
+}
+
 func (u *RuntimeUseCase) GetApproval(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Approval, error) {
 	appr, err := u.approvals.GetApproval(ctx, workspaceID, id)
 	if err != nil {
@@ -510,4 +540,8 @@ func (u *RuntimeUseCase) decideSentinelApprovalBestEffort(ctx context.Context, w
 // ListInvocations returns recent invocations, optionally for one run.
 func (u *RuntimeUseCase) ListInvocations(ctx context.Context, workspaceID uuid.UUID, runID *uuid.UUID) ([]domain.ToolInvocation, error) {
 	return u.tools.ListInvocations(ctx, workspaceID, runID)
+}
+
+func (u *RuntimeUseCase) ListInvocationsPaged(ctx context.Context, workspaceID uuid.UUID, runID *uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.ToolInvocation], error) {
+	return u.tools.ListInvocationsPaged(ctx, workspaceID, runID, page)
 }

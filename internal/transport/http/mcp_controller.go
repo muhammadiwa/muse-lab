@@ -58,16 +58,22 @@ func (s *Server) handleListMCPServers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	list, err := s.runtime.ListMCPServers(r.Context(), ws)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	res, err := s.runtime.ListMCPServersPaged(r.Context(), ws, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	list := res.Items
 	out := make([]mcpServerResponse, 0, len(list))
 	for i := range list {
 		out = append(out, toMCPServerResponse(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"servers": out})
+	writeJSON(w, http.StatusOK, map[string]any{"servers": out, "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleGetMCPServer(w http.ResponseWriter, r *http.Request) {
@@ -124,16 +130,22 @@ func (s *Server) handleListMCPTools(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	list, err := s.runtime.ListMCPTools(r.Context(), ws, serverID)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	res, err := s.runtime.ListMCPToolsPaged(r.Context(), ws, serverID, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	list := res.Items
 	out := make([]mcpToolResponse, 0, len(list))
 	for i := range list {
 		out = append(out, toMCPToolResponse(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tools": out})
+	writeJSON(w, http.StatusOK, map[string]any{"tools": out, "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleCreateMCPTool(w http.ResponseWriter, r *http.Request) {

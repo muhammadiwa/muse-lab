@@ -17,11 +17,21 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	list, err := s.agents.List(r.Context(), ws)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	filter := domain.AgentListFilter{
+		Status: r.URL.Query().Get("status"),
+		Query:  r.URL.Query().Get("q"),
+	}
+	res, err := s.agents.ListPaged(r.Context(), ws, filter, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	list := res.Items
 	bindings, _ := s.agents.AllBindings(r.Context(), ws)
 	accounts, _ := s.accounts.List(r.Context(), ws)
 	accByID := map[string]*domain.MuseAccount{}
@@ -49,7 +59,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, resp)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agents": out})
+	writeJSON(w, http.StatusOK, map[string]any{"agents": out, "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
@@ -146,11 +156,17 @@ func (s *Server) handleListAgentVersions(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	list, err := s.agents.Versions(r.Context(), ws, agentID)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	res, err := s.agents.VersionsPaged(r.Context(), ws, agentID, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	list := res.Items
 	out := make([]versionResponse, 0, len(list))
 	for _, v := range list {
 		out = append(out, versionResponse{
@@ -158,7 +174,7 @@ func (s *Server) handleListAgentVersions(w http.ResponseWriter, r *http.Request)
 			ProviderKey: v.ProviderKey, ModelKey: v.ModelKey, ConfigHash: v.ConfigHash,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"versions": out})
+	writeJSON(w, http.StatusOK, map[string]any{"versions": out, "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handlePublishAgent(w http.ResponseWriter, r *http.Request) {
@@ -354,16 +370,22 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	list, err := s.agents.ListSkills(r.Context(), ws)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	res, err := s.agents.ListSkillsPaged(r.Context(), ws, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	list := res.Items
 	out := make([]skillResponse, 0, len(list))
 	for i := range list {
 		out = append(out, toSkillResponse(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"skills": out})
+	writeJSON(w, http.StatusOK, map[string]any{"skills": out, "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) skillFromURL(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, bool) {

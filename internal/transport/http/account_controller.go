@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -20,13 +21,36 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	list, err := s.accounts.List(r.Context(), ws)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	out := s.enrichAccounts(r, ws, list)
-	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})
+	filter := domain.AccountListFilter{
+		ConnectionStatus: r.URL.Query().Get("connection_status"),
+		Query:            r.URL.Query().Get("q"),
+		MinPercentUsed:   -1,
+	}
+	if raw := r.URL.Query().Get("min_used_percent"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > 100 {
+			writeError(w, r, domain.ErrInvalidInput)
+			return
+		}
+		filter.MinPercentUsed = v
+	}
+	res, err := s.accounts.ListPaged(r.Context(), ws, filter, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	summary, serr := s.accounts.Summary(r.Context(), ws)
+	if serr != nil {
+		writeError(w, r, serr)
+		return
+	}
+	out := s.enrichAccounts(r, ws, res.Items)
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": out, "pagination": toPaginationResponse(res.Meta), "summary": summary})
 }
 
 // enrichAccounts attaches bound-agent references to each account response.
@@ -202,11 +226,17 @@ func (s *Server) handleAccountBindings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bindings, err := s.accounts.BindingsForAccount(r.Context(), ws, acc.ID)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	res, err := s.accounts.BindingsForAccountPaged(r.Context(), ws, acc.ID, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	bindings := res.Items
 	agents, _ := s.agents.List(r.Context(), ws)
 	names := map[string]string{}
 	for _, a := range agents {
@@ -221,5 +251,5 @@ func (s *Server) handleAccountBindings(w http.ResponseWriter, r *http.Request) {
 			Enabled:   b.Enabled,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bindings": out})
+	writeJSON(w, http.StatusOK, map[string]any{"bindings": out, "pagination": toPaginationResponse(res.Meta)})
 }

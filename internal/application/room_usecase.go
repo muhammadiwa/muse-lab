@@ -113,6 +113,10 @@ func (u *RuntimeUseCase) ListRooms(ctx context.Context, workspaceID uuid.UUID) (
 	return u.rooms.ListRooms(ctx, workspaceID)
 }
 
+func (u *RuntimeUseCase) ListRoomsPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Room], error) {
+	return u.rooms.ListRoomsPaged(ctx, workspaceID, page)
+}
+
 type UpdateRoomInput struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
@@ -653,4 +657,20 @@ func (u *RuntimeUseCase) ListRoomActivity(ctx context.Context, workspaceID, room
 		events[i], events[j] = events[j], events[i]
 	}
 	return events, nil
+}
+
+// ListRoomActivityPaged returns one page in display (ascending) order;
+// the repository reads newest-first pages, so each page is reversed here.
+func (u *RuntimeUseCase) ListRoomActivityPaged(ctx context.Context, workspaceID, roomID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.RunEvent], error) {
+	if _, err := u.rooms.GetRoom(ctx, workspaceID, roomID); err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	res, err := u.rooms.ListRoomActivityPaged(ctx, workspaceID, roomID, page)
+	if err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	for i, j := 0, len(res.Items)-1; i < j; i, j = i+1, j-1 {
+		res.Items[i], res.Items[j] = res.Items[j], res.Items[i]
+	}
+	return res, nil
 }

@@ -123,12 +123,17 @@ func (s *Server) handleListTaskRuns(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runs, err := s.runtime.ListRuns(r.Context(), ws, taskID)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": toRunResponses(runs)})
+	res, err := s.runtime.ListRunsPaged(r.Context(), ws, taskID, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": toRunResponses(res.Items), "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {

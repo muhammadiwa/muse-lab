@@ -35,6 +35,7 @@ type RuntimeRepository interface {
 	GetRun(ctx context.Context, workspaceID, id uuid.UUID) (*domain.TaskRun, error)
 	GetRunByIdempotencyKey(ctx context.Context, workspaceID uuid.UUID, key string) (*domain.TaskRun, error)
 	ListRunsByTask(ctx context.Context, workspaceID, taskID uuid.UUID) ([]domain.TaskRun, error)
+	ListRunsByTaskPaged(ctx context.Context, workspaceID, taskID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.TaskRun], error)
 
 	// ClaimRun atomically leases the oldest claimable run (queued, or a
 	// non-terminal run whose lease expired or was released) to owner.
@@ -64,7 +65,9 @@ type RuntimeRepository interface {
 
 	// Agent-scoped read models for the agent detail view (EP-08).
 	ListTasksByAgent(ctx context.Context, workspaceID, agentID uuid.UUID, limit int) ([]domain.Task, error)
+	ListTasksByAgentPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Task], error)
 	ListAgentRunEvents(ctx context.Context, workspaceID, agentID uuid.UUID, limit int) ([]domain.RunEvent, error)
+	ListAgentRunEventsPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.RunEvent], error)
 	AgentRunMetrics(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.AgentRunMetrics, error)
 
 	// ParkRunForApproval moves a leased run to waiting_approval and

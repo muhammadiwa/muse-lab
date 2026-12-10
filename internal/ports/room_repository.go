@@ -15,6 +15,7 @@ type RoomRepository interface {
 	CreateRoom(ctx context.Context, r *domain.Room) error
 	GetRoom(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Room, error)
 	ListRooms(ctx context.Context, workspaceID uuid.UUID) ([]domain.Room, error)
+	ListRoomsPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Room], error)
 	UpdateRoom(ctx context.Context, workspaceID, id uuid.UUID, name, description, visibility, roomType *string, status *string, settings map[string]any) error
 	ArchiveRoom(ctx context.Context, workspaceID, id uuid.UUID) error
 
@@ -39,7 +40,9 @@ type RoomRepository interface {
 	ListRelaysByCorrelation(ctx context.Context, workspaceID, correlationID uuid.UUID) ([]domain.RoomRelay, error)
 
 	ListTasksByRoom(ctx context.Context, workspaceID, roomID uuid.UUID) ([]domain.Task, error)
+	ListTasksByRoomPaged(ctx context.Context, workspaceID, roomID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Task], error)
 	// ListRoomActivity returns the most recent run events across the
 	// room's tasks, newest first (callers reverse for display order).
 	ListRoomActivity(ctx context.Context, workspaceID, roomID uuid.UUID, limit int) ([]domain.RunEvent, error)
+	ListRoomActivityPaged(ctx context.Context, workspaceID, roomID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.RunEvent], error)
 }

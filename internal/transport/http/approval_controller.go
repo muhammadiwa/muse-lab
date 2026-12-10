@@ -25,13 +25,18 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	list, err := s.runtime.ListApprovals(r.Context(), ws,
-		queryPtr(r, "status"), queryPtr(r, "risk", "risk_level"), queryPtr(r, "resource_type"))
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"approvals": toApprovalResponses(list)})
+	res, err := s.runtime.ListApprovalsPaged(r.Context(), ws,
+		queryPtr(r, "status"), queryPtr(r, "risk", "risk_level"), queryPtr(r, "resource_type"), page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": toApprovalResponses(res.Items), "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleGetApproval(w http.ResponseWriter, r *http.Request) {
@@ -93,10 +98,15 @@ func (s *Server) handleListInvocations(w http.ResponseWriter, r *http.Request) {
 		}
 		runID = &id
 	}
-	list, err := s.runtime.ListInvocations(r.Context(), ws, runID)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"invocations": toToolInvocationResponses(list)})
+	res, err := s.runtime.ListInvocationsPaged(r.Context(), ws, runID, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"invocations": toToolInvocationResponses(res.Items), "pagination": toPaginationResponse(res.Meta)})
 }

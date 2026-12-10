@@ -160,6 +160,34 @@ func (s *Store) ListRunsByTask(ctx context.Context, workspaceID, taskID uuid.UUI
 	return out, rows.Err()
 }
 
+func (s *Store) ListRunsByTaskPaged(ctx context.Context, workspaceID, taskID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.TaskRun], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM task_runs WHERE workspace_id=$1 AND task_id=$2`,
+		workspaceID, taskID).Scan(&total); err != nil {
+		return domain.PageResult[domain.TaskRun]{}, err
+	}
+	rows, err := s.pool.Query(ctx, runSelect+`
+		WHERE workspace_id = $1 AND task_id = $2 ORDER BY run_no ASC LIMIT $3 OFFSET $4`,
+		workspaceID, taskID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.TaskRun]{}, err
+	}
+	defer rows.Close()
+	var out []domain.TaskRun
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return domain.PageResult[domain.TaskRun]{}, err
+		}
+		out = append(out, *r)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.TaskRun]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
 const runColumns = `
 	id, workspace_id, task_id, agent_id, agent_version_id, parent_run_id,
 	workflow_run_id, run_no, status, started_at, finished_at, lease_owner,
@@ -446,6 +474,70 @@ func (s *Store) ListAgentRunEvents(ctx context.Context, workspaceID, agentID uui
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListTasksByAgentPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Task], error) {
+	page = page.Normalized()
+	const where = `
+		WHERE workspace_id = $1
+		  AND EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = tasks.id AND r.agent_id = $2)`
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM tasks "+where, workspaceID, agentID).Scan(&total); err != nil {
+		return domain.PageResult[domain.Task]{}, err
+	}
+	rows, err := s.pool.Query(ctx, taskSelect+where+`
+		ORDER BY created_at DESC
+		LIMIT $3 OFFSET $4`, workspaceID, agentID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.Task]{}, err
+	}
+	defer rows.Close()
+	var out []domain.Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return domain.PageResult[domain.Task]{}, err
+		}
+		out = append(out, *t)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.Task]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
+func (s *Store) ListAgentRunEventsPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.RunEvent], error) {
+	page = page.Normalized()
+	const from = `
+		FROM run_events e
+		JOIN task_runs r ON r.id = e.run_id
+		WHERE e.workspace_id = $1 AND r.agent_id = $2`
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) "+from, workspaceID, agentID).Scan(&total); err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT e.id, e.workspace_id, e.run_id, e.sequence_no, e.event_type, e.payload, e.created_at`+from+`
+		ORDER BY e.created_at DESC, e.id DESC
+		LIMIT $3 OFFSET $4`, workspaceID, agentID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	defer rows.Close()
+	var out []domain.RunEvent
+	for rows.Next() {
+		var ev domain.RunEvent
+		var payload []byte
+		if err := rows.Scan(&ev.ID, &ev.WorkspaceID, &ev.RunID, &ev.SequenceNo, &ev.EventType, &payload, &ev.CreatedAt); err != nil {
+			return domain.PageResult[domain.RunEvent]{}, err
+		}
+		_ = json.Unmarshal(payload, &ev.Payload)
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
 }
 
 func (s *Store) AgentRunMetrics(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.AgentRunMetrics, error) {

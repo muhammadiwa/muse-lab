@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -58,12 +57,17 @@ func (s *Server) handleListAgentAccounts(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	bindings, err := s.agents.Bindings(r.Context(), ws, agentID)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bindings": toAgentBindingResponses(bindings)})
+	res, err := s.agents.BindingsPaged(r.Context(), ws, agentID, page)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bindings": toAgentBindingResponses(res.Items), "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleGetAgentVersion(w http.ResponseWriter, r *http.Request) {
@@ -113,21 +117,26 @@ func (s *Server) handleListAgentTools(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	page, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	versionID, hasVersion, err := s.resolveDetailVersionID(r, ws, agentID)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	if !hasVersion {
-		writeJSON(w, http.StatusOK, map[string]any{"tools": []agentToolBindingResponse{}})
+		writeJSON(w, http.StatusOK, map[string]any{"tools": []agentToolBindingResponse{}, "pagination": toPaginationResponse(domain.NewPageMeta(page, 0))})
 		return
 	}
-	bindings, err := s.runtime.ListVersionTools(r.Context(), ws, versionID)
+	res, err := s.runtime.ListVersionToolsPaged(r.Context(), ws, versionID, page)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tools": toAgentToolBindingResponses(bindings)})
+	writeJSON(w, http.StatusOK, map[string]any{"tools": toAgentToolBindingResponses(res.Items), "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
@@ -135,33 +144,26 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	page, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	versionID, hasVersion, err := s.resolveDetailVersionID(r, ws, agentID)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	if !hasVersion {
-		writeJSON(w, http.StatusOK, map[string]any{"skills": []versionSkillResponse{}})
+		writeJSON(w, http.StatusOK, map[string]any{"skills": []versionSkillResponse{}, "pagination": toPaginationResponse(domain.NewPageMeta(page, 0))})
 		return
 	}
-	skills, err := s.agents.ListVersionSkills(r.Context(), ws, versionID)
+	res, err := s.agents.ListVersionSkillsPaged(r.Context(), ws, versionID, page)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"skills": toVersionSkillResponses(skills)})
-}
-
-func parseLimitQuery(r *http.Request) (int, error) {
-	raw := r.URL.Query().Get("limit")
-	if raw == "" {
-		return 0, nil
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		return 0, domain.ErrInvalidInput
-	}
-	return v, nil
+	writeJSON(w, http.StatusOK, map[string]any{"skills": toVersionSkillResponses(res.Items), "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleListAgentTasks(w http.ResponseWriter, r *http.Request) {
@@ -169,12 +171,13 @@ func (s *Server) handleListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, err := parseLimitQuery(r)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	entries, err := s.runtime.ListAgentTasks(r.Context(), ws, agentID, limit)
+	res, err := s.runtime.ListAgentTasksPaged(r.Context(), ws, agentID, page)
+	entries := res.Items
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -192,7 +195,7 @@ func (s *Server) handleListAgentTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, resp)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out, "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleListAgentLogs(w http.ResponseWriter, r *http.Request) {
@@ -200,17 +203,17 @@ func (s *Server) handleListAgentLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, err := parseLimitQuery(r)
+	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	events, err := s.runtime.ListAgentLogs(r.Context(), ws, agentID, limit)
+	res, err := s.runtime.ListAgentLogsPaged(r.Context(), ws, agentID, page)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": toRunEventResponses(events)})
+	writeJSON(w, http.StatusOK, map[string]any{"events": toRunEventResponses(res.Items), "pagination": toPaginationResponse(res.Meta)})
 }
 
 func (s *Server) handleGetAgentMetrics(w http.ResponseWriter, r *http.Request) {

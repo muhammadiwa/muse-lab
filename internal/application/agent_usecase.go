@@ -96,6 +96,11 @@ func (u *AgentUseCase) List(ctx context.Context, workspaceID uuid.UUID) ([]domai
 	return u.agents.ListAgents(ctx, workspaceID)
 }
 
+// ListPaged returns one filtered page of agents for the list endpoint.
+func (u *AgentUseCase) ListPaged(ctx context.Context, workspaceID uuid.UUID, filter domain.AgentListFilter, page domain.PageRequest) (domain.PageResult[domain.Agent], error) {
+	return u.agents.ListAgentsPaged(ctx, workspaceID, filter, page)
+}
+
 func (u *AgentUseCase) Get(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Agent, error) {
 	return u.agents.GetAgent(ctx, workspaceID, id)
 }
@@ -403,6 +408,10 @@ func (u *AgentUseCase) Versions(ctx context.Context, workspaceID, agentID uuid.U
 	return u.agents.ListAgentVersions(ctx, workspaceID, agentID)
 }
 
+func (u *AgentUseCase) VersionsPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.AgentVersion], error) {
+	return u.agents.ListAgentVersionsPaged(ctx, workspaceID, agentID, page)
+}
+
 // Publish freezes a version as the agent's active configuration.
 func (u *AgentUseCase) Publish(ctx context.Context, workspaceID, userID, agentID, versionID uuid.UUID) error {
 	a, err := u.agents.GetAgent(ctx, workspaceID, agentID)
@@ -550,6 +559,10 @@ func (u *AgentUseCase) Bindings(ctx context.Context, workspaceID, agentID uuid.U
 	return u.agents.ListBindings(ctx, workspaceID, agentID)
 }
 
+func (u *AgentUseCase) BindingsPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.AccountBinding], error) {
+	return u.agents.ListBindingsPaged(ctx, workspaceID, agentID, page)
+}
+
 // AllBindings returns every binding in the workspace (for list enrichment).
 func (u *AgentUseCase) AllBindings(ctx context.Context, workspaceID uuid.UUID) ([]domain.AccountBinding, error) {
 	return u.agents.ListBindingsForWorkspace(ctx, workspaceID)
@@ -622,6 +635,10 @@ func (u *AgentUseCase) GetSkill(ctx context.Context, workspaceID, id uuid.UUID) 
 
 func (u *AgentUseCase) ListSkills(ctx context.Context, workspaceID uuid.UUID) ([]domain.Skill, error) {
 	return u.agents.ListSkills(ctx, workspaceID)
+}
+
+func (u *AgentUseCase) ListSkillsPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Skill], error) {
+	return u.agents.ListSkillsPaged(ctx, workspaceID, page)
 }
 
 type UpdateSkillInput struct {
@@ -750,6 +767,10 @@ func (u *AgentUseCase) SetVersionSkills(ctx context.Context, workspaceID, userID
 
 func (u *AgentUseCase) ListVersionSkills(ctx context.Context, workspaceID, versionID uuid.UUID) ([]domain.VersionSkill, error) {
 	return u.agents.ListVersionSkills(ctx, workspaceID, versionID)
+}
+
+func (u *AgentUseCase) ListVersionSkillsPaged(ctx context.Context, workspaceID, versionID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.VersionSkill], error) {
+	return u.agents.ListVersionSkillsPaged(ctx, workspaceID, versionID, page)
 }
 
 // --- Single-turn test execution (S105) ---

@@ -50,6 +50,48 @@ func (u *RuntimeUseCase) ListAgentTasks(ctx context.Context, workspaceID, agentI
 	return entries, nil
 }
 
+// ListAgentTasksPaged returns one enriched page of agent tasks; run
+// counts are computed only for the returned page.
+func (u *RuntimeUseCase) ListAgentTasksPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[AgentTaskEntry], error) {
+	if _, err := u.agents.Get(ctx, workspaceID, agentID); err != nil {
+		return domain.PageResult[AgentTaskEntry]{}, err
+	}
+	tasks, err := u.runtime.ListTasksByAgentPaged(ctx, workspaceID, agentID, page)
+	if err != nil {
+		return domain.PageResult[AgentTaskEntry]{}, err
+	}
+	entries := make([]AgentTaskEntry, 0, len(tasks.Items))
+	for i := range tasks.Items {
+		entry := AgentTaskEntry{Task: tasks.Items[i]}
+		runs, err := u.runtime.ListRunsByTask(ctx, workspaceID, tasks.Items[i].ID)
+		if err != nil {
+			return domain.PageResult[AgentTaskEntry]{}, err
+		}
+		latestNo := 0
+		for _, r := range runs {
+			if r.AgentID != agentID {
+				continue
+			}
+			entry.RunCount++
+			if r.RunNo >= latestNo {
+				latestNo = r.RunNo
+				status := r.Status
+				entry.LatestRunStatus = &status
+			}
+		}
+		entries = append(entries, entry)
+	}
+	return domain.PageResult[AgentTaskEntry]{Items: entries, Meta: tasks.Meta}, nil
+}
+
+// ListAgentLogsPaged returns one page of run events, newest first.
+func (u *RuntimeUseCase) ListAgentLogsPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.RunEvent], error) {
+	if _, err := u.agents.Get(ctx, workspaceID, agentID); err != nil {
+		return domain.PageResult[domain.RunEvent]{}, err
+	}
+	return u.runtime.ListAgentRunEventsPaged(ctx, workspaceID, agentID, page)
+}
+
 // ListAgentLogs returns the newest run events across this agent's runs
 // for the detail logs tab (S801).
 func (u *RuntimeUseCase) ListAgentLogs(ctx context.Context, workspaceID, agentID uuid.UUID, limit int) ([]domain.RunEvent, error) {

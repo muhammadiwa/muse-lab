@@ -82,6 +82,47 @@ func (s *Store) ListApprovals(ctx context.Context, workspaceID uuid.UUID, status
 	return out, rows.Err()
 }
 
+func (s *Store) ListApprovalsPaged(ctx context.Context, workspaceID uuid.UUID, status, riskLevel, resourceType *string, page domain.PageRequest) (domain.PageResult[domain.Approval], error) {
+	page = page.Normalized()
+	var conds strings.Builder
+	args := []any{workspaceID}
+	conds.WriteString(" WHERE workspace_id = $1")
+	add := func(col string, v *string) {
+		if v == nil || *v == "" {
+			return
+		}
+		args = append(args, *v)
+		fmt.Fprintf(&conds, " AND %s = $%d", col, len(args))
+	}
+	add("status", status)
+	add("risk_level", riskLevel)
+	add("resource_type", resourceType)
+
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM approvals"+conds.String(), args...).Scan(&total); err != nil {
+		return domain.PageResult[domain.Approval]{}, err
+	}
+	args = append(args, page.PerPage, page.Offset())
+	query := approvalSelect + conds.String() + fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return domain.PageResult[domain.Approval]{}, err
+	}
+	defer rows.Close()
+	var out []domain.Approval
+	for rows.Next() {
+		a, err := scanApproval(rows)
+		if err != nil {
+			return domain.PageResult[domain.Approval]{}, err
+		}
+		out = append(out, *a)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.Approval]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
 func (s *Store) DecideApproval(ctx context.Context, workspaceID, id, userID uuid.UUID, status domain.ApprovalStatus, note *string) (*domain.Approval, error) {
 	row := s.pool.QueryRow(ctx, `
 		UPDATE approvals
@@ -187,6 +228,34 @@ func (s *Store) ListMCPServers(ctx context.Context, workspaceID uuid.UUID) ([]do
 	return out, rows.Err()
 }
 
+func (s *Store) ListMCPServersPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPServer], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM mcp_servers WHERE workspace_id = $1 AND archived_at IS NULL`,
+		workspaceID).Scan(&total); err != nil {
+		return domain.PageResult[domain.MCPServer]{}, err
+	}
+	rows, err := s.pool.Query(ctx, mcpServerSelect+`
+		WHERE workspace_id = $1 AND archived_at IS NULL ORDER BY created_at ASC LIMIT $2 OFFSET $3`,
+		workspaceID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.MCPServer]{}, err
+	}
+	defer rows.Close()
+	var out []domain.MCPServer
+	for rows.Next() {
+		srv, err := scanMCPServer(rows)
+		if err != nil {
+			return domain.PageResult[domain.MCPServer]{}, err
+		}
+		out = append(out, *srv)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.MCPServer]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
 func (s *Store) UpdateMCPServer(ctx context.Context, workspaceID, id uuid.UUID, name, transport, endpoint, status *string, timeoutMs *int, egressPolicy map[string]any) error {
 	var egress []byte
 	if egressPolicy != nil {
@@ -289,6 +358,23 @@ func (s *Store) ListMCPTools(ctx context.Context, workspaceID, serverID uuid.UUI
 	rows, err := s.pool.Query(ctx, mcpToolSelect+`
 		WHERE workspace_id = $1 AND server_id = $2 ORDER BY tool_name ASC`, workspaceID, serverID)
 	return scanMCPTools(rows, err)
+}
+
+func (s *Store) ListMCPToolsPaged(ctx context.Context, workspaceID, serverID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPTool], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM mcp_tools WHERE workspace_id = $1 AND server_id = $2`,
+		workspaceID, serverID).Scan(&total); err != nil {
+		return domain.PageResult[domain.MCPTool]{}, err
+	}
+	rows, err := s.pool.Query(ctx, mcpToolSelect+`
+		WHERE workspace_id = $1 AND server_id = $2 ORDER BY tool_name ASC LIMIT $3 OFFSET $4`,
+		workspaceID, serverID, page.PerPage, page.Offset())
+	items, err := scanMCPTools(rows, err)
+	if err != nil {
+		return domain.PageResult[domain.MCPTool]{}, err
+	}
+	return domain.NewPageResult(items, page, total), nil
 }
 
 func (s *Store) ListMCPToolsByName(ctx context.Context, workspaceID uuid.UUID, toolName string) ([]domain.MCPTool, error) {
@@ -422,6 +508,43 @@ func (s *Store) ListVersionTools(ctx context.Context, workspaceID, versionID uui
 	return out, rows.Err()
 }
 
+func (s *Store) ListVersionToolsPaged(ctx context.Context, workspaceID, versionID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.AgentToolBinding], error) {
+	page = page.Normalized()
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM agent_tool_bindings WHERE workspace_id=$1 AND agent_version_id=$2`,
+		workspaceID, versionID).Scan(&total); err != nil {
+		return domain.PageResult[domain.AgentToolBinding]{}, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT workspace_id, agent_version_id, tool_id, enabled, approval_mode, limits, created_at, updated_at
+		FROM agent_tool_bindings
+		WHERE workspace_id=$1 AND agent_version_id=$2
+		ORDER BY created_at ASC LIMIT $3 OFFSET $4`, workspaceID, versionID, page.PerPage, page.Offset())
+	if err != nil {
+		return domain.PageResult[domain.AgentToolBinding]{}, err
+	}
+	defer rows.Close()
+	var out []domain.AgentToolBinding
+	for rows.Next() {
+		var b domain.AgentToolBinding
+		var mode string
+		var limits []byte
+		if err := rows.Scan(&b.WorkspaceID, &b.AgentVersionID, &b.ToolID, &b.Enabled, &mode, &limits, &b.CreatedAt, &b.UpdatedAt); err != nil {
+			return domain.PageResult[domain.AgentToolBinding]{}, err
+		}
+		b.ApprovalMode = domain.ApprovalMode(mode)
+		_ = json.Unmarshal(limits, &b.Limits)
+		if b.Limits == nil {
+			b.Limits = map[string]any{}
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.AgentToolBinding]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
+}
+
 // --- Tool invocations ---
 
 func (s *Store) CreateToolInvocation(ctx context.Context, inv *domain.ToolInvocation) error {
@@ -521,6 +644,39 @@ func (s *Store) ListInvocations(ctx context.Context, workspaceID uuid.UUID, runI
 		out = append(out, *inv)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListInvocationsPaged(ctx context.Context, workspaceID uuid.UUID, runID *uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.ToolInvocation], error) {
+	page = page.Normalized()
+	where := " WHERE workspace_id = $1"
+	args := []any{workspaceID}
+	if runID != nil {
+		where += " AND run_id = $2"
+		args = append(args, *runID)
+	}
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM tool_invocations"+where, args...).Scan(&total); err != nil {
+		return domain.PageResult[domain.ToolInvocation]{}, err
+	}
+	args = append(args, page.PerPage, page.Offset())
+	query := invocationSelect + where + fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return domain.PageResult[domain.ToolInvocation]{}, err
+	}
+	defer rows.Close()
+	var out []domain.ToolInvocation
+	for rows.Next() {
+		inv, err := scanInvocation(rows)
+		if err != nil {
+			return domain.PageResult[domain.ToolInvocation]{}, err
+		}
+		out = append(out, *inv)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.PageResult[domain.ToolInvocation]{}, err
+	}
+	return domain.NewPageResult(out, page, total), nil
 }
 
 const invocationSelect = `

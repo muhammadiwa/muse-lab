@@ -71,6 +71,10 @@ func (u *WorkspaceUseCase) ListWorkspaces(ctx context.Context, userID uuid.UUID)
 	return u.workspaces.ListWorkspacesForUser(ctx, userID)
 }
 
+func (u *WorkspaceUseCase) ListWorkspacesPaged(ctx context.Context, userID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Workspace], error) {
+	return u.workspaces.ListWorkspacesForUserPaged(ctx, userID, page)
+}
+
 // GetWorkspace returns a workspace only if the user is an active member,
 // enforcing tenant isolation at the use-case layer.
 func (u *WorkspaceUseCase) GetWorkspace(ctx context.Context, userID, workspaceID uuid.UUID) (*domain.Workspace, error) {

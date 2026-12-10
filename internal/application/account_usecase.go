@@ -155,6 +155,16 @@ func (u *AccountUseCase) List(ctx context.Context, workspaceID uuid.UUID) ([]dom
 	return u.accounts.ListAccounts(ctx, workspaceID)
 }
 
+// ListPaged returns one filtered page of accounts.
+func (u *AccountUseCase) ListPaged(ctx context.Context, workspaceID uuid.UUID, filter domain.AccountListFilter, page domain.PageRequest) (domain.PageResult[domain.MuseAccount], error) {
+	return u.accounts.ListAccountsPaged(ctx, workspaceID, filter, page)
+}
+
+// Summary returns workspace-wide account aggregates for KPI cards.
+func (u *AccountUseCase) Summary(ctx context.Context, workspaceID uuid.UUID) (domain.AccountListSummary, error) {
+	return u.accounts.AccountListSummary(ctx, workspaceID)
+}
+
 func (u *AccountUseCase) Get(ctx context.Context, workspaceID, id uuid.UUID) (*domain.MuseAccount, error) {
 	return u.accounts.GetAccount(ctx, workspaceID, id)
 }
@@ -453,6 +463,10 @@ func (u *AccountUseCase) Usage(ctx context.Context, workspaceID, id uuid.UUID) (
 // BindingsForAccount lists agents bound to this account.
 func (u *AccountUseCase) BindingsForAccount(ctx context.Context, workspaceID, accountID uuid.UUID) ([]domain.AccountBinding, error) {
 	return u.bindings.ListBindingsForAccount(ctx, workspaceID, accountID)
+}
+
+func (u *AccountUseCase) BindingsForAccountPaged(ctx context.Context, workspaceID, accountID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.AccountBinding], error) {
+	return u.bindings.ListBindingsForAccountPaged(ctx, workspaceID, accountID, page)
 }
 
 // MaskedHint returns the stored masked hint for an account's secret (safe to show).

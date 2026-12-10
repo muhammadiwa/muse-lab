@@ -16,6 +16,7 @@ type WorkspaceRepository interface {
 	GetWorkspaceByID(ctx context.Context, id uuid.UUID) (*domain.Workspace, error)
 	GetWorkspaceBySlug(ctx context.Context, slug string) (*domain.Workspace, error)
 	ListWorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]domain.Workspace, error)
+	ListWorkspacesForUserPaged(ctx context.Context, userID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.Workspace], error)
 
 	CreateMembership(ctx context.Context, m *domain.Membership) error
 	GetMembership(ctx context.Context, workspaceID, userID uuid.UUID) (*domain.Membership, error)
