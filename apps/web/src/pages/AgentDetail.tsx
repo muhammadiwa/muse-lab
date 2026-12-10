@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Bot, GitCommitVertical, Link2, MessagesSquare, Pause, Play } from "lucide-react";
 import {
-  api, type Account, type Agent, type AgentBindingRow, type AgentMetrics,
+  api, resolveAgentRoomId, type Account, type Agent, type AgentBindingRow, type AgentMetrics,
   type AgentTaskEntry, type AgentToolBindingRow, type AgentVersion, type PaginationMeta,
   type AgentVersionFull, type McpServer, type McpTool, type RunEventRow,
   type Skill, type VersionSkillRow,
@@ -259,7 +259,7 @@ export function AgentDetail() {
         description={`${agent.slug}${agent.role_key ? ` · ${agent.role_key}` : ""}`}
         actions={(
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={() => navigate(`/conversations?agent_id=${agent.id}`)}><MessagesSquare className="h-4 w-4" /> Chat</Button>
+            <Button variant="secondary" onClick={() => { void (async () => { try { navigate(`/rooms/${await resolveAgentRoomId(agent.id, agent.display_name)}`); } catch { navigate("/rooms"); } })(); }}><MessagesSquare className="h-4 w-4" /> Chat</Button>
             {agent.status === "disabled" ? (
               <Button loading={busy === "status-ready"} onClick={() => void setStatus("ready")}><Play className="h-4 w-4" /> Resume</Button>
             ) : PAUSABLE.has(agent.status) ? (

@@ -430,6 +430,22 @@ export interface RoomAttachment {
   size_bytes: number;
 }
 
+// resolveAgentRoomId finds the room where the agent is an active member
+// (most recently updated wins) or creates a one-agent room named after
+// the agent, so chat entry points always land in an Agent Room.
+export async function resolveAgentRoomId(agentId: string, agentName: string): Promise<string> {
+  const res = await api.get<{ rooms: Room[] }>("/rooms?per_page=100");
+  const mine = res.rooms
+    .filter((r) => (r.members ?? []).some((m) => m.agent_id === agentId && m.is_active))
+    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  if (mine[0]) return mine[0].id;
+  const created = await api.post<Room>("/rooms", {
+    name: `Chat ${agentName}`,
+    member_agent_ids: [agentId],
+  });
+  return created.id;
+}
+
 export interface RoomMessage {
   id: string;
   room_id: string;

@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bot, Plus, Play, Pause, MessagesSquare, Settings, Grid, List, Link2, GitCommitVertical, Upload,
 } from "lucide-react";
-import { api, type Account, type AccountListSummary, type Agent, type AgentVersion, type PaginationMeta } from "../lib/api";
+import { api, resolveAgentRoomId, type Account, type AccountListSummary, type Agent, type AgentVersion, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
 import { PageHeader } from "../components/AppShell";
 import { Button, Card, Modal, Pagination, StatusPill } from "../components/ui";
@@ -236,7 +236,7 @@ export function Agents() {
                 ) : (
                   <IconBtn title="Pause tersedia setelah publish" disabled><Pause className="h-4 w-4" /></IconBtn>
                 )}
-                <IconBtn title="Open chat" onClick={() => navigate(`/conversations?agent_id=${a.id}`)}><MessagesSquare className="h-4 w-4" /></IconBtn>
+                <IconBtn title="Buka room agent ini" onClick={() => { void (async () => { try { navigate(`/rooms/${await resolveAgentRoomId(a.id, a.display_name)}`); } catch { navigate("/rooms"); } })(); }}><MessagesSquare className="h-4 w-4" /></IconBtn>
                 <IconBtn title="Detail & versi" onClick={() => navigate(`/agents/${a.id}?tab=versions`)}><Settings className="h-4 w-4" /></IconBtn>
               </div>
             </Card>

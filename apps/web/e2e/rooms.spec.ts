@@ -471,4 +471,27 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await chat.locator('img[alt="pixel.png"]').scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(SHOT_DIR, "media-bubble.png") });
   });
+
+  test("ikon chat agent membuka room miliknya, atau membuat room baru", async ({ page, request }) => {
+    const ts = Date.now();
+    const { agents, email } = await seedAgents(request, ts);
+    const roomId = await seedRoomViaApi(request, `Chat Route Room ${ts}`, [agents[0].id], email);
+    await loginAs(page, email);
+
+    // Workspace test hanya berisi dua agent seed (alpha dibuat pertama).
+    await page.goto("/agents");
+    await expect(page.getByText(agents[0].displayName, { exact: true }).first()).toBeVisible({ timeout: 10_000 });
+    await page.getByTitle("Buka room agent ini").first().click();
+    await page.waitForURL(new RegExp(`/rooms/${roomId}$`), { timeout: 10_000 });
+    await expect(page.getByText(`Chat Route Room ${ts}`)).toBeVisible({ timeout: 10_000 });
+
+    // Agent tanpa room: dibuatkan room chat baru dan diarahkan ke sana.
+    await page.goto("/agents");
+    await expect(page.getByText(agents[1].displayName, { exact: true }).first()).toBeVisible({ timeout: 10_000 });
+    await page.getByTitle("Buka room agent ini").nth(1).click();
+    await page.waitForURL(/\/rooms\/[0-9a-f-]+$/, { timeout: 10_000 });
+    expect(page.url()).not.toContain(roomId);
+    await expect(page.getByText(new RegExp(`Chat Room Beta ${ts}`)).first()).toBeVisible({ timeout: 10_000 });
+    await page.screenshot({ path: path.join(SHOT_DIR, "agent-chat-route.png") });
+  });
 });
