@@ -756,8 +756,10 @@ export function RoomDetail({
 
   // Mention/slash popovers render through a body portal positioned from
   // the textarea rect: inside the composer's scroll container they are
-  // clipped at its edges and can paint underneath the chat stream.
-  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  // clipped at its edges and can paint underneath the chat stream. They
+  // always open above the textarea, anchored by their bottom edge so the
+  // popover hugs the textarea and grows upward at its natural height.
+  const [popoverPos, setPopoverPos] = useState<{ bottom: number; left: number; width: number; maxHeight: number } | null>(null);
 
   useEffect(() => {
     const slashOpen = Boolean(slash && (slashCandidates.length > 0 || templates.length === 0));
@@ -772,11 +774,14 @@ export function RoomDetail({
       const rect = ta.getBoundingClientRect();
       const desired = slashOpen ? 320 : 288;
       const width = Math.min(desired, window.innerWidth - 16);
-      const estHeight = 280;
-      let top = rect.bottom + 8;
-      if (top + estHeight > window.innerHeight - 8) top = Math.max(8, rect.top - estHeight - 8);
+      const cap = slashOpen ? 288 : 256;
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-      setPopoverPos({ top, left, width });
+      setPopoverPos({
+        bottom: window.innerHeight - rect.top + 8,
+        maxHeight: Math.min(cap, Math.max(64, rect.top - 16)),
+        left,
+        width,
+      });
     };
     place();
     window.addEventListener("resize", place);
