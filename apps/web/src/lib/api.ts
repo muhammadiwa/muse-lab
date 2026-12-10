@@ -339,6 +339,81 @@ export interface McpTool {
   risk_level: string;
 }
 
+export interface RoomMember {
+  agent_id: string;
+  member_role: string;
+  is_active: boolean;
+  joined_at: string;
+}
+
+export interface Room {
+  id: string;
+  workspace_id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  room_type?: string;
+  visibility: string;
+  status: string;
+  settings: Record<string, unknown>;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+  member_count: number;
+  members?: RoomMember[];
+}
+
+export interface RoomMessage {
+  id: string;
+  room_id: string;
+  thread_id?: string;
+  sender_type: string; // user | agent | system | tool
+  sender_user_id?: string;
+  sender_agent_id?: string;
+  content: string;
+  status: string; // queued | sent | streaming | completed | failed
+  metadata: Record<string, unknown>;
+  correlation_id: string;
+  created_at: string;
+}
+
+export interface RelayRecord {
+  id: string;
+  message_id: string;
+  room_message_id?: string;
+  sender_agent_id: string;
+  recipient_agent_id: string;
+  intent: string;
+  hop_count: number;
+  status: string; // dispatched | rejected
+  reason?: string;
+}
+
+export interface RelayResult {
+  relay: RelayRecord;
+  deduped: boolean;
+  message?: RoomMessage;
+}
+
+export interface OrchestrationChild {
+  run_id: string;
+  agent_id: string;
+  agent_name: string;
+  run_no: number;
+  status: string;
+  parent_run_id?: string;
+  result_summary?: string;
+  error_code?: string;
+}
+
+export interface Orchestration {
+  task_id: string;
+  mode: string;
+  all_terminal: boolean;
+  summary: Record<string, unknown>;
+  children: OrchestrationChild[];
+}
+
 export interface DashboardSummary {
   counts: {
     active_agents: number;
