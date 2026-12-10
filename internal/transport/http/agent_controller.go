@@ -135,7 +135,7 @@ func (s *Server) handleCreateAgentVersion(w http.ResponseWriter, r *http.Request
 	}
 	v, err := s.agents.CreateVersion(r.Context(), application.CreateVersionInput{
 		WorkspaceID: ws, UserID: uid, AgentID: agentID,
-		PersonaName: req.PersonaName, PersonaDescription: req.PersonaDescription,
+		PersonaName:       req.PersonaName,
 		SystemInstruction: req.SystemInstruction, ProviderKey: req.ProviderKey,
 		ModelKey: req.ModelKey, Temperature: req.Temperature, MaxOutputTokens: req.MaxOutputTokens,
 		TimeoutSeconds: req.TimeoutSeconds, MaxConcurrency: req.MaxConcurrency,

@@ -24,9 +24,8 @@ func TestConnectionStatusTransitions(t *testing.T) {
 }
 
 func TestAgentVersionConfigHashStable(t *testing.T) {
-	desc := "persona desc"
 	temp := 0.7
-	v1 := AgentVersion{PersonaName: "Manager", PersonaDescription: &desc, SystemInstruction: "sys", ProviderKey: "mock", ModelKey: "m", Temperature: &temp, TimeoutSeconds: 900, MaxConcurrency: 1, ToolPolicy: map[string]any{"mode": "deny-all"}}
+	v1 := AgentVersion{PersonaName: "Manager", SystemInstruction: "sys", ProviderKey: "mock", ModelKey: "m", Temperature: &temp, TimeoutSeconds: 900, MaxConcurrency: 1, ToolPolicy: map[string]any{"mode": "deny-all"}}
 	v2 := v1
 	if v1.ComputeConfigHash() != v2.ComputeConfigHash() {
 		t.Fatal("identical configs must hash identically")

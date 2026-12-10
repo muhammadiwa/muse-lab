@@ -50,18 +50,17 @@ func toAgentResponse(a *domain.Agent) agentResponse {
 }
 
 type createVersionRequest struct {
-	PersonaName        string         `json:"persona_name"`
-	PersonaDescription string         `json:"persona_description,omitempty"`
-	SystemInstruction  string         `json:"system_instruction"`
-	ProviderKey        string         `json:"provider_key,omitempty"`
-	ModelKey           string         `json:"model_key,omitempty"`
-	Temperature        *float64       `json:"temperature,omitempty"`
-	MaxOutputTokens    *int           `json:"max_output_tokens,omitempty"`
-	TimeoutSeconds     int            `json:"timeout_seconds,omitempty"`
-	MaxConcurrency     int            `json:"max_concurrency,omitempty"`
-	FallbackPolicy     map[string]any `json:"fallback_policy,omitempty"`
-	ToolPolicy         map[string]any `json:"tool_policy,omitempty"`
-	ContextPolicy      map[string]any `json:"context_policy,omitempty"`
+	PersonaName       string         `json:"persona_name"`
+	SystemInstruction string         `json:"system_instruction"`
+	ProviderKey       string         `json:"provider_key,omitempty"`
+	ModelKey          string         `json:"model_key,omitempty"`
+	Temperature       *float64       `json:"temperature,omitempty"`
+	MaxOutputTokens   *int           `json:"max_output_tokens,omitempty"`
+	TimeoutSeconds    int            `json:"timeout_seconds,omitempty"`
+	MaxConcurrency    int            `json:"max_concurrency,omitempty"`
+	FallbackPolicy    map[string]any `json:"fallback_policy,omitempty"`
+	ToolPolicy        map[string]any `json:"tool_policy,omitempty"`
+	ContextPolicy     map[string]any `json:"context_policy,omitempty"`
 }
 
 type versionResponse struct {
@@ -199,29 +198,28 @@ func toAgentBindingResponses(in []domain.AccountBinding) []agentBindingResponse 
 }
 
 type fullVersionResponse struct {
-	ID                 string         `json:"id"`
-	VersionNo          int            `json:"version_no"`
-	PersonaName        string         `json:"persona_name"`
-	PersonaDescription *string        `json:"persona_description,omitempty"`
-	SystemInstruction  string         `json:"system_instruction"`
-	ProviderKey        string         `json:"provider_key"`
-	ModelKey           string         `json:"model_key"`
-	Temperature        *float64       `json:"temperature,omitempty"`
-	MaxOutputTokens    *int           `json:"max_output_tokens,omitempty"`
-	TimeoutSeconds     int            `json:"timeout_seconds"`
-	MaxConcurrency     int            `json:"max_concurrency"`
-	FallbackPolicy     map[string]any `json:"fallback_policy"`
-	ToolPolicy         map[string]any `json:"tool_policy"`
-	ContextPolicy      map[string]any `json:"context_policy"`
-	ConfigHash         string         `json:"config_hash"`
-	CreatedAt          time.Time      `json:"created_at"`
+	ID                string         `json:"id"`
+	VersionNo         int            `json:"version_no"`
+	PersonaName       string         `json:"persona_name"`
+	SystemInstruction string         `json:"system_instruction"`
+	ProviderKey       string         `json:"provider_key"`
+	ModelKey          string         `json:"model_key"`
+	Temperature       *float64       `json:"temperature,omitempty"`
+	MaxOutputTokens   *int           `json:"max_output_tokens,omitempty"`
+	TimeoutSeconds    int            `json:"timeout_seconds"`
+	MaxConcurrency    int            `json:"max_concurrency"`
+	FallbackPolicy    map[string]any `json:"fallback_policy"`
+	ToolPolicy        map[string]any `json:"tool_policy"`
+	ContextPolicy     map[string]any `json:"context_policy"`
+	ConfigHash        string         `json:"config_hash"`
+	CreatedAt         time.Time      `json:"created_at"`
 }
 
 func toFullVersionResponse(v *domain.AgentVersion) fullVersionResponse {
 	return fullVersionResponse{
 		ID: v.ID.String(), VersionNo: v.VersionNo, PersonaName: v.PersonaName,
-		PersonaDescription: v.PersonaDescription, SystemInstruction: v.SystemInstruction,
-		ProviderKey: v.ProviderKey, ModelKey: v.ModelKey, Temperature: v.Temperature,
+		SystemInstruction: v.SystemInstruction,
+		ProviderKey:       v.ProviderKey, ModelKey: v.ModelKey, Temperature: v.Temperature,
 		MaxOutputTokens: v.MaxOutputTokens, TimeoutSeconds: v.TimeoutSeconds,
 		MaxConcurrency: v.MaxConcurrency, FallbackPolicy: v.FallbackPolicy,
 		ToolPolicy: v.ToolPolicy, ContextPolicy: v.ContextPolicy,

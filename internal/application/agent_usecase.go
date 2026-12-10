@@ -273,23 +273,22 @@ func (u *AgentUseCase) Clone(ctx context.Context, in CloneAgentInput) (*domain.A
 			srcVer = &versions[0] // ListAgentVersions is version_no DESC.
 		}
 		nv := &domain.AgentVersion{
-			ID:                 uuid.New(),
-			WorkspaceID:        in.WorkspaceID,
-			AgentID:            clone.ID,
-			VersionNo:          1,
-			PersonaName:        srcVer.PersonaName,
-			PersonaDescription: srcVer.PersonaDescription,
-			SystemInstruction:  srcVer.SystemInstruction,
-			ProviderKey:        srcVer.ProviderKey,
-			ModelKey:           srcVer.ModelKey,
-			Temperature:        srcVer.Temperature,
-			MaxOutputTokens:    srcVer.MaxOutputTokens,
-			TimeoutSeconds:     srcVer.TimeoutSeconds,
-			MaxConcurrency:     srcVer.MaxConcurrency,
-			FallbackPolicy:     clonePolicy(srcVer.FallbackPolicy),
-			ToolPolicy:         clonePolicy(srcVer.ToolPolicy),
-			ContextPolicy:      clonePolicy(srcVer.ContextPolicy),
-			CreatedBy:          &in.UserID,
+			ID:                uuid.New(),
+			WorkspaceID:       in.WorkspaceID,
+			AgentID:           clone.ID,
+			VersionNo:         1,
+			PersonaName:       srcVer.PersonaName,
+			SystemInstruction: srcVer.SystemInstruction,
+			ProviderKey:       srcVer.ProviderKey,
+			ModelKey:          srcVer.ModelKey,
+			Temperature:       srcVer.Temperature,
+			MaxOutputTokens:   srcVer.MaxOutputTokens,
+			TimeoutSeconds:    srcVer.TimeoutSeconds,
+			MaxConcurrency:    srcVer.MaxConcurrency,
+			FallbackPolicy:    clonePolicy(srcVer.FallbackPolicy),
+			ToolPolicy:        clonePolicy(srcVer.ToolPolicy),
+			ContextPolicy:     clonePolicy(srcVer.ContextPolicy),
+			CreatedBy:         &in.UserID,
 		}
 		nv.ConfigHash = nv.ComputeConfigHash()
 		if err := u.agents.CreateAgentVersion(ctx, nv); err != nil {
@@ -314,21 +313,20 @@ func clonePolicy(m map[string]any) map[string]any {
 }
 
 type CreateVersionInput struct {
-	WorkspaceID        uuid.UUID
-	UserID             uuid.UUID
-	AgentID            uuid.UUID
-	PersonaName        string
-	PersonaDescription string
-	SystemInstruction  string
-	ProviderKey        string
-	ModelKey           string
-	Temperature        *float64
-	MaxOutputTokens    *int
-	TimeoutSeconds     int
-	MaxConcurrency     int
-	FallbackPolicy     map[string]any
-	ToolPolicy         map[string]any
-	ContextPolicy      map[string]any
+	WorkspaceID       uuid.UUID
+	UserID            uuid.UUID
+	AgentID           uuid.UUID
+	PersonaName       string
+	SystemInstruction string
+	ProviderKey       string
+	ModelKey          string
+	Temperature       *float64
+	MaxOutputTokens   *int
+	TimeoutSeconds    int
+	MaxConcurrency    int
+	FallbackPolicy    map[string]any
+	ToolPolicy        map[string]any
+	ContextPolicy     map[string]any
 }
 
 // CreateVersion appends a new immutable version for the agent. Version
@@ -366,23 +364,22 @@ func (u *AgentUseCase) CreateVersion(ctx context.Context, in CreateVersionInput)
 			}
 		}
 		v := &domain.AgentVersion{
-			ID:                 uuid.New(),
-			WorkspaceID:        in.WorkspaceID,
-			AgentID:            in.AgentID,
-			VersionNo:          maxNo + 1,
-			PersonaName:        strings.TrimSpace(in.PersonaName),
-			PersonaDescription: nilIfEmpty(in.PersonaDescription),
-			SystemInstruction:  in.SystemInstruction,
-			ProviderKey:        orDefault(in.ProviderKey, "mock"),
-			ModelKey:           orDefault(in.ModelKey, "mock-default"),
-			Temperature:        in.Temperature,
-			MaxOutputTokens:    in.MaxOutputTokens,
-			TimeoutSeconds:     orInt(in.TimeoutSeconds, 900),
-			MaxConcurrency:     orInt(in.MaxConcurrency, 1),
-			FallbackPolicy:     fallback,
-			ToolPolicy:         tool,
-			ContextPolicy:      contextPol,
-			CreatedBy:          &in.UserID,
+			ID:                uuid.New(),
+			WorkspaceID:       in.WorkspaceID,
+			AgentID:           in.AgentID,
+			VersionNo:         maxNo + 1,
+			PersonaName:       strings.TrimSpace(in.PersonaName),
+			SystemInstruction: in.SystemInstruction,
+			ProviderKey:       orDefault(in.ProviderKey, "mock"),
+			ModelKey:          orDefault(in.ModelKey, "mock-default"),
+			Temperature:       in.Temperature,
+			MaxOutputTokens:   in.MaxOutputTokens,
+			TimeoutSeconds:    orInt(in.TimeoutSeconds, 900),
+			MaxConcurrency:    orInt(in.MaxConcurrency, 1),
+			FallbackPolicy:    fallback,
+			ToolPolicy:        tool,
+			ContextPolicy:     contextPol,
+			CreatedBy:         &in.UserID,
 		}
 		v.ConfigHash = v.ComputeConfigHash()
 		if err := u.agents.CreateAgentVersion(ctx, v); err != nil {

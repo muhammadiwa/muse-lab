@@ -207,12 +207,12 @@ func (s *Store) CreateAgentVersion(ctx context.Context, v *domain.AgentVersion) 
 	cp, _ := json.Marshal(v.ContextPolicy)
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO agent_versions
-			(id, workspace_id, agent_id, version_no, persona_name, persona_description,
+			(id, workspace_id, agent_id, version_no, persona_name,
 			 system_instruction, provider_key, model_key, temperature, max_output_tokens,
 			 timeout_seconds, max_concurrency, fallback_policy, tool_policy, context_policy,
 			 config_hash, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-		v.ID, v.WorkspaceID, v.AgentID, v.VersionNo, v.PersonaName, v.PersonaDescription,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+		v.ID, v.WorkspaceID, v.AgentID, v.VersionNo, v.PersonaName,
 		v.SystemInstruction, v.ProviderKey, v.ModelKey, v.Temperature, v.MaxOutputTokens,
 		v.TimeoutSeconds, v.MaxConcurrency, fb, tp, cp, v.ConfigHash, v.CreatedBy)
 	if isUniqueViolation(err) {
@@ -304,7 +304,7 @@ func (s *Store) PublishAgentVersion(ctx context.Context, workspaceID, agentID, v
 }
 
 const versionSelect = `
-	SELECT id, workspace_id, agent_id, version_no, persona_name, persona_description,
+	SELECT id, workspace_id, agent_id, version_no, persona_name,
 	       system_instruction, provider_key, model_key, temperature, max_output_tokens,
 	       timeout_seconds, max_concurrency, fallback_policy, tool_policy, context_policy,
 	       config_hash, created_by, created_at
@@ -314,7 +314,7 @@ func scanVersion(row rowScanner) (*domain.AgentVersion, error) {
 	var v domain.AgentVersion
 	var fb, tp, cp []byte
 	err := row.Scan(&v.ID, &v.WorkspaceID, &v.AgentID, &v.VersionNo, &v.PersonaName,
-		&v.PersonaDescription, &v.SystemInstruction, &v.ProviderKey, &v.ModelKey,
+		&v.SystemInstruction, &v.ProviderKey, &v.ModelKey,
 		&v.Temperature, &v.MaxOutputTokens, &v.TimeoutSeconds, &v.MaxConcurrency,
 		&fb, &tp, &cp, &v.ConfigHash, &v.CreatedBy, &v.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {

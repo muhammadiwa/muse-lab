@@ -87,43 +87,41 @@ type Agent struct {
 
 // AgentVersion is an immutable configuration snapshot of an agent.
 type AgentVersion struct {
-	ID                 uuid.UUID
-	WorkspaceID        uuid.UUID
-	AgentID            uuid.UUID
-	VersionNo          int
-	PersonaName        string
-	PersonaDescription *string
-	SystemInstruction  string
-	ProviderKey        string
-	ModelKey           string
-	Temperature        *float64
-	MaxOutputTokens    *int
-	TimeoutSeconds     int
-	MaxConcurrency     int
-	FallbackPolicy     map[string]any
-	ToolPolicy         map[string]any
-	ContextPolicy      map[string]any
-	ConfigHash         string
-	CreatedBy          *uuid.UUID
-	CreatedAt          time.Time
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
+	AgentID           uuid.UUID
+	VersionNo         int
+	PersonaName       string
+	SystemInstruction string
+	ProviderKey       string
+	ModelKey          string
+	Temperature       *float64
+	MaxOutputTokens   *int
+	TimeoutSeconds    int
+	MaxConcurrency    int
+	FallbackPolicy    map[string]any
+	ToolPolicy        map[string]any
+	ContextPolicy     map[string]any
+	ConfigHash        string
+	CreatedBy         *uuid.UUID
+	CreatedAt         time.Time
 }
 
 // ComputeConfigHash derives a stable hash over the version's full effective
 // config, including temperature and every policy document (S102).
 func (v *AgentVersion) ComputeConfigHash() string {
 	cfg := map[string]any{
-		"persona_name":        v.PersonaName,
-		"persona_description": v.PersonaDescription,
-		"system_instruction":  v.SystemInstruction,
-		"provider_key":        v.ProviderKey,
-		"model_key":           v.ModelKey,
-		"temperature":         v.Temperature,
-		"max_output_tokens":   v.MaxOutputTokens,
-		"timeout_seconds":     v.TimeoutSeconds,
-		"max_concurrency":     v.MaxConcurrency,
-		"fallback_policy":     normPolicy(v.FallbackPolicy),
-		"tool_policy":         normPolicy(v.ToolPolicy),
-		"context_policy":      normPolicy(v.ContextPolicy),
+		"persona_name":       v.PersonaName,
+		"system_instruction": v.SystemInstruction,
+		"provider_key":       v.ProviderKey,
+		"model_key":          v.ModelKey,
+		"temperature":        v.Temperature,
+		"max_output_tokens":  v.MaxOutputTokens,
+		"timeout_seconds":    v.TimeoutSeconds,
+		"max_concurrency":    v.MaxConcurrency,
+		"fallback_policy":    normPolicy(v.FallbackPolicy),
+		"tool_policy":        normPolicy(v.ToolPolicy),
+		"context_policy":     normPolicy(v.ContextPolicy),
 	}
 	b, _ := json.Marshal(cfg)
 	sum := sha256.Sum256(b)
