@@ -11,6 +11,11 @@ import { AgentWizard } from "./pages/AgentWizard";
 import { RoomsNew } from "./pages/RoomsNew";
 import { RoomDetail, RoomsWorkspace } from "./pages/RoomDetail";
 import { Accounts } from "./pages/Accounts";
+import { McpManagement } from "./pages/Mcp";
+import { McpServerForm } from "./pages/McpServerForm";
+import { McpDetail } from "./pages/McpDetail";
+import { Workflows } from "./pages/Workflows";
+import { WorkflowDetail } from "./pages/WorkflowDetail";
 import { ComingSoon } from "./pages/ComingSoon";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
 
@@ -37,8 +42,11 @@ function ProtectedArea() {
         <Route path="/rooms" element={<RoomsWorkspace />} />
         <Route path="/rooms/new" element={<RoomsNew />} />
         <Route path="/rooms/:roomId" element={<RoomDetail />} />
-        <Route path="/workflows" element={<ComingSoon />} />
-        <Route path="/mcp" element={<ComingSoon />} />
+        <Route path="/workflows" element={<Workflows />} />
+        <Route path="/workflows/:workflowId" element={<WorkflowDetail />} />
+        <Route path="/mcp" element={<McpManagement />} />
+        <Route path="/mcp/new" element={<McpServerForm />} />
+        <Route path="/mcp/:serverId" element={<McpDetail />} />
         <Route path="/knowledge" element={<ComingSoon />} />
         <Route path="/analytics" element={<ComingSoon />} />
         <Route path="/audit" element={<ComingSoon />} />
