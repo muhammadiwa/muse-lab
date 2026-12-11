@@ -348,7 +348,69 @@ export interface McpServer {
   id: string;
   name: string;
   transport: string;
+  endpoint?: string;
+  secret_ref_id?: string;
+  has_secret: boolean;
   status: string;
+  timeout_ms: number;
+  egress_policy?: Record<string, unknown>;
+  last_probe_at?: string;
+  last_probe_error?: string;
+  created_at?: string;
+}
+
+export interface McpProbeInfo {
+  ok: boolean;
+  latency_ms: number;
+  server_name: string;
+  protocol_version: string;
+  error: string;
+}
+
+export interface McpDiscoveryNewTool {
+  tool_name: string;
+  description: string;
+  input_schema?: Record<string, unknown>;
+  output_schema?: Record<string, unknown>;
+  suggested_risk: string;
+}
+
+export interface McpDiscoveryChangedTool {
+  tool_name: string;
+  fields: string[];
+}
+
+export interface McpDiscoveryPreview {
+  new_tools: McpDiscoveryNewTool[];
+  changed_tools: McpDiscoveryChangedTool[];
+  removed_tools: string[];
+  discovered_at: string;
+}
+
+export interface McpTestFieldError {
+  field: string;
+  message: string;
+}
+
+export interface McpTestResult {
+  status: string;
+  output?: Record<string, unknown>;
+  error_code?: string;
+  error_message?: string;
+  duration_ms: number;
+  invocation_id: string;
+  field_errors?: McpTestFieldError[];
+}
+
+export interface McpToolBindingInfo {
+  agent_id: string;
+  agent_name: string;
+  agent_version_id: string;
+  version_no: number;
+  is_active_version: boolean;
+  enabled: boolean;
+  approval_mode: string;
+  limits?: Record<string, unknown>;
 }
 
 export interface McpTool {
@@ -356,8 +418,41 @@ export interface McpTool {
   server_id: string;
   tool_name: string;
   description?: string;
+  input_schema?: Record<string, unknown>;
+  output_schema?: Record<string, unknown>;
   enabled: boolean;
   risk_level: string;
+}
+
+export interface McpInvocation {
+  id: string;
+  run_id?: string;
+  // Null for manual test calls from the MCP detail page.
+  agent_id: string | null;
+  tool_id?: string;
+  tool_name: string;
+  tool_call_id: string;
+  status: string;
+  input_redacted?: Record<string, unknown>;
+  output_redacted?: Record<string, unknown>;
+  error_code?: string;
+  violation: boolean;
+  approval_id?: string;
+  duration_ms?: number;
+  created_at: string;
+  finished_at?: string;
+}
+
+export interface Approval {
+  id: string;
+  resource_type: string;
+  resource_id: string;
+  requested_by_agent_id?: string;
+  action_summary: string;
+  risk_level: string;
+  status: string;
+  expires_at?: string;
+  created_at: string;
 }
 
 export interface RoomMember {
