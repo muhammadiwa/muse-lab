@@ -124,11 +124,9 @@ export function McpServerForm() {
                   onChange={(e) => setTransport(e.target.value)}
                   className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand-700/20"
                 >
-                  <option value="streamable_http">Streamable HTTP (Direkomendasikan)</option>
-                  <option value="http">HTTP</option>
-                  <option value="sse">SSE (Server-Sent Events)</option>
+                  <option value="streamable_http">Streamable HTTP (JSON-RPC)</option>
                 </select>
-                <p className="mt-1 text-[12px] text-text-muted">STDIO tidak ditawarkan karena gateway tidak menjalankannya di MVP.</p>
+                <p className="mt-1 text-[12px] text-text-muted">Transport legacy SSE dan STDIO tidak dijalankan gateway, jadi tidak ditawarkan.</p>
               </div>
               <Input id="mcp-new-timeout" label="Timeout Deadline (detik)" type="number" value={timeoutSec} onChange={setTimeoutSec} error={errors.timeout} />
               <div className="sm:col-span-2">

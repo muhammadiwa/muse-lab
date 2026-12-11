@@ -22,9 +22,6 @@ const TRANSPORT_LABEL: Record<string, string> = {
 
 const STATUS_OPTIONS: { value: string; label: string }[] = [
   { value: "draft", label: "Draft (Belum Probe)" },
-  { value: "connected", label: "Terhubung" },
-  { value: "degraded", label: "Degraded" },
-  { value: "error", label: "Error" },
   { value: "disabled", label: "Nonaktif" },
 ];
 
@@ -92,6 +89,7 @@ export function McpDetail() {
   const [server, setServer] = useState<McpServer | null>(null);
   const [tools, setTools] = useState<McpTool[]>([]);
   const [toolsTotal, setToolsTotal] = useState(0);
+  const [enabledTotal, setEnabledTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -119,14 +117,32 @@ export function McpDetail() {
   const [authMode, setAuthMode] = useState("bearer");
   const [authHeader, setAuthHeader] = useState("X-Api-Key");
 
+  async function loadTools(pg: number, size: number) {
+    if (!serverId) return;
+    const r = await api.get<{ tools: McpTool[]; pagination: PaginationMeta }>(
+      `/mcp/servers/${serverId}/tools?page=${pg}&per_page=${size}`,
+    );
+    const items = r.tools ?? [];
+    setTools(items);
+    setToolsTotal(r.pagination?.total_items ?? items.length);
+    setSelectedToolId((prev) => (prev && items.some((t) => t.id === prev) ? prev : items[0]?.id ?? ""));
+  }
+
+  async function loadEnabledCount() {
+    if (!serverId) return;
+    const r = await api.get<{ pagination: PaginationMeta }>(`/mcp/servers/${serverId}/tools?enabled=true&per_page=1`);
+    setEnabledTotal(r.pagination?.total_items ?? 0);
+  }
+
   async function load() {
     if (!serverId) return;
     setLoading(true);
     setError("");
     try {
-      const [srv, tls] = await Promise.all([
+      const [srv] = await Promise.all([
         api.get<McpServer>(`/mcp/servers/${serverId}`),
-        api.get<{ tools: McpTool[]; pagination: PaginationMeta }>(`/mcp/servers/${serverId}/tools?per_page=100`),
+        loadTools(page, pageSize),
+        loadEnabledCount(),
       ]);
       setServer(srv);
       setStatusDraft(srv.status);
@@ -135,9 +151,6 @@ export function McpDetail() {
       setAllowPrivate(egress.allow_local === true);
       if (typeof egress.auth_mode === "string" && egress.auth_mode) setAuthMode(egress.auth_mode);
       if (typeof egress.auth_header === "string" && egress.auth_header) setAuthHeader(egress.auth_header);
-      setTools(tls.tools ?? []);
-      setToolsTotal(tls.pagination?.total_items ?? tls.tools?.length ?? 0);
-      setSelectedToolId((prev) => prev || (tls.tools?.[0]?.id ?? ""));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal memuat detail server MCP.");
     } finally {
@@ -150,14 +163,21 @@ export function McpDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverId]);
 
+  useEffect(() => {
+    void loadTools(page, pageSize).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, pageSize]);
+
   const selectedTool = useMemo(
     () => tools.find((t) => t.id === selectedToolId) ?? tools[0] ?? null,
     [tools, selectedToolId],
   );
-  const enabledCount = tools.filter((t) => t.enabled).length;
-  const pageCount = Math.max(1, Math.ceil(tools.length / pageSize));
+  const enabledCount = enabledTotal;
+  const activeBinding = bindings?.find((b) => b.is_active_version) ?? null;
+  const bindingLimits = activeBinding?.limits ?? {};
+  const pageCount = Math.max(1, Math.ceil(toolsTotal / pageSize));
   const safePage = Math.min(page, pageCount);
-  const visibleTools = tools.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const visibleTools = tools;
 
   useEffect(() => {
     setTestPayload(payloadSkeleton(selectedTool));
@@ -243,9 +263,12 @@ export function McpDetail() {
     if (selections.length === 0) return;
     setBusy("apply");
     try {
-      const r = await api.post<{ created: number; updated: number }>(`/mcp/servers/${server.id}/discover/apply`, { tools: selections });
+      const r = await api.post<{ created: number; updated: number; disabled: number }>(`/mcp/servers/${server.id}/discover/apply`, { tools: selections });
       setDiscoverOpen(false);
-      setNotice(`Discovery diterapkan: ${r.created} tool baru (disabled), ${r.updated} tool diperbarui.`);
+      setNotice(
+        `Discovery diterapkan: ${r.created} tool baru (disabled), ${r.updated} tool diperbarui` +
+          `${r.disabled > 0 ? `, ${r.disabled} tool dinonaktifkan karena tidak ada lagi di server` : ""}.`,
+      );
       await load();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Gagal menerapkan hasil discovery.");
@@ -316,6 +339,7 @@ export function McpDetail() {
     try {
       await api.patch(`/mcp/tools/${tool.id}`, { enabled: !tool.enabled });
       setTools((prev) => prev.map((t) => (t.id === tool.id ? { ...t, enabled: !tool.enabled } : t)));
+      void loadEnabledCount().catch(() => undefined);
       setNotice(tool.enabled ? `Tool ${tool.tool_name} dinonaktifkan.` : `Tool ${tool.tool_name} diaktifkan.`);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Gagal mengubah status tool.");
@@ -540,7 +564,7 @@ export function McpDetail() {
                 <Pagination
                   page={safePage}
                   pageCount={pageCount}
-                  total={tools.length}
+                  total={toolsTotal}
                   noun="tool"
                   pageSize={pageSize}
                   pageSizeOptions={[10, 25, 50]}
@@ -550,35 +574,34 @@ export function McpDetail() {
                     setPage(1);
                   }}
                 />
-                {toolsTotal > tools.length && (
-                  <p className="mt-1 text-[12px] text-text-muted">Menampilkan {tools.length} pertama dari {toolsTotal} tool.</p>
-                )}
               </div>
             </>
           )}
         </Card>
 
         <Card className="p-0">
-          {!selectedTool ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
+            <h2 className="break-all font-mono text-[15px] font-bold text-text">
+              {selectedTool ? `${server.name} :: ${selectedTool.tool_name}` : server.name}
+            </h2>
+            {selectedTool && <span className="text-[12px] font-medium text-text-muted">{floorText(selectedTool.risk_level)}</span>}
+          </div>
+          <div className="flex gap-1 overflow-x-auto border-b border-border px-3 py-2" role="tablist" aria-label="Panel detail tool">
+            <TabButton active={tab === "schema"} onClick={() => setTab("schema")}>Schema &amp; Policy</TabButton>
+            <TabButton active={tab === "test"} onClick={() => setTab("test")}>Test Tool (Live)</TabButton>
+            <TabButton active={tab === "vault"} onClick={() => setTab("vault")}>Connection &amp; Secret Vault</TabButton>
+          </div>
+          {!selectedTool && tab !== "vault" ? (
             <p className="px-5 py-10 text-center text-sm text-text-muted">Pilih tool dari katalog untuk melihat schema dan policy-nya.</p>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
-                <h2 className="break-all font-mono text-[15px] font-bold text-text">{server.name} :: {selectedTool.tool_name}</h2>
-                <span className="text-[12px] font-medium text-text-muted">{floorText(selectedTool.risk_level)}</span>
-              </div>
-              <div className="flex gap-1 overflow-x-auto border-b border-border px-3 py-2" role="tablist" aria-label="Panel detail tool">
-                <TabButton active={tab === "schema"} onClick={() => setTab("schema")}>Schema &amp; Policy</TabButton>
-                <TabButton active={tab === "test"} onClick={() => setTab("test")}>Test Tool (Live)</TabButton>
-                <TabButton active={tab === "vault"} onClick={() => setTab("vault")}>Connection &amp; Secret Vault</TabButton>
-              </div>
 
-              {tab === "schema" && (
+              {selectedTool && tab === "schema" && (
                 <div className="space-y-5 px-5 py-4">
                   <SchemaBlock title="Input Schema" value={selectedTool.input_schema} />
                   <SchemaBlock title="Output Schema" value={selectedTool.output_schema} />
                   <p className="text-[12px] text-text-muted">
-                    Gateway memvalidasi argumen terhadap input schema ini sebelum eksekusi dan approval (required, tipe, batas panjang dan angka, enum). Input tidak valid ditolak sebagai denied (schema_invalid), bukan pelanggaran policy.
+                    Gateway memvalidasi argumen terhadap input schema ini sebelum eksekusi dan approval (required, tipe, batas panjang dan angka, pattern, enum, items, additionalProperties), dan memvalidasi output terhadap output schema. Input tidak valid ditolak sebagai denied (schema_invalid), bukan pelanggaran policy.
                   </p>
 
                   <div>
@@ -637,11 +660,24 @@ export function McpDetail() {
                     <div className="rounded-md border border-border bg-surface-low p-4">
                       <h3 className="text-[14px] font-bold text-text">Limits Eksekusi</h3>
                       <dl className="mt-2 space-y-1.5 text-[13px]">
-                        <div className="flex items-center justify-between"><dt className="text-text-muted">Maks panggilan per run</dt><dd className="font-semibold tabular-nums text-text">10 (default)</dd></div>
-                        <div className="flex items-center justify-between"><dt className="text-text-muted">Maks output</dt><dd className="font-semibold tabular-nums text-text">64 KiB (default)</dd></div>
+                        {activeBinding && Object.keys(bindingLimits).length > 0 ? (
+                          Object.entries(bindingLimits).map(([k, v]) => (
+                            <div key={k} className="flex items-center justify-between">
+                              <dt className="font-mono text-text-muted">{k}</dt>
+                              <dd className="font-semibold tabular-nums text-text">{String(v)}</dd>
+                            </div>
+                          ))
+                        ) : (
+                          <>
+                            <div className="flex items-center justify-between"><dt className="text-text-muted">Maks panggilan per run</dt><dd className="font-semibold tabular-nums text-text">10 (default gateway)</dd></div>
+                            <div className="flex items-center justify-between"><dt className="text-text-muted">Maks output</dt><dd className="font-semibold tabular-nums text-text">64 KiB (default gateway)</dd></div>
+                          </>
+                        )}
                         <div className="flex items-center justify-between"><dt className="text-text-muted">Timeout deadline</dt><dd className="font-semibold tabular-nums text-text">{timeoutSec > 0 ? `${timeoutSec} detik` : "—"}</dd></div>
                       </dl>
-                      <p className="mt-2 text-[12px] text-text-muted">Batas per binding diatur di versi agent. Perubahan hanya lewat versi draft baru.</p>
+                      <p className="mt-2 text-[12px] text-text-muted">
+                        Batas per binding diatur di versi agent{activeBinding ? " (limits binding aktif ditampilkan)" : ""}. Perubahan hanya lewat versi draft baru.
+                      </p>
                     </div>
                   </div>
 
@@ -655,10 +691,10 @@ export function McpDetail() {
                 </div>
               )}
 
-              {tab === "test" && (
+              {selectedTool && tab === "test" && (
                 <div className="space-y-4 px-5 py-4">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-full bg-brand-100 px-2.5 py-1 text-[11px] font-semibold text-brand-800">Mode Uji Sandbox</span>
+                    <span className="rounded-full bg-brand-100 px-2.5 py-1 text-[11px] font-semibold text-brand-800">Live tools/call</span>
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${riskCls(selectedTool.risk_level)}`}>
                       Risiko {selectedTool.risk_level}
                     </span>
@@ -737,7 +773,7 @@ export function McpDetail() {
                 <div className="space-y-5 px-5 py-4">
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div>
-                      <p className="mb-1.5 text-[13px] font-semibold text-text">Endpoint URL (Streamable HTTP)</p>
+                      <p className="mb-1.5 text-[13px] font-semibold text-text">Endpoint URL</p>
                       <p className="break-all rounded-md border border-border bg-surface-low px-3 py-2.5 font-mono text-[12px] text-text">{server.endpoint ?? "Tanpa endpoint"}</p>
                     </div>
                     <div>
@@ -813,10 +849,15 @@ export function McpDetail() {
                         {STATUS_OPTIONS.map((o) => (
                           <option key={o.value} value={o.value}>{o.label}</option>
                         ))}
+                        {statusDraft !== "draft" && statusDraft !== "disabled" && (
+                          <option value={statusDraft} disabled>
+                            {statusMeta(statusDraft).label} (dari probe)
+                          </option>
+                        )}
                       </select>
                       <Button loading={busy === "status"} onClick={() => void saveStatus()}>Simpan Status</Button>
                     </div>
-                    <p className="mt-1.5 text-[12px] text-text-muted">Status disimpan sebagai penanda workspace. Status tidak menjalankan probe otomatis.</p>
+                    <p className="mt-1.5 text-[12px] text-text-muted">Hanya Draft dan Nonaktif yang bisa disimpan manual. Terhubung dan Error mengikuti hasil probe terakhir.</p>
                   </div>
 
                   <div>
@@ -994,7 +1035,7 @@ export function McpDetail() {
               <div className="rounded-md border border-warning/30 bg-warning/5 px-3 py-2.5">
                 <h3 className="text-[13px] font-bold text-text">Tidak Ada Lagi di Server</h3>
                 <p className="mt-0.5 text-[12px] text-text-muted">
-                  Tool berikut tidak muncul lagi di tools/list. Discovery tidak pernah menghapus tool otomatis; nonaktifkan manual bila memang sudah pensiun.
+                  Tool berikut tidak muncul lagi di tools/list. Discovery tidak pernah menghapus tool, tetapi apply akan menonaktifkannya agar tidak bisa dieksekusi lewat binding lama.
                 </p>
                 <p className="mt-1.5 font-mono text-[12px] text-text">{(discoverPreview.removed_tools ?? []).join(", ")}</p>
               </div>
@@ -1244,16 +1285,23 @@ function ToolModal({
   return (
     <Modal open={state !== null} title={isEdit ? "Ubah Tool" : "Tambah Tool Manual"} onClose={onClose}>
       <div className="space-y-4">
-        <Input
-          id="tool-name"
-          label="Nama Tool"
-          value={toolName}
-          onChange={setToolName}
-          placeholder="cth. threads_post"
-          required={!isEdit}
-          error={err && !toolName.trim() && !isEdit ? "Nama tool wajib diisi." : undefined}
-        />
-        {isEdit && <p className="-mt-2 text-[12px] text-text-muted">Nama tool tidak dapat diubah lewat API saat ini.</p>}
+        {isEdit ? (
+          <div>
+            <p className="mb-0.5 text-[13px] font-semibold text-text">Nama Tool</p>
+            <p className="break-all rounded-md border border-border bg-surface-low px-3 py-2.5 font-mono text-[13px] text-text">{toolName}</p>
+            <p className="mt-1 text-[12px] text-text-muted">Nama tool tidak dapat diubah lewat API saat ini.</p>
+          </div>
+        ) : (
+          <Input
+            id="tool-name"
+            label="Nama Tool"
+            value={toolName}
+            onChange={setToolName}
+            placeholder="cth. threads_post"
+            required
+            error={err && !toolName.trim() ? "Nama tool wajib diisi." : undefined}
+          />
+        )}
         <Input id="tool-desc" label="Deskripsi" value={description} onChange={setDescription} placeholder="Jelaskan fungsi tool ini secara singkat" />
         <div>
           <label htmlFor="tool-risk" className="mb-0.5 block text-[13px] font-semibold text-text">Risk Level</label>

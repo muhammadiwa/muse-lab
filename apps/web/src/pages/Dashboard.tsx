@@ -4,7 +4,7 @@ import {
   Users, UserRound, Layers, Share2, Play, MessagesSquare, Settings, MoreHorizontal,
   Network, CalendarDays, ArrowRight, Workflow, Boxes, Code2, CloudUpload, Zap, BarChart3, ShieldCheck,
 } from "lucide-react";
-import { api, resolveAgentRoomId, type ActivityItem, type DashboardSummary } from "../lib/api";
+import { api, resolveAgentRoomId, type ActivityItem, type DashboardSummary, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Card, HeroBand, StatusPill } from "../components/ui";
 
@@ -99,6 +99,8 @@ export function Dashboard() {
   const { workspace, user } = useSession();
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [mcpTotal, setMcpTotal] = useState(0);
+  const [mcpConnected, setMcpConnected] = useState(0);
   const [error, setError] = useState("");
   const navigate = useNavigate();
 
@@ -107,6 +109,16 @@ export function Dashboard() {
     setError("");
     api.get<DashboardSummary>("/dashboard/summary").then(setData).catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
     api.get<{ activity: ActivityItem[] }>("/activity?limit=6").then((r) => setActivity(r.activity)).catch(() => {});
+    const mcpTotalOf = async (path: string) => {
+      const r = await api.get<{ pagination: PaginationMeta }>(path);
+      return r.pagination?.total_items ?? 0;
+    };
+    Promise.all([mcpTotalOf("/mcp/servers?per_page=1"), mcpTotalOf("/mcp/servers?status=connected&per_page=1")])
+      .then(([all, connected]) => {
+        setMcpTotal(all);
+        setMcpConnected(connected);
+      })
+      .catch(() => {});
   }, [workspace]);
 
   const quotaByLabel = new Map((data?.accounts ?? []).map((a) => [a.label, a.quota?.percent_used ?? 0]));
@@ -243,7 +255,7 @@ export function Dashboard() {
                     <h2 className="text-[15px] font-bold text-text">Muse Gateway</h2>
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-brand-100 px-2.5 py-0.5 text-[11px] font-semibold text-brand-800">
-                    <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" /> Gateway Online
+                    <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" /> Policy Gateway
                   </span>
                 </div>
                 <p className="text-[12px] text-text-muted">Pusat orkestrasi, routing, dan komunikasi antar agent.</p>
@@ -252,7 +264,7 @@ export function Dashboard() {
               <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-0 py-1">
                 <div className="flex min-w-0 flex-col gap-2">
                   <GatewayNode icon={Users} label="Agents" count={data.counts.total_agents} onClick={() => navigate("/agents")} />
-                  <GatewayNode icon={Boxes} label="MCP Tools" count={0} onClick={() => navigate("/mcp")} />
+                  <GatewayNode icon={Boxes} label="MCP Tools" count={mcpTotal} onClick={() => navigate("/mcp")} />
                   <GatewayNode icon={Workflow} label="Workflow" count={0} onClick={() => navigate("/workflows")} />
                 </div>
 
@@ -275,7 +287,7 @@ export function Dashboard() {
                 </div>
 
                 <div className="flex min-w-0 flex-col gap-2">
-                  <GatewayNode icon={CloudUpload} label="Integrasi Eksternal" count={0} onClick={() => navigate("/mcp")} />
+                  <GatewayNode icon={CloudUpload} label="Integrasi Eksternal" count={mcpConnected} onClick={() => navigate("/mcp")} />
                   <GatewayNode icon={Layers} label="Akun Muse" count={data.counts.connected_accounts} onClick={() => navigate("/accounts")} />
                   <GatewayNode icon={Code2} label="API & Webhook" count={0} onClick={() => navigate("/gateway")} />
                 </div>
@@ -350,7 +362,7 @@ export function Dashboard() {
                   <button type="button" onClick={() => navigate("/rooms")} className="cursor-pointer text-[12px] font-semibold text-brand-800 hover:underline">Lihat Semua</button>
                 </div>
                 <p className="rounded-lg bg-surface-muted p-3 text-[12px] text-text-muted">
-                  Belum ada room. Fitur kolaborasi room tiba di M2.
+                  Buka Agent Room untuk kolaborasi antar-agent dalam satu ruang.
                 </p>
               </Card>
 

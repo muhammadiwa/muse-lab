@@ -98,12 +98,6 @@ test("MCP management, form, detail, and tool flows", async ({ page }) => {
   }
   expect(server1.id, "server 1 id tersedia").toBeTruthy();
 
-  const patch = await page.request.patch(`/api/v1/mcp/servers/${server1.id}`, {
-    headers,
-    data: { status: "connected" },
-  });
-  expect(patch.ok(), `patch status status ${patch.status()}`).toBeTruthy();
-
   if (!existing.find((s) => s.name === "Web Search MCP")) {
     const create2 = await page.request.post("/api/v1/mcp/servers", {
       headers,

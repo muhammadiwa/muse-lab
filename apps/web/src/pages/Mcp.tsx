@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AlertTriangle, Cog, Loader2, Lock, MoreHorizontal, Plug, Plus, ShieldCheck, XCircle } from "lucide-react";
-import { ApiError, api, type Approval, type McpInvocation, type McpServer, type McpTool, type PaginationMeta } from "../lib/api";
+import { ApiError, api, type Approval, type McpInvocation, type McpServer, type PaginationMeta } from "../lib/api";
 import { Button, Card, HeroBand, Input, Modal, Pagination } from "../components/ui";
 
 const TRANSPORT_LABEL: Record<string, string> = {
@@ -53,12 +53,14 @@ function fmtClock(iso?: string): string {
   return d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-type ServerFilter = "all" | "connected" | "draft" | "disabled";
+type ServerFilter = "all" | "connected" | "draft" | "error" | "degraded" | "disabled";
 
 const FILTERS: { key: ServerFilter; label: string }[] = [
   { key: "all", label: "Semua Server" },
   { key: "connected", label: "Terhubung" },
   { key: "draft", label: "Belum Probe" },
+  { key: "error", label: "Error" },
+  { key: "degraded", label: "Degraded" },
   { key: "disabled", label: "Disabled" },
 ];
 
@@ -71,8 +73,12 @@ export function McpManagement() {
   const [notice, setNotice] = useState("");
   const [filter, setFilter] = useState<ServerFilter>("all");
   const [page, setPage] = useState(1);
-  const pageSize = 6;
-  const [toolsByServer, setToolsByServer] = useState<Record<string, McpTool[]>>({});
+  const [pageSize, setPageSize] = useState(6);
+  const [countAll, setCountAll] = useState(0);
+  const [countConnected, setCountConnected] = useState(0);
+  const [countDraft, setCountDraft] = useState(0);
+  const [toolCounts, setToolCounts] = useState<Record<string, { total: number; enabled: number }>>({});
+  const [countsTick, setCountsTick] = useState(0);
   const [menuFor, setMenuFor] = useState<string | null>(null);
 
   useEffect(() => {
@@ -95,18 +101,43 @@ export function McpManagement() {
   const [invDetail, setInvDetail] = useState<McpInvocation | null>(null);
   const [bottomTab, setBottomTab] = useState<"logs" | "rules">("logs");
 
+  async function loadServers() {
+    const q = new URLSearchParams({ page: String(page), per_page: String(pageSize) });
+    if (filter !== "all") q.set("status", filter);
+    const r = await api.get<{ servers: McpServer[]; pagination: PaginationMeta }>(`/mcp/servers?${q}`);
+    setServers(r.servers ?? []);
+    setTotal(r.pagination?.total_items ?? r.servers?.length ?? 0);
+  }
+
+  async function loadInvocations() {
+    const q = new URLSearchParams({ page: String(invPage), per_page: String(invPageSize) });
+    if (invFilter !== "all") q.set("status", invFilter);
+    const r = await api.get<{ invocations: McpInvocation[]; pagination: PaginationMeta }>(`/mcp/invocations?${q}`);
+    setInvocations(r.invocations ?? []);
+    setInvTotal(r.pagination?.total_items ?? r.invocations?.length ?? 0);
+  }
+
+  async function loadCounts() {
+    const totalOf = async (path: string) => {
+      const r = await api.get<{ pagination: PaginationMeta }>(path);
+      return r.pagination?.total_items ?? 0;
+    };
+    const [all, connected, draft] = await Promise.all([
+      totalOf("/mcp/servers?per_page=1"),
+      totalOf("/mcp/servers?status=connected&per_page=1"),
+      totalOf("/mcp/servers?status=draft&per_page=1"),
+    ]);
+    setCountAll(all);
+    setCountConnected(connected);
+    setCountDraft(draft);
+  }
+
   async function load() {
     setLoading(true);
     setError("");
     try {
-      const [srv, inv] = await Promise.all([
-        api.get<{ servers: McpServer[]; pagination: PaginationMeta }>("/mcp/servers?per_page=100"),
-        api.get<{ invocations: McpInvocation[]; pagination: PaginationMeta }>("/mcp/invocations?per_page=100"),
-      ]);
-      setServers(srv.servers ?? []);
-      setTotal(srv.pagination?.total_items ?? srv.servers?.length ?? 0);
-      setInvocations(inv.invocations ?? []);
-      setInvTotal(inv.pagination?.total_items ?? inv.invocations?.length ?? 0);
+      await Promise.all([loadServers(), loadInvocations(), loadCounts()]);
+      setCountsTick((t) => t + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal memuat data MCP.");
     } finally {
@@ -116,50 +147,63 @@ export function McpManagement() {
 
   useEffect(() => {
     void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const filtered = useMemo(() => {
-    if (filter === "all") return servers;
-    return servers.filter((s) => s.status === filter);
-  }, [servers, filter]);
-
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, pageCount);
-  const visible = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   useEffect(() => {
     setPage(1);
   }, [filter]);
 
   useEffect(() => {
-    const missing = visible.filter((s) => !toolsByServer[s.id]);
-    if (missing.length === 0) return;
+    void loadServers().catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat server MCP."));
+    void loadCounts().catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter, page, pageSize]);
+
+  useEffect(() => {
+    setInvPage(1);
+  }, [invFilter]);
+
+  useEffect(() => {
+    void loadInvocations().catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat invocation logs."));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invFilter, invPage]);
+
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const visible = servers;
+
+  useEffect(() => {
+    if (visible.length === 0) return;
     let cancelled = false;
     (async () => {
       const entries = await Promise.all(
-        missing.map(async (s) => {
+        visible.map(async (s) => {
           try {
-            const r = await api.get<{ tools: McpTool[] }>(`/mcp/servers/${s.id}/tools?per_page=100`);
-            return [s.id, r.tools ?? []] as const;
+            const [all, enabled] = await Promise.all([
+              api.get<{ pagination: PaginationMeta }>(`/mcp/servers/${s.id}/tools?per_page=1`),
+              api.get<{ pagination: PaginationMeta }>(`/mcp/servers/${s.id}/tools?enabled=true&per_page=1`),
+            ]);
+            return [s.id, { total: all.pagination?.total_items ?? 0, enabled: enabled.pagination?.total_items ?? 0 }] as const;
           } catch {
-            return [s.id, [] as McpTool[]] as const;
+            return [s.id, { total: 0, enabled: 0 }] as const;
           }
         }),
       );
       if (!cancelled && entries.length > 0) {
-        setToolsByServer((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+        setToolCounts((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
       }
     })();
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible.map((s) => s.id).join(",")]);
+  }, [visible.map((s) => s.id).join(","), countsTick]);
 
   const stats = {
-    total,
-    connected: servers.filter((s) => s.status === "connected").length,
-    draft: servers.filter((s) => s.status === "draft").length,
+    total: countAll,
+    connected: countConnected,
+    draft: countDraft,
     invocations: invTotal,
   };
 
@@ -213,18 +257,9 @@ export function McpManagement() {
     }
   }
 
-  const filteredInv = useMemo(() => {
-    if (invFilter === "all") return invocations;
-    if (invFilter === "pending") return invocations.filter((i) => i.status === "pending" || i.status === "approved");
-    return invocations.filter((i) => i.status === invFilter);
-  }, [invocations, invFilter]);
-  const invPageCount = Math.max(1, Math.ceil(filteredInv.length / invPageSize));
+  const invPageCount = Math.max(1, Math.ceil(invTotal / invPageSize));
   const safeInvPage = Math.min(invPage, invPageCount);
-  const visibleInv = filteredInv.slice((safeInvPage - 1) * invPageSize, safeInvPage * invPageSize);
-
-  useEffect(() => {
-    setInvPage(1);
-  }, [invFilter]);
+  const visibleInv = invocations;
 
   return (
     <div>
@@ -280,7 +315,7 @@ export function McpManagement() {
         <Card className="flex items-center gap-3 py-10 text-sm text-text-muted">
           <Loader2 className="h-4 w-4 animate-spin" /> Memuat server MCP…
         </Card>
-      ) : servers.length === 0 ? (
+      ) : total === 0 ? (
         <Card className="flex flex-col items-center gap-3 py-12 text-center">
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-brand-50 text-brand-700">
             <Plug className="h-6 w-6" />
@@ -291,7 +326,7 @@ export function McpManagement() {
             <Plus className="h-4 w-4" /> Tambah MCP Server
           </Button>
         </Card>
-      ) : filtered.length === 0 ? (
+      ) : servers.length === 0 ? (
         <Card className="flex flex-col items-center gap-3 py-12 text-center">
           <p className="text-base font-bold text-text">Tidak ada server dengan status ini</p>
           <p className="text-sm text-text-muted">Coba filter status lain untuk melihat server yang terdaftar.</p>
@@ -302,8 +337,7 @@ export function McpManagement() {
           <section aria-label="Daftar server MCP" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {visible.map((s) => {
               const badge = statusBadge(s.status);
-              const tools = toolsByServer[s.id];
-              const enabledCount = tools ? tools.filter((t) => t.enabled).length : 0;
+              const counts = toolCounts[s.id];
               return (
                 <Card key={s.id} className="relative flex flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-2">
@@ -350,7 +384,7 @@ export function McpManagement() {
 
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-border pt-3">
                     <span className="text-[12px] font-medium tabular-nums text-text-muted">
-                      {tools ? `${tools.length} Tools · ${enabledCount} aktif` : "Memuat tools…"}
+                      {counts ? `${counts.total} Tools · ${counts.enabled} aktif` : "Memuat tools…"}
                     </span>
                     <div className="relative flex items-center gap-1">
                       <button
@@ -397,10 +431,14 @@ export function McpManagement() {
             <Pagination
               page={safePage}
               pageCount={pageCount}
-              total={filtered.length}
+              total={total}
               noun="server"
               pageSize={pageSize}
               onPage={setPage}
+              onPageSize={(s) => {
+                setPageSize(s);
+                setPage(1);
+              }}
             />
           </div>
         </>
@@ -429,9 +467,12 @@ export function McpManagement() {
                 >
                   <option value="all">Semua Status</option>
                   <option value="succeeded">succeeded</option>
-                  <option value="pending">menunggu</option>
+                  <option value="pending">pending</option>
+                  <option value="approved">approved</option>
+                  <option value="running">running</option>
                   <option value="denied">denied</option>
                   <option value="failed">failed</option>
+                  <option value="timed_out">timed_out</option>
                 </select>
               </label>
             )}
@@ -441,7 +482,7 @@ export function McpManagement() {
               aria-pressed={bottomTab === "logs"}
               className={`cursor-pointer rounded-md px-3 py-2 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${bottomTab === "logs" ? "bg-brand-100 text-brand-800" : "text-text-muted hover:text-text"}`}
             >
-              Invocation Logs ({invocations.length})
+              Invocation Logs ({invTotal})
             </button>
             <button
               type="button"
@@ -458,7 +499,7 @@ export function McpManagement() {
           <div className="px-5 py-4">
             {loading ? (
               <p className="flex items-center gap-2 py-6 text-sm text-text-muted"><Loader2 className="h-4 w-4 animate-spin" /> Memuat invocation logs…</p>
-            ) : filteredInv.length === 0 ? (
+            ) : invocations.length === 0 ? (
               <p className="py-8 text-center text-sm text-text-muted">Belum ada invocation dalam daftar ini. Invocation muncul setelah agent menjalankan tool melalui gateway.</p>
             ) : (
               <>
@@ -494,7 +535,7 @@ export function McpManagement() {
                   </table>
                 </div>
                 <div className="mt-4">
-                  <Pagination page={safeInvPage} pageCount={invPageCount} total={filteredInv.length} noun="invocation" pageSize={invPageSize} onPage={setInvPage} />
+                  <Pagination page={safeInvPage} pageCount={invPageCount} total={invTotal} noun="invocation" pageSize={invPageSize} onPage={setInvPage} />
                 </div>
               </>
             )}
@@ -753,14 +794,37 @@ function EditServerModal({
       setErr("Nama server wajib diisi.");
       return;
     }
+    const ep = endpoint.trim();
+    if (ep) {
+      try {
+        const u = new URL(ep);
+        if (u.username || u.password) {
+          setErr("Endpoint tidak boleh mengandung kredensial userinfo.");
+          return;
+        }
+        const allowLocal = (server.egress_policy as Record<string, unknown> | undefined)?.allow_local === true;
+        if (u.protocol !== "https:" && !(u.protocol === "http:" && allowLocal)) {
+          setErr("Endpoint harus HTTPS (HTTP hanya bila target privat diizinkan di egress policy).");
+          return;
+        }
+      } catch {
+        setErr("Endpoint bukan URL yang valid.");
+        return;
+      }
+    }
+    const timeout = Number(timeoutSec);
+    if (!Number.isFinite(timeout) || timeout < 1 || timeout > 300) {
+      setErr("Timeout harus antara 1 dan 300 detik.");
+      return;
+    }
     setBusy(true);
     setErr("");
     try {
       await api.patch(`/mcp/servers/${server.id}`, {
         name: name.trim(),
         transport,
-        endpoint: endpoint.trim(),
-        timeout_ms: Math.max(1, Number(timeoutSec) || 30) * 1000,
+        endpoint: ep,
+        timeout_ms: Math.round(timeout) * 1000,
       });
       await onSaved(name.trim());
     } catch (e) {
@@ -783,10 +847,9 @@ function EditServerModal({
             className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand-700/20"
           >
             <option value="streamable_http">Streamable HTTP (JSON-RPC)</option>
-            <option value="http">HTTP</option>
-            <option value="sse">SSE (Server-Sent Events)</option>
+            {transport === "http" && <option value="http">HTTP (legacy)</option>}
           </select>
-          <p className="mt-1 text-[12px] text-text-muted">STDIO tidak ditawarkan karena gateway tidak menjalankannya di MVP.</p>
+          <p className="mt-1 text-[12px] text-text-muted">Transport legacy SSE dan STDIO tidak dijalankan gateway, jadi tidak ditawarkan.</p>
         </div>
         <Input id="edit-mcp-endpoint" label="Endpoint URL" value={endpoint} onChange={setEndpoint} placeholder="https://mcp.example.com/v1" />
         <Input id="edit-mcp-timeout" label="Timeout (detik)" type="number" value={timeoutSec} onChange={setTimeoutSec} />
