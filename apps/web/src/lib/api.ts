@@ -443,6 +443,66 @@ export interface McpInvocation {
   finished_at?: string;
 }
 
+export interface Workflow {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description?: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowNodeDef {
+  key: string;
+  type: string;
+  config: Record<string, unknown>;
+}
+
+export interface WorkflowEdgeDef {
+  source: string;
+  target: string;
+}
+
+export interface WorkflowDefinition {
+  nodes: WorkflowNodeDef[];
+  edges: WorkflowEdgeDef[];
+}
+
+export interface WorkflowVersion {
+  id: string;
+  workflow_id: string;
+  version_no: number;
+  definition: WorkflowDefinition;
+  definition_hash: string;
+  published_at?: string;
+  created_at: string;
+}
+
+export interface WorkflowDetail {
+  workflow: Workflow;
+  latest_version: WorkflowVersion | null;
+  published_version: WorkflowVersion | null;
+}
+
+export interface WorkflowValidationError {
+  node_key?: string;
+  message: string;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workspace_id: string;
+  workflow_id: string;
+  workflow_version_id: string;
+  status: string;
+  trigger_type: string;
+  started_at?: string;
+  finished_at?: string;
+  trace_id: string;
+  created_at: string;
+}
+
 export interface Approval {
   id: string;
   resource_type: string;
