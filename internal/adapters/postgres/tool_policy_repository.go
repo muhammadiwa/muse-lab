@@ -322,7 +322,9 @@ func (s *Store) RecordMCPServerProbe(ctx context.Context, workspaceID, id uuid.U
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE mcp_servers
 		SET status = $3, last_probe_at = $4, last_probe_error = $5, updated_at = now()
-		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL
+		  AND status <> 'disabled'
+		  AND (last_probe_at IS NULL OR last_probe_at <= $4)`,
 		workspaceID, id, status, at, errMsg)
 	if err != nil {
 		return err

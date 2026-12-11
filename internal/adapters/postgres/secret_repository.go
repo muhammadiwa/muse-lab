@@ -52,7 +52,7 @@ func (s *Store) UpdateSecretValue(ctx context.Context, id uuid.UUID, ciphertext,
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE secret_references
 		SET encrypted_ciphertext = $2, wrapped_data_key = $3, kek_fingerprint = $4,
-		    masked_hint = $5, updated_at = now()
+		    masked_hint = $5, revoked_at = NULL, updated_at = now()
 		WHERE id = $1`, id, ciphertext, wrappedKey, kekFingerprint, maskedHint)
 	if err != nil {
 		return err

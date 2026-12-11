@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
@@ -45,6 +46,55 @@ func (u *RuntimeUseCase) toolHandlerFor(toolName string) ports.ToolHandler {
 	return u.toolHandlers[toolName]
 }
 
+// logInvocationUpdateError logs a failed invocation status write so a
+// swallowed persistence error never looks like a clean outcome.
+func (u *RuntimeUseCase) logInvocationUpdateError(ctx context.Context, ws uuid.UUID, invID uuid.UUID, err error) {
+	if err != nil && u.log != nil {
+		u.log.Error("update tool invocation gagal", "workspace_id", ws, "invocation_id", invID, "error", err)
+	}
+}
+
+func riskRank(r domain.RiskLevel) int {
+	switch r {
+	case domain.RiskLow:
+		return 0
+	case domain.RiskHigh:
+		return 2
+	case domain.RiskCritical:
+		return 3
+	default:
+		return 1
+	}
+}
+
+func bindingLimitInt(b *domain.AgentToolBinding, key string) int {
+	if b == nil {
+		return 0
+	}
+	return policyInt(b.Limits, key, 0)
+}
+
+// sameRedactedArgs compares a replayed call's arguments with the
+// redacted snapshot stored at park time, after JSON normalization so
+// numeric representations do not cause false mismatches.
+func sameRedactedArgs(stored map[string]any, fresh map[string]any) bool {
+	normalize := func(m map[string]any) any {
+		if m == nil {
+			return nil
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			return m
+		}
+		var out any
+		if err := json.Unmarshal(b, &out); err != nil {
+			return m
+		}
+		return out
+	}
+	return reflect.DeepEqual(normalize(stored), normalize(fresh))
+}
+
 type toolResolution struct {
 	park            bool
 	failInternal    bool
@@ -76,11 +126,34 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 	ws := run.WorkspaceID
 	callID := tc.ID
 	if callID == "" {
-		// Providers must supply stable IDs for idempotent resume; without
-		// one, each encounter is treated as a fresh call.
+		// Providers must supply stable IDs for idempotent resume. A
+		// call without one cannot be parked or replayed safely, so it
+		// is recorded and denied instead of executing under a
+		// generated id the provider will never present again.
 		callID = uuid.NewString()
 	}
 	failInternal := toolResolution{failInternal: true}
+
+	if tc.ID == "" {
+		inv := &domain.ToolInvocation{
+			ID:            uuid.New(),
+			WorkspaceID:   ws,
+			RunID:         &run.ID,
+			AgentID:       &run.AgentID,
+			ToolName:      tc.Name,
+			ToolCallID:    callID,
+			Status:        domain.InvocationDenied,
+			InputRedacted: redactMap(tc.Arguments),
+			TraceID:       run.TraceID,
+		}
+		code := "missing_tool_call_id"
+		inv.ErrorCode = &code
+		inv.Violation = true
+		if cerr := u.tools.CreateToolInvocation(ctx, inv); cerr != nil {
+			return failInternal
+		}
+		return toolResolution{payload: toolResultPayload(inv, "denied", code, nil)}
+	}
 
 	if tc.ID != "" {
 		if existing, gerr := u.tools.GetInvocationByToolCall(ctx, ws, run.ID, callID); gerr == nil && existing != nil {
@@ -98,14 +171,18 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 				// Approval was granted against the catalog state at
 				// park time. Re-run the policy ladder against the
 				// current state before executing anything.
-				if denyCode, violation, failed := u.revalidateApprovedInvocation(ctx, ws, version, existing, tc); failed {
+				if denyCode, violation, failed, binding := u.revalidateApprovedInvocation(ctx, ws, version, existing, tc); failed {
 					return failInternal
 				} else if denyCode != "" {
 					code := denyCode
-					_ = u.tools.UpdateInvocation(ctx, ws, existing.ID, domain.InvocationDenied, nil, &code, &violation, nil, nil)
+					if uerr := u.tools.UpdateInvocation(ctx, ws, existing.ID, domain.InvocationDenied, nil, &code, &violation, nil, nil); uerr != nil {
+						u.logInvocationUpdateError(ctx, ws, existing.ID, uerr)
+						return failInternal
+					}
 					return toolResolution{payload: toolResultPayload(existing, "denied", denyCode, nil)}
+				} else {
+					return u.executeInvocation(ctx, run, version, existing, tc, binding)
 				}
-				return u.executeInvocation(ctx, run, version, existing, tc)
 			case domain.InvocationPending:
 				return toolResolution{park: true}
 			}
@@ -208,6 +285,11 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 	if egressBlockedForServer(server, allowPrivate, tc.Arguments) {
 		return deny("egress_blocked", true)
 	}
+	if lim := bindingLimitInt(binding, "max_input_bytes"); lim > 0 {
+		if encoded, merr := json.Marshal(tc.Arguments); merr == nil && len(encoded) > lim {
+			return deny("input_too_large", true)
+		}
+	}
 
 	if cerr := u.tools.CreateToolInvocation(ctx, inv); cerr != nil {
 		return failInternal
@@ -229,11 +311,14 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 		if cerr := u.approvals.CreateApproval(ctx, appr); cerr != nil {
 			return failInternal
 		}
-		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationPending, nil, nil, nil, &appr.ID, nil)
+		if uerr := u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationPending, nil, nil, nil, &appr.ID, nil); uerr != nil {
+			u.logInvocationUpdateError(ctx, ws, inv.ID, uerr)
+			return failInternal
+		}
 		return toolResolution{park: true}
 	}
 
-	return u.executeInvocation(ctx, run, version, inv, tc)
+	return u.executeInvocation(ctx, run, version, inv, tc, binding)
 }
 
 // handleMuseApprovalCall creates the durable invocation + EP-05
@@ -282,7 +367,10 @@ func (u *RuntimeUseCase) handleMuseApprovalCall(ctx context.Context, run *domain
 	if cerr := u.approvals.CreateApproval(ctx, appr); cerr != nil {
 		return toolResolution{failInternal: true}
 	}
-	_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationPending, nil, nil, nil, &appr.ID, nil)
+	if uerr := u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationPending, nil, nil, nil, &appr.ID, nil); uerr != nil {
+		u.logInvocationUpdateError(ctx, ws, inv.ID, uerr)
+		return toolResolution{failInternal: true}
+	}
 	return toolResolution{park: true}
 }
 
@@ -358,33 +446,33 @@ func (u *RuntimeUseCase) resolveTool(ctx context.Context, ws, versionID uuid.UUI
 // approved invocation against the current catalog state. It returns a
 // deny code (empty to proceed), whether the denial is a policy
 // violation, and whether the revalidation itself failed internally.
-func (u *RuntimeUseCase) revalidateApprovedInvocation(ctx context.Context, ws uuid.UUID, version *domain.AgentVersion, inv *domain.ToolInvocation, tc ports.ToolCallRequest) (string, bool, bool) {
+func (u *RuntimeUseCase) revalidateApprovedInvocation(ctx context.Context, ws uuid.UUID, version *domain.AgentVersion, inv *domain.ToolInvocation, tc ports.ToolCallRequest) (string, bool, bool, *domain.AgentToolBinding) {
 	if inv.ToolID == nil {
-		return "tool_unknown", true, false
+		return "tool_unknown", true, false, nil
 	}
 	tool, err := u.tools.GetMCPTool(ctx, ws, *inv.ToolID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return "tool_unknown", true, false
+		return "tool_unknown", true, false, nil
 	}
 	if err != nil {
-		return "", false, true
+		return "", false, true, nil
 	}
 	if !tool.Enabled {
-		return "tool_disabled", true, false
+		return "tool_disabled", true, false, nil
 	}
 	server, serr := u.tools.GetMCPServer(ctx, ws, tool.ServerID)
 	if serr != nil && !errors.Is(serr, domain.ErrNotFound) {
-		return "", false, true
+		return "", false, true, nil
 	}
 	if server != nil && server.ArchivedAt != nil {
-		return "tool_server_archived", true, false
+		return "tool_server_archived", true, false, nil
 	}
 	if server != nil && server.Status == domain.MCPServerDisabled {
-		return "tool_server_disabled", true, false
+		return "tool_server_disabled", true, false, nil
 	}
 	bindings, berr := u.tools.ListVersionTools(ctx, ws, version.ID)
 	if berr != nil {
-		return "", false, true
+		return "", false, true, nil
 	}
 	var binding *domain.AgentToolBinding
 	for i := range bindings {
@@ -394,10 +482,30 @@ func (u *RuntimeUseCase) revalidateApprovedInvocation(ctx context.Context, ws uu
 		}
 	}
 	if binding == nil || !binding.Enabled {
-		return "no_binding", true, false
+		return "no_binding", true, false, nil
+	}
+	if !sameRedactedArgs(inv.InputRedacted, redactMap(tc.Arguments)) {
+		return "arguments_changed", true, false, nil
+	}
+	if inv.ApprovalID != nil && u.approvals != nil {
+		appr, aerr := u.approvals.GetApproval(ctx, ws, *inv.ApprovalID)
+		if aerr != nil {
+			if errors.Is(aerr, domain.ErrNotFound) {
+				return "approval_required", false, false, nil
+			}
+			return "", false, true, nil
+		}
+		if riskRank(tool.RiskLevel) > riskRank(appr.RiskLevel) {
+			return "approval_required", false, false, nil
+		}
 	}
 	if ferrs := ValidateToolArguments(tc.Arguments, tool.InputSchema); len(ferrs) > 0 {
-		return "schema_invalid", false, false
+		return "schema_invalid", false, false, nil
+	}
+	if lim := bindingLimitInt(binding, "max_input_bytes"); lim > 0 {
+		if encoded, merr := json.Marshal(tc.Arguments); merr == nil && len(encoded) > lim {
+			return "input_too_large", true, false, nil
+		}
 	}
 	allowPrivate := false
 	if server != nil {
@@ -409,46 +517,75 @@ func (u *RuntimeUseCase) revalidateApprovedInvocation(ctx context.Context, ws uu
 		allowPrivate = true
 	}
 	if egressBlockedForServer(server, allowPrivate, tc.Arguments) {
-		return "egress_blocked", true, false
+		return "egress_blocked", true, false, nil
 	}
-	return "", false, false
+	return "", false, false, binding
 }
 
 // executeInvocation runs the registered handler for an approved or
 // never-gated invocation and records the outcome. Output is redacted and
 // size-capped before storage; tool output is untrusted content.
-func (u *RuntimeUseCase) executeInvocation(ctx context.Context, run *domain.TaskRun, version *domain.AgentVersion, inv *domain.ToolInvocation, tc ports.ToolCallRequest) toolResolution {
+func (u *RuntimeUseCase) executeInvocation(ctx context.Context, run *domain.TaskRun, version *domain.AgentVersion, inv *domain.ToolInvocation, tc ports.ToolCallRequest, binding *domain.AgentToolBinding) toolResolution {
 	ws := run.WorkspaceID
 	started := time.Now()
 	duration := func() *int64 {
 		ms := time.Since(started).Milliseconds()
 		return &ms
 	}
+	finishFailed := func(status domain.ToolInvocationStatus, code string) toolResolution {
+		if uerr := u.tools.UpdateInvocation(ctx, ws, inv.ID, status, nil, &code, nil, nil, duration()); uerr != nil {
+			u.logInvocationUpdateError(ctx, ws, inv.ID, uerr)
+			return toolResolution{failInternal: true}
+		}
+		label := "failed"
+		if status == domain.InvocationTimedOut {
+			label = "timed_out"
+		} else if status == domain.InvocationDenied {
+			label = "denied"
+		}
+		return toolResolution{payload: toolResultPayload(inv, label, code, nil)}
+	}
 	handler := u.toolHandlerFor(inv.ToolName)
 	if handler == nil && u.mcpClient == nil {
-		code := "handler_unavailable"
-		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationFailed, nil, &code, nil, nil, duration())
-		return toolResolution{payload: toolResultPayload(inv, "failed", code, nil)}
+		return finishFailed(domain.InvocationFailed, "handler_unavailable")
 	}
-	_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationRunning, nil, nil, nil, nil, nil)
-	// Load the catalog tool/server once for execution timeout and
-	// output validation.
+	// Re-load catalog state immediately before execution so a tool or
+	// server disabled after the ladder check cannot slip through the
+	// gap between validation and the outbound call (TOCTOU).
 	var catTool *domain.MCPTool
 	var catServer *domain.MCPServer
 	if inv.ToolID != nil {
-		if t, terr := u.tools.GetMCPTool(ctx, ws, *inv.ToolID); terr == nil {
+		t, terr := u.tools.GetMCPTool(ctx, ws, *inv.ToolID)
+		if errors.Is(terr, domain.ErrNotFound) {
+			return finishFailed(domain.InvocationDenied, "tool_unknown")
+		}
+		if terr == nil {
 			catTool = t
 			if s, serr := u.tools.GetMCPServer(ctx, ws, t.ServerID); serr == nil {
 				catServer = s
 			}
 		}
 	}
+	if catTool != nil && !catTool.Enabled {
+		return finishFailed(domain.InvocationDenied, "tool_disabled")
+	}
+	if catServer != nil && catServer.ArchivedAt != nil {
+		return finishFailed(domain.InvocationDenied, "tool_server_archived")
+	}
+	if catServer != nil && catServer.Status == domain.MCPServerDisabled {
+		return finishFailed(domain.InvocationDenied, "tool_server_disabled")
+	}
+	u.logInvocationUpdateError(ctx, ws, inv.ID, u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationRunning, nil, nil, nil, nil, nil))
+	bindingTimeoutMs := bindingLimitInt(binding, "timeout_ms")
 	var out map[string]any
 	var err error
 	if handler != nil {
 		execTimeout := 30 * time.Second
 		if catServer != nil && catServer.TimeoutMs > 0 {
 			execTimeout = time.Duration(catServer.TimeoutMs) * time.Millisecond
+		}
+		if bindingTimeoutMs > 0 {
+			execTimeout = time.Duration(bindingTimeoutMs) * time.Millisecond
 		}
 		execCtx, cancel := context.WithTimeout(ctx, execTimeout)
 		out, err = handler.ExecuteTool(execCtx, ports.ToolExecutionRequest{
@@ -458,30 +595,27 @@ func (u *RuntimeUseCase) executeInvocation(ctx context.Context, run *domain.Task
 		})
 		cancel()
 	} else {
-		out, err = u.executeViaMCPClient(ctx, ws, inv, tc)
+		out, err = u.executeViaMCPClient(ctx, ws, inv, tc, bindingTimeoutMs)
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ports.ErrMCPTimeout) {
-			code := "tool_timeout"
-			_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationTimedOut, nil, &code, nil, nil, duration())
-			return toolResolution{payload: toolResultPayload(inv, "timed_out", code, nil)}
+			return finishFailed(domain.InvocationTimedOut, "tool_timeout")
 		}
 		code := "tool_error"
 		if strings.Contains(err.Error(), "egress_blocked") {
 			code = "egress_blocked"
 		}
-		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationFailed, nil, &code, nil, nil, duration())
-		return toolResolution{payload: toolResultPayload(inv, "failed", code, nil)}
+		return finishFailed(domain.InvocationFailed, code)
 	}
 	if catTool != nil && len(catTool.OutputSchema) > 0 {
 		if ferrs := ValidateToolArguments(out, catTool.OutputSchema); len(ferrs) > 0 {
-			code := "output_invalid"
-			_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationFailed, nil, &code, nil, nil, duration())
-			return toolResolution{payload: toolResultPayload(inv, "failed", code, nil)}
+			return finishFailed(domain.InvocationFailed, "output_invalid")
 		}
 	}
 	maxOutput := defaultMaxToolOutputBytes
-	if bindings, berr := u.tools.ListVersionTools(ctx, ws, version.ID); berr == nil {
+	if lim := bindingLimitInt(binding, "max_output"); lim > 0 {
+		maxOutput = lim
+	} else if bindings, berr := u.tools.ListVersionTools(ctx, ws, version.ID); berr == nil {
 		for _, b := range bindings {
 			if inv.ToolID != nil && b.ToolID == *inv.ToolID {
 				if lim := policyInt(b.Limits, "max_output", 0); lim > 0 {
@@ -491,7 +625,10 @@ func (u *RuntimeUseCase) executeInvocation(ctx context.Context, run *domain.Task
 		}
 	}
 	redacted := capToolOutput(redactMap(out), maxOutput)
-	_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationSucceeded, redacted, nil, nil, nil, duration())
+	if uerr := u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationSucceeded, redacted, nil, nil, nil, duration()); uerr != nil {
+		u.logInvocationUpdateError(ctx, ws, inv.ID, uerr)
+		return toolResolution{failInternal: true}
+	}
 	return toolResolution{payload: toolResultPayload(inv, "succeeded", "", redacted)}
 }
 
@@ -499,7 +636,8 @@ func (u *RuntimeUseCase) executeInvocation(ctx context.Context, run *domain.Task
 
 var secretKeyMarkers = []string{
 	"password", "passwd", "secret", "token", "cookie",
-	"api_key", "apikey", "authorization", "credential",
+	"api_key", "api-key", "apikey", "authorization", "credential",
+	"private_key", "access_key", "session_key",
 }
 
 func redactMap(m map[string]any) map[string]any {
@@ -559,7 +697,12 @@ func capToolOutput(m map[string]any, maxBytes int) map[string]any {
 
 // --- Egress guard (S503) ---
 
-var urlArgumentKeys = []string{"url", "target_url", "endpoint", "href", "uri", "callback_url"}
+var urlArgumentKeys = []string{
+	"url", "target_url", "endpoint", "href", "uri", "callback_url",
+	"target", "destination", "callback", "webhook", "redirect_url",
+	"image_url", "media_url", "file_url", "download_url", "upload_url",
+	"source_url", "link", "location", "address",
+}
 
 func blockedEgressTarget(arguments map[string]any, allowPrivate bool) bool {
 	for _, raw := range extractURLs(arguments) {

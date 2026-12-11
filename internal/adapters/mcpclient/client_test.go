@@ -158,6 +158,113 @@ func TestProbeTimeoutSentinel(t *testing.T) {
 	}
 }
 
+func pagedMCPServer(t *testing.T, malformed bool) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+				"protocolVersion": "2025-03-26",
+				"serverInfo":      map[string]any{"name": "paged", "version": "1.0"},
+			}})
+		case "tools/list":
+			if malformed {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": "oops"}})
+				return
+			}
+			cursor, _ := req.Params["cursor"].(string)
+			if cursor == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+					"tools":      []any{map[string]any{"name": "tool_a"}},
+					"nextCursor": "p2",
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+				"tools": []any{map[string]any{"name": "tool_b"}},
+			}})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestListToolsPagination(t *testing.T) {
+	srv := pagedMCPServer(t, false)
+	c := New()
+	target := ports.MCPTarget{Endpoint: srv.URL + "/mcp", Transport: "streamable_http", TimeoutMs: 5000, AllowPrivate: true}
+	tools, err := c.ListTools(context.Background(), target)
+	if err != nil {
+		t.Fatalf("list paged: %v", err)
+	}
+	if len(tools) != 2 || tools[0].Name != "tool_a" || tools[1].Name != "tool_b" {
+		t.Fatalf("unexpected paged tools: %+v", tools)
+	}
+}
+
+func TestListToolsMalformed(t *testing.T) {
+	srv := pagedMCPServer(t, true)
+	c := New()
+	target := ports.MCPTarget{Endpoint: srv.URL + "/mcp", Transport: "streamable_http", TimeoutMs: 5000, AllowPrivate: true}
+	_, err := c.ListTools(context.Background(), target)
+	if err == nil || !strings.Contains(err.Error(), "mcp_response_invalid") {
+		t.Fatalf("expected malformed-list error, got %v", err)
+	}
+}
+
+func TestRedirectBlocked(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/target", http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("/target", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{}})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c := New()
+	target := ports.MCPTarget{Endpoint: srv.URL + "/mcp", Transport: "streamable_http", TimeoutMs: 5000, AllowPrivate: true}
+	_, err := c.Probe(context.Background(), target)
+	if err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("expected redirect block, got %v", err)
+	}
+}
+
+func TestResponseIDMismatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 99, "result": map[string]any{}})
+	}))
+	t.Cleanup(srv.Close)
+	c := New()
+	target := ports.MCPTarget{Endpoint: srv.URL + "/mcp", Transport: "streamable_http", TimeoutMs: 5000, AllowPrivate: true}
+	_, err := c.Probe(context.Background(), target)
+	if err == nil || !strings.Contains(err.Error(), "id respons tidak cocok") {
+		t.Fatalf("expected id mismatch error, got %v", err)
+	}
+}
+
+func TestTimeoutCap(t *testing.T) {
+	if d := timeoutFor(ports.MCPTarget{TimeoutMs: 999999}); d != 300*time.Second {
+		t.Fatalf("expected 300s cap, got %v", d)
+	}
+	if d := timeoutFor(ports.MCPTarget{TimeoutMs: 1500}); d != 1500*time.Millisecond {
+		t.Fatalf("expected 1.5s, got %v", d)
+	}
+}
+
 func TestUnsupportedTransport(t *testing.T) {
 	c := New()
 	target := ports.MCPTarget{Endpoint: "https://example.com/mcp", Transport: "stdio", TimeoutMs: 1000}

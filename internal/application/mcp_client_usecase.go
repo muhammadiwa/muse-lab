@@ -24,6 +24,132 @@ var ErrMCPClientUnavailable = errors.New("mcp_client_unavailable")
 // explicit confirm flag from the UI.
 var ErrTestConfirmationRequired = errors.New("approval_required")
 
+// ErrMCPConfig means the stored server configuration itself is invalid
+// (endpoint, userinfo, revoked secret, allowed_hosts mismatch). The
+// controller maps it to a generic 422 without echoing stored values.
+var ErrMCPConfig = errors.New("mcp_config_error")
+
+const maxServerTimeoutMs = 300000
+
+func validateTimeoutMs(ms int) error {
+	if ms < 0 || ms > maxServerTimeoutMs {
+		return domain.ErrInvalidInput
+	}
+	return nil
+}
+
+// validateEndpoint rejects endpoints that fail to parse, lack an
+// http/https host, or embed userinfo credentials. An empty endpoint is
+// allowed for draft servers (probe/discovery fail later as config).
+func validateEndpoint(ep string) error {
+	t := strings.TrimSpace(ep)
+	if t == "" {
+		return nil
+	}
+	u, err := url.Parse(t)
+	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return domain.ErrInvalidInput
+	}
+	return nil
+}
+
+var reservedAuthHeaders = map[string]bool{
+	"host": true, "content-length": true, "transfer-encoding": true,
+	"connection": true, "mcp-session-id": true,
+}
+
+func validHeaderToken(h string) bool {
+	if len(h) == 0 || len(h) > 128 {
+		return false
+	}
+	for _, r := range h {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		default:
+			if !strings.ContainsRune("!#$%&'*+-.^_`|~", r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validateAuthSettings(mode, header string) error {
+	if strings.TrimSpace(mode) != "" && normalizeAuthMode(mode) == "" {
+		return domain.ErrInvalidInput
+	}
+	h := strings.TrimSpace(header)
+	if h != "" {
+		if !validHeaderToken(h) || reservedAuthHeaders[strings.ToLower(h)] {
+			return domain.ErrInvalidInput
+		}
+	}
+	return nil
+}
+
+func validateAllowedHostEntry(entry string) (string, error) {
+	e := strings.ToLower(strings.TrimSpace(entry))
+	if e == "" || strings.Contains(e, "://") || strings.ContainsAny(e, "/\\@* \t\r\n") {
+		return "", domain.ErrInvalidInput
+	}
+	host := e
+	if strings.Count(e, ":") == 1 {
+		h, port, _ := strings.Cut(e, ":")
+		if h == "" || port == "" {
+			return "", domain.ErrInvalidInput
+		}
+		for _, r := range port {
+			if r < '0' || r > '9' {
+				return "", domain.ErrInvalidInput
+			}
+		}
+		host = h
+	} else if strings.Contains(e, ":") {
+		return "", domain.ErrInvalidInput
+	}
+	labels := strings.Split(strings.TrimPrefix(host, "."), ".")
+	for _, label := range labels {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", domain.ErrInvalidInput
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return "", domain.ErrInvalidInput
+			}
+		}
+	}
+	return e, nil
+}
+
+func normalizeAllowedHosts(v any) ([]any, error) {
+	var raw []string
+	switch list := v.(type) {
+	case nil:
+		return nil, nil
+	case []string:
+		raw = list
+	case []any:
+		for _, item := range list {
+			s, ok := item.(string)
+			if !ok {
+				return nil, domain.ErrInvalidInput
+			}
+			raw = append(raw, s)
+		}
+	default:
+		return nil, domain.ErrInvalidInput
+	}
+	out := make([]any, 0, len(raw))
+	for _, s := range raw {
+		n, err := validateAllowedHostEntry(s)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
 const (
 	authModeBearer       = "bearer"
 	authModeCustomHeader = "custom_header"
@@ -65,14 +191,31 @@ func endpointHasUserinfo(ep string) bool {
 	return u.User != nil
 }
 
-func sanitizeEgressPolicy(in map[string]any) map[string]any {
+func sanitizeEgressPolicy(in map[string]any) (map[string]any, error) {
 	out := map[string]any{}
 	for k, v := range in {
-		if egressPolicyKeys[k] {
-			out[k] = v
+		if !egressPolicyKeys[k] {
+			continue
 		}
+		if k == "allowed_hosts" {
+			hosts, err := normalizeAllowedHosts(v)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = hosts
+			continue
+		}
+		if k == "allow_local" {
+			b, ok := v.(bool)
+			if !ok {
+				return nil, domain.ErrInvalidInput
+			}
+			out[k] = b
+			continue
+		}
+		out[k] = v
 	}
-	return out
+	return out, nil
 }
 
 // applyAuthEgress writes auth_mode/auth_header into the egress policy map.
@@ -161,9 +304,15 @@ func (u *RuntimeUseCase) createMCPServerSecretWithMeta(ctx context.Context, ws, 
 	return ref.ID, nil
 }
 
-// RotateMCPServerSecret replaces the server credential and auth settings.
+// RotateMCPServerSecret replaces the server credential and/or auth
+// settings. An empty secret with auth settings present changes only
+// the auth egress (vault auth-only change).
 func (u *RuntimeUseCase) RotateMCPServerSecret(ctx context.Context, ws, userID, serverID uuid.UUID, secret, authMode, authHeader string) (*domain.MCPServer, error) {
-	if strings.TrimSpace(secret) == "" || u.vault == nil || u.secrets == nil {
+	if err := validateAuthSettings(authMode, authHeader); err != nil {
+		return nil, err
+	}
+	secretEmpty := strings.TrimSpace(secret) == ""
+	if secretEmpty && strings.TrimSpace(authMode) == "" && strings.TrimSpace(authHeader) == "" {
 		return nil, domain.ErrInvalidInput
 	}
 	srv, err := u.tools.GetMCPServer(ctx, ws, serverID)
@@ -173,20 +322,29 @@ func (u *RuntimeUseCase) RotateMCPServerSecret(ctx context.Context, ws, userID, 
 	if srv.ArchivedAt != nil {
 		return nil, domain.ErrNotFound
 	}
-	if serr := u.rotateMCPServerSecret(ctx, srv, secret); serr != nil {
-		return nil, serr
+	if !secretEmpty {
+		if u.vault == nil || u.secrets == nil {
+			return nil, domain.ErrInvalidInput
+		}
+		if serr := u.rotateMCPServerSecret(ctx, srv, secret); serr != nil {
+			return nil, serr
+		}
 	}
 	egress := map[string]any{}
 	for k, v := range srv.EgressPolicy {
 		egress[k] = v
 	}
 	applyAuthEgress(egress, authMode, authHeader)
-	if authMode == "" && authHeader == "" {
+	if !secretEmpty && authMode == "" && authHeader == "" {
 		if _, hasMode := egress["auth_mode"]; !hasMode {
 			egress["auth_mode"] = authModeBearer
 		}
 	}
-	if err := u.tools.UpdateMCPServer(ctx, ws, serverID, nil, nil, nil, nil, nil, sanitizeEgressPolicy(egress)); err != nil {
+	clean, serr := sanitizeEgressPolicy(egress)
+	if serr != nil {
+		return nil, serr
+	}
+	if err := u.tools.UpdateMCPServer(ctx, ws, serverID, nil, nil, nil, nil, nil, clean); err != nil {
 		return nil, err
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
@@ -201,10 +359,10 @@ func (u *RuntimeUseCase) RotateMCPServerSecret(ctx context.Context, ws, userID, 
 // credential into auth headers when configured.
 func (u *RuntimeUseCase) mcpTargetFor(ctx context.Context, srv *domain.MCPServer) (ports.MCPTarget, error) {
 	if srv.Endpoint == nil || strings.TrimSpace(*srv.Endpoint) == "" {
-		return ports.MCPTarget{}, fmt.Errorf("endpoint kosong untuk server %s", srv.Name)
+		return ports.MCPTarget{}, fmt.Errorf("%w: endpoint kosong", ErrMCPConfig)
 	}
 	if endpointHasUserinfo(*srv.Endpoint) {
-		return ports.MCPTarget{}, fmt.Errorf("endpoint mengandung kredensial userinfo")
+		return ports.MCPTarget{}, fmt.Errorf("%w: endpoint mengandung kredensial userinfo", ErrMCPConfig)
 	}
 	target := ports.MCPTarget{
 		Endpoint:  *srv.Endpoint,
@@ -218,18 +376,18 @@ func (u *RuntimeUseCase) mcpTargetFor(ctx context.Context, srv *domain.MCPServer
 		return target, nil
 	}
 	if u.vault == nil || u.secrets == nil {
-		return ports.MCPTarget{}, fmt.Errorf("secret vault tidak tersedia")
+		return ports.MCPTarget{}, fmt.Errorf("%w: secret vault tidak tersedia", ErrMCPConfig)
 	}
 	ref, err := u.secrets.GetSecretRef(ctx, *srv.SecretRefID)
 	if err != nil {
 		return ports.MCPTarget{}, err
 	}
 	if ref.RevokedAt != nil {
-		return ports.MCPTarget{}, fmt.Errorf("secret server telah dicabut")
+		return ports.MCPTarget{}, fmt.Errorf("%w: secret server telah dicabut", ErrMCPConfig)
 	}
 	plain, err := u.vault.Decrypt(ref.EncryptedCiphertext, ref.WrappedDataKey)
 	if err != nil {
-		return ports.MCPTarget{}, err
+		return ports.MCPTarget{}, fmt.Errorf("%w: secret tidak dapat dibuka", ErrMCPConfig)
 	}
 	mode := authModeBearer
 	if v, ok := srv.EgressPolicy["auth_mode"].(string); ok && v != "" {
@@ -245,8 +403,10 @@ func (u *RuntimeUseCase) mcpTargetFor(ctx context.Context, srv *domain.MCPServer
 			header = strings.TrimSpace(v)
 		}
 		target.Headers[header] = string(plain)
-	default:
+	case authModeBearer:
 		target.Headers["Authorization"] = "Bearer " + string(plain)
+	default:
+		return ports.MCPTarget{}, fmt.Errorf("%w: auth_mode tidak dikenal", ErrMCPConfig)
 	}
 	return target, nil
 }
@@ -366,6 +526,9 @@ func (u *RuntimeUseCase) DiscoverMCPServer(ctx context.Context, ws, userID, serv
 	if srv.ArchivedAt != nil {
 		return DiscoveryPreview{}, domain.ErrNotFound
 	}
+	if srv.Status == domain.MCPServerDisabled {
+		return DiscoveryPreview{}, domain.ErrConflict
+	}
 	if u.mcpClient == nil {
 		return DiscoveryPreview{}, ErrMCPClientUnavailable
 	}
@@ -433,6 +596,9 @@ func (u *RuntimeUseCase) ApplyDiscoveryResult(ctx context.Context, ws, userID, s
 	if srv.ArchivedAt != nil {
 		return 0, 0, 0, domain.ErrNotFound
 	}
+	if srv.Status == domain.MCPServerDisabled {
+		return 0, 0, 0, domain.ErrConflict
+	}
 	if u.mcpClient == nil {
 		return 0, 0, 0, ErrMCPClientUnavailable
 	}
@@ -455,6 +621,24 @@ func (u *RuntimeUseCase) ApplyDiscoveryResult(ctx context.Context, ws, userID, s
 	catalog := map[string]domain.MCPTool{}
 	for _, t := range existing {
 		catalog[t.ToolName] = t
+	}
+	if len(selections) == 0 {
+		return 0, 0, 0, domain.ErrInvalidInput
+	}
+	seenSel := map[string]bool{}
+	for _, sel := range selections {
+		if strings.TrimSpace(sel.ToolName) == "" || seenSel[sel.ToolName] {
+			return 0, 0, 0, domain.ErrInvalidInput
+		}
+		seenSel[sel.ToolName] = true
+		_, inDiscovered := byName[sel.ToolName]
+		_, inCatalog := catalog[sel.ToolName]
+		if !inDiscovered && !inCatalog {
+			return 0, 0, 0, domain.ErrInvalidInput
+		}
+		if inDiscovered && !inCatalog && sel.RiskLevel != "" && !riskLevels[sel.RiskLevel] {
+			return 0, 0, 0, domain.ErrInvalidInput
+		}
 	}
 	for _, sel := range selections {
 		d, ok := byName[sel.ToolName]
@@ -590,7 +774,7 @@ func (u *RuntimeUseCase) TestMCPTool(ctx context.Context, ws, userID, serverID, 
 			v := true
 			violPtr = &v
 		}
-		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, status, output, codePtr, violPtr, nil, &dur)
+		u.logInvocationUpdateError(ctx, ws, inv.ID, u.tools.UpdateInvocation(ctx, ws, inv.ID, status, output, codePtr, violPtr, nil, &dur))
 		return ToolTestResult{
 			Status: string(status), ErrorCode: code, DurationMs: dur,
 			InvocationID: inv.ID, Output: output,
@@ -688,7 +872,7 @@ func jsonLen(v any) (int, error) {
 // executeViaMCPClient runs one approved catalog tool call against its
 // external MCP server. In-process handlers (tests) take precedence in
 // the gateway; this is the production execution path.
-func (u *RuntimeUseCase) executeViaMCPClient(ctx context.Context, ws uuid.UUID, inv *domain.ToolInvocation, tc ports.ToolCallRequest) (map[string]any, error) {
+func (u *RuntimeUseCase) executeViaMCPClient(ctx context.Context, ws uuid.UUID, inv *domain.ToolInvocation, tc ports.ToolCallRequest, timeoutMs int) (map[string]any, error) {
 	if inv.ToolID == nil {
 		return nil, fmt.Errorf("tool invocation tanpa tool_id")
 	}
@@ -703,6 +887,9 @@ func (u *RuntimeUseCase) executeViaMCPClient(ctx context.Context, ws uuid.UUID, 
 	target, terr := u.mcpTargetFor(ctx, srv)
 	if terr != nil {
 		return nil, terr
+	}
+	if timeoutMs > 0 {
+		target.TimeoutMs = timeoutMs
 	}
 	return u.mcpClient.CallTool(ctx, target, tool.ToolName, tc.Arguments)
 }

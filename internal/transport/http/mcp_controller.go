@@ -20,6 +20,11 @@ import (
 // errors (which may embed endpoint details) never reach the client.
 func writeMCPError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, application.ErrMCPConfig):
+		writeJSON(w, http.StatusUnprocessableEntity, errorBody{
+			Error:     APIError{Code: "validation_error", Message: "Konfigurasi server MCP tidak valid."},
+			RequestID: RequestID(r),
+		})
 	case errors.Is(err, application.ErrMCPClientUnavailable):
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{
 			Error:     APIError{Code: "mcp_client_unavailable", Message: "Klien MCP belum terpasang di server."},

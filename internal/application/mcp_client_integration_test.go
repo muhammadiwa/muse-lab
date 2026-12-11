@@ -24,11 +24,17 @@ import (
 // fakeMCPClient stands in for an external MCP server in integration
 // tests: fixed catalog, toggleable probe failure, recorded headers.
 type fakeMCPClient struct {
-	mu          sync.Mutex
-	tools       []ports.DiscoveredTool
-	probeErr    error
-	callOut     map[string]any
-	lastHeaders map[string]string
+	mu           sync.Mutex
+	tools        []ports.DiscoveredTool
+	probeErr     error
+	listErr      error
+	callErr      error
+	expectTool   string
+	callOut      map[string]any
+	lastHeaders  map[string]string
+	lastCallTool string
+	lastCallArgs map[string]any
+	callCount    int
 }
 
 func (f *fakeMCPClient) recordHeaders(h map[string]string) {
@@ -47,20 +53,44 @@ func (f *fakeMCPClient) Probe(_ context.Context, target ports.MCPTarget) (ports.
 	return ports.ProbeResult{ServerName: "fake-mcp", ProtocolVersion: "2025-03-26", LatencyMs: 7}, nil
 }
 
-func (f *fakeMCPClient) ListTools(_ context.Context, target ports.MCPTarget) ([]ports.DiscoveredTool, error) {
+func (f *fakeMCPClient) ListTools(ctx context.Context, target ports.MCPTarget) ([]ports.DiscoveredTool, error) {
 	f.recordHeaders(target.Headers)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	out := make([]ports.DiscoveredTool, len(f.tools))
 	copy(out, f.tools)
 	return out, nil
 }
 
-func (f *fakeMCPClient) CallTool(_ context.Context, target ports.MCPTarget, _ string, _ map[string]any) (map[string]any, error) {
+func (f *fakeMCPClient) CallTool(ctx context.Context, target ports.MCPTarget, toolName string, arguments map[string]any) (map[string]any, error) {
 	f.recordHeaders(target.Headers)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lastCallTool = toolName
+	f.lastCallArgs = arguments
+	f.callCount++
+	if f.callErr != nil {
+		return nil, f.callErr
+	}
+	if f.expectTool != "" && toolName != f.expectTool {
+		return nil, fmt.Errorf("fake mcp: unexpected tool %q", toolName)
+	}
 	return f.callOut, nil
+}
+
+func (f *fakeMCPClient) calls() (tool string, args map[string]any, count int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastCallTool, f.lastCallArgs, f.callCount
 }
 
 func (f *fakeMCPClient) headers() map[string]string {

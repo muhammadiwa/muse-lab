@@ -37,15 +37,25 @@ func (u *RuntimeUseCase) CreateMCPServer(ctx context.Context, in CreateMCPServer
 	if name == "" || !transport.IsValid() {
 		return nil, domain.ErrInvalidInput
 	}
-	if endpointHasUserinfo(in.Endpoint) {
-		return nil, domain.ErrInvalidInput
+	if err := validateEndpoint(in.Endpoint); err != nil {
+		return nil, err
+	}
+	if err := validateTimeoutMs(in.TimeoutMs); err != nil {
+		return nil, err
+	}
+	if err := validateAuthSettings(in.AuthMode, in.AuthHeader); err != nil {
+		return nil, err
 	}
 	egress := in.EgressPolicy
 	if egress == nil {
 		egress = map[string]any{}
 	}
 	applyAuthEgress(egress, in.AuthMode, in.AuthHeader)
-	egress = sanitizeEgressPolicy(egress)
+	clean, serr := sanitizeEgressPolicy(egress)
+	if serr != nil {
+		return nil, serr
+	}
+	egress = clean
 	srv := &domain.MCPServer{
 		ID:           uuid.New(),
 		WorkspaceID:  in.WorkspaceID,
@@ -167,11 +177,34 @@ func (u *RuntimeUseCase) UpdateMCPServer(ctx context.Context, in UpdateMCPServer
 		}
 		applyAuthEgress(egress, mode, header)
 	}
-	if in.Endpoint != nil && endpointHasUserinfo(*in.Endpoint) {
-		return nil, domain.ErrInvalidInput
+	if in.Endpoint != nil {
+		if err := validateEndpoint(*in.Endpoint); err != nil {
+			return nil, err
+		}
+	}
+	if in.TimeoutMs != nil {
+		if err := validateTimeoutMs(*in.TimeoutMs); err != nil {
+			return nil, err
+		}
+	}
+	{
+		modeStr, headerStr := "", ""
+		if in.AuthMode != nil {
+			modeStr = *in.AuthMode
+		}
+		if in.AuthHeader != nil {
+			headerStr = *in.AuthHeader
+		}
+		if err := validateAuthSettings(modeStr, headerStr); err != nil {
+			return nil, err
+		}
 	}
 	if egress != nil {
-		egress = sanitizeEgressPolicy(egress)
+		clean, serr := sanitizeEgressPolicy(egress)
+		if serr != nil {
+			return nil, serr
+		}
+		egress = clean
 	}
 	// Rotate the credential before the field update: the secret is
 	// the security-sensitive half, and a later field failure leaves
@@ -301,6 +334,13 @@ func (u *RuntimeUseCase) UpdateMCPTool(ctx context.Context, in UpdateMCPToolInpu
 		}
 		s := string(risk)
 		in.RiskLevel = &s
+		current, cerr := u.tools.GetMCPTool(ctx, in.WorkspaceID, in.ToolID)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if current.RiskLevel == domain.RiskCritical && risk != domain.RiskCritical {
+			return nil, domain.ErrConflict
+		}
 	}
 	if err := u.tools.UpdateMCPTool(ctx, in.WorkspaceID, in.ToolID, in.Enabled, in.RiskLevel, in.Description); err != nil {
 		return nil, err

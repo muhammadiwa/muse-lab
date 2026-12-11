@@ -108,3 +108,63 @@ func TestValidateToolArguments(t *testing.T) {
 		t.Fatalf("empty schema map must pass everything, got %v", errs)
 	}
 }
+
+func TestValidateToolArgumentsHardening(t *testing.T) {
+	// Invalid regex pattern must fail closed, not silently pass.
+	badPattern := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"code": map[string]any{"type": "string", "pattern": "[unclosed"}},
+	}
+	if errs := ValidateToolArguments(map[string]any{"code": "AB"}, badPattern); len(errs) == 0 {
+		t.Fatal("invalid pattern must produce a field error")
+	}
+
+	// Multi-type unions accept any listed type and reject others.
+	union := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"v": map[string]any{"type": []any{"string", "null"}}},
+	}
+	if errs := ValidateToolArguments(map[string]any{"v": "x"}, union); len(errs) != 0 {
+		t.Fatalf("union string rejected: %v", errs)
+	}
+	if errs := ValidateToolArguments(map[string]any{"v": float64(1)}, union); len(errs) == 0 {
+		t.Fatal("union must reject number")
+	}
+
+	// Typeless object schema still recurses into properties.
+	typelessObj := map[string]any{
+		"properties": map[string]any{"region": map[string]any{"type": "string"}},
+		"required":   []any{"region"},
+	}
+	wrapped := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"meta": typelessObj},
+	}
+	if errs := ValidateToolArguments(map[string]any{"meta": map[string]any{}}, wrapped); len(errs) == 0 {
+		t.Fatal("typeless object must enforce required")
+	}
+	if errs := ValidateToolArguments(map[string]any{"meta": "nope"}, wrapped); len(errs) == 0 {
+		t.Fatal("typeless object must reject non-object")
+	}
+
+	// Typeless array schema still validates items.
+	typelessArr := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"items": map[string]any{"items": map[string]any{"type": "integer"}}},
+	}
+	if errs := ValidateToolArguments(map[string]any{"items": []any{"x"}}, typelessArr); len(errs) == 0 {
+		t.Fatal("typeless array must validate items")
+	}
+
+	// Typed enum: string "true" must not satisfy boolean enum [true].
+	boolEnum := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"flag": map[string]any{"type": "boolean", "enum": []any{true}}},
+	}
+	if errs := ValidateToolArguments(map[string]any{"flag": "true"}, boolEnum); len(errs) == 0 {
+		t.Fatal("string must not satisfy boolean enum")
+	}
+	if errs := ValidateToolArguments(map[string]any{"flag": true}, boolEnum); len(errs) != 0 {
+		t.Fatalf("boolean enum member rejected: %v", errs)
+	}
+}

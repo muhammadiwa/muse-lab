@@ -50,9 +50,15 @@ func (c *Client) httpClient() *http.Client {
 	return http.DefaultClient
 }
 
+const maxTimeout = 300 * time.Second
+
 func timeoutFor(target ports.MCPTarget) time.Duration {
 	if target.TimeoutMs > 0 {
-		return time.Duration(target.TimeoutMs) * time.Millisecond
+		d := time.Duration(target.TimeoutMs) * time.Millisecond
+		if d > maxTimeout {
+			return maxTimeout
+		}
+		return d
 	}
 	return defaultTimeout
 }
@@ -86,34 +92,58 @@ func (c *Client) ListTools(ctx context.Context, target ports.MCPTarget) ([]ports
 	if err != nil {
 		return nil, err
 	}
-	result, _, err := c.call(ctx, target, "tools/list", map[string]any{}, sessionID)
-	if err != nil {
-		return nil, err
+	var out []ports.DiscoveredTool
+	cursor := ""
+	seenCursor := map[string]bool{}
+	for page := 0; page < 100; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		result, _, err := c.call(ctx, target, "tools/list", params, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		rawTools, present := result["tools"]
+		if !present {
+			return nil, fmt.Errorf("mcp_response_invalid: tools/list tanpa field tools")
+		}
+		list, ok := rawTools.([]any)
+		if !ok {
+			return nil, fmt.Errorf("mcp_response_invalid: tools bukan array")
+		}
+		for _, raw := range list {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("mcp_response_invalid: entri tool bukan object")
+			}
+			name, _ := m["name"].(string)
+			if strings.TrimSpace(name) == "" {
+				return nil, fmt.Errorf("mcp_response_invalid: tool tanpa nama")
+			}
+			t := ports.DiscoveredTool{Name: name}
+			if d, ok := m["description"].(string); ok {
+				t.Description = d
+			}
+			if s, ok := m["inputSchema"].(map[string]any); ok {
+				t.InputSchema = s
+			}
+			if s, ok := m["outputSchema"].(map[string]any); ok {
+				t.OutputSchema = s
+			}
+			out = append(out, t)
+		}
+		next, _ := result["nextCursor"].(string)
+		if next == "" {
+			return out, nil
+		}
+		if seenCursor[next] {
+			return nil, fmt.Errorf("mcp_response_invalid: cursor tools/list berulang")
+		}
+		seenCursor[next] = true
+		cursor = next
 	}
-	rawTools, _ := result["tools"].([]any)
-	out := make([]ports.DiscoveredTool, 0, len(rawTools))
-	for _, raw := range rawTools {
-		m, _ := raw.(map[string]any)
-		if m == nil {
-			continue
-		}
-		name, _ := m["name"].(string)
-		if name == "" {
-			continue
-		}
-		t := ports.DiscoveredTool{Name: name}
-		if d, ok := m["description"].(string); ok {
-			t.Description = d
-		}
-		if s, ok := m["inputSchema"].(map[string]any); ok {
-			t.InputSchema = s
-		}
-		if s, ok := m["outputSchema"].(map[string]any); ok {
-			t.OutputSchema = s
-		}
-		out = append(out, t)
-	}
-	return out, nil
+	return nil, fmt.Errorf("mcp_response_invalid: tools/list melebihi 100 halaman")
 }
 
 func (c *Client) CallTool(ctx context.Context, target ports.MCPTarget, toolName string, arguments map[string]any) (map[string]any, error) {
@@ -248,11 +278,44 @@ func (c *Client) call(ctx context.Context, target ports.MCPTarget, method string
 		}
 		return nil, newSession, fmt.Errorf("mcp_rpc_error: %s", truncate(msg, 300))
 	}
+	if idVal, hasID := parsed["id"]; hasID && !rpcIDMatches(idVal) {
+		return nil, newSession, fmt.Errorf("mcp_response_invalid: id respons tidak cocok dengan permintaan")
+	}
 	result, _ := parsed["result"].(map[string]any)
 	if result == nil {
 		result = map[string]any{}
 	}
 	return result, newSession, nil
+}
+
+// rpcIDMatches reports whether a JSON-RPC response id echoes the
+// numeric request id (1) this client sends.
+func rpcIDMatches(v any) bool {
+	switch id := v.(type) {
+	case float64:
+		return id == 1
+	case int:
+		return id == 1
+	case int64:
+		return id == 1
+	case string:
+		return id == "1"
+	case json.Number:
+		return id.String() == "1"
+	}
+	return false
+}
+
+var errRedirectBlocked = errors.New("mcp_redirect_blocked: redirect tidak diizinkan")
+
+func noRedirectClient(base *http.Client, tr http.RoundTripper) *http.Client {
+	c := &http.Client{Transport: tr, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return errRedirectBlocked
+	}}
+	if base != nil {
+		c.Timeout = base.Timeout
+	}
+	return c
 }
 
 func (c *Client) setHeaders(req *http.Request, target ports.MCPTarget, sessionID string) {
@@ -324,7 +387,7 @@ func (c *Client) clientFor(u *url.URL, addrs []netip.Addr) *http.Client {
 	if c.HTTP != nil && c.HTTP.Transport != nil {
 		return c.HTTP
 	}
-	return &http.Client{Transport: pinnedTransport(u, addrs)}
+	return noRedirectClient(c.HTTP, pinnedTransport(u, addrs))
 }
 
 func pinnedTransport(u *url.URL, addrs []netip.Addr) *http.Transport {
