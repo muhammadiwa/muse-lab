@@ -1,0 +1,609 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/muse-lab/muse-creative-lab/internal/domain"
+	"github.com/muse-lab/muse-creative-lab/internal/ports"
+)
+
+// ErrMCPClientUnavailable means no external MCP client is wired; probe,
+// discovery, and test execution cannot run.
+var ErrMCPClientUnavailable = errors.New("mcp_client_unavailable")
+
+// ErrTestConfirmationRequired means a high/critical test call needs the
+// explicit confirm flag from the UI.
+var ErrTestConfirmationRequired = errors.New("approval_required")
+
+const (
+	authModeBearer       = "bearer"
+	authModeCustomHeader = "custom_header"
+	authModeNone         = "none"
+	defaultAuthHeader    = "X-Api-Key"
+)
+
+func normalizeAuthMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case authModeBearer, "bearer_token":
+		return authModeBearer
+	case authModeCustomHeader, "custom":
+		return authModeCustomHeader
+	case authModeNone:
+		return authModeNone
+	}
+	return ""
+}
+
+// applyAuthEgress writes auth_mode/auth_header into the egress policy map.
+// Empty mode/header leave existing keys untouched.
+func applyAuthEgress(egress map[string]any, mode, header string) {
+	m := normalizeAuthMode(mode)
+	if m == "" && strings.TrimSpace(header) == "" {
+		return
+	}
+	if m == authModeNone {
+		delete(egress, "auth_mode")
+		delete(egress, "auth_header")
+		return
+	}
+	if m != "" {
+		egress["auth_mode"] = m
+	}
+	if strings.TrimSpace(header) != "" {
+		egress["auth_header"] = strings.TrimSpace(header)
+	}
+}
+
+func (u *RuntimeUseCase) createMCPServerSecret(ctx context.Context, ws, userID, serverID uuid.UUID, secret string) (uuid.UUID, error) {
+	ciphertext, wrapped, err := u.vault.Encrypt([]byte(secret))
+	if err != nil {
+		return uuid.Nil, err
+	}
+	ref := &domain.SecretRef{
+		ID:                  uuid.New(),
+		WorkspaceID:         ws,
+		Provider:            "mcp",
+		VaultKey:            "mcp-servers/" + serverID.String(),
+		SecretType:          "mcp_credential",
+		EncryptedCiphertext: ciphertext,
+		WrappedDataKey:      wrapped,
+		KekFingerprint:      u.vault.Fingerprint(),
+		MaskedHint:          maskHint(secret),
+		CreatedBy:           &userID,
+	}
+	if err := u.secrets.CreateSecretRef(ctx, ref); err != nil {
+		return uuid.Nil, err
+	}
+	return ref.ID, nil
+}
+
+// rotateMCPServerSecret stores a new credential: updates the existing
+// ref when present, otherwise creates one and links it to the server.
+func (u *RuntimeUseCase) rotateMCPServerSecret(ctx context.Context, srv *domain.MCPServer, secret string) error {
+	ciphertext, wrapped, err := u.vault.Encrypt([]byte(secret))
+	if err != nil {
+		return err
+	}
+	if srv.SecretRefID != nil {
+		return u.secrets.UpdateSecretValue(ctx, *srv.SecretRefID, ciphertext, wrapped, u.vault.Fingerprint(), maskHint(secret))
+	}
+	createdBy := uuid.Nil
+	if srv.CreatedBy != nil {
+		createdBy = *srv.CreatedBy
+	}
+	refID, err := u.createMCPServerSecretWithMeta(ctx, srv.WorkspaceID, createdBy, srv.ID, secret, ciphertext, wrapped)
+	if err != nil {
+		return err
+	}
+	return u.tools.SetMCPServerSecretRef(ctx, srv.WorkspaceID, srv.ID, &refID)
+}
+
+func (u *RuntimeUseCase) createMCPServerSecretWithMeta(ctx context.Context, ws, userID, serverID uuid.UUID, secret string, ciphertext, wrapped []byte) (uuid.UUID, error) {
+	ref := &domain.SecretRef{
+		ID:                  uuid.New(),
+		WorkspaceID:         ws,
+		Provider:            "mcp",
+		VaultKey:            "mcp-servers/" + serverID.String(),
+		SecretType:          "mcp_credential",
+		EncryptedCiphertext: ciphertext,
+		WrappedDataKey:      wrapped,
+		KekFingerprint:      u.vault.Fingerprint(),
+		MaskedHint:          maskHint(secret),
+		CreatedBy:           &userID,
+	}
+	if err := u.secrets.CreateSecretRef(ctx, ref); err != nil {
+		return uuid.Nil, err
+	}
+	return ref.ID, nil
+}
+
+// RotateMCPServerSecret replaces the server credential and auth settings.
+func (u *RuntimeUseCase) RotateMCPServerSecret(ctx context.Context, ws, userID, serverID uuid.UUID, secret, authMode, authHeader string) (*domain.MCPServer, error) {
+	if strings.TrimSpace(secret) == "" || u.vault == nil || u.secrets == nil {
+		return nil, domain.ErrInvalidInput
+	}
+	srv, err := u.tools.GetMCPServer(ctx, ws, serverID)
+	if err != nil {
+		return nil, err
+	}
+	if srv.ArchivedAt != nil {
+		return nil, domain.ErrNotFound
+	}
+	if serr := u.rotateMCPServerSecret(ctx, srv, secret); serr != nil {
+		return nil, serr
+	}
+	egress := map[string]any{}
+	for k, v := range srv.EgressPolicy {
+		egress[k] = v
+	}
+	applyAuthEgress(egress, authMode, authHeader)
+	if authMode == "" && authHeader == "" {
+		egress["auth_mode"] = authModeBearer
+	}
+	if err := u.tools.UpdateMCPServer(ctx, ws, serverID, nil, nil, nil, nil, nil, egress); err != nil {
+		return nil, err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &ws, ActorType: "user", ActorID: userID.String(),
+		Action: "mcp_server.secret_rotated", ResourceType: "mcp_server", ResourceID: serverID.String(),
+		Result: "success", TraceID: TraceIDFrom(ctx),
+	})
+	return u.tools.GetMCPServer(ctx, ws, serverID)
+}
+
+// mcpTargetFor builds the client target for one server, decrypting its
+// credential into auth headers when configured.
+func (u *RuntimeUseCase) mcpTargetFor(ctx context.Context, srv *domain.MCPServer) (ports.MCPTarget, error) {
+	if srv.Endpoint == nil || strings.TrimSpace(*srv.Endpoint) == "" {
+		return ports.MCPTarget{}, fmt.Errorf("endpoint kosong untuk server %s", srv.Name)
+	}
+	target := ports.MCPTarget{
+		Endpoint:  *srv.Endpoint,
+		Transport: string(srv.Transport),
+		TimeoutMs: srv.TimeoutMs,
+	}
+	if v, ok := srv.EgressPolicy["allow_local"].(bool); ok && v {
+		target.AllowPrivate = true
+	}
+	if srv.SecretRefID == nil {
+		return target, nil
+	}
+	if u.vault == nil || u.secrets == nil {
+		return ports.MCPTarget{}, fmt.Errorf("secret vault tidak tersedia")
+	}
+	ref, err := u.secrets.GetSecretRef(ctx, *srv.SecretRefID)
+	if err != nil {
+		return ports.MCPTarget{}, err
+	}
+	if ref.RevokedAt != nil {
+		return ports.MCPTarget{}, fmt.Errorf("secret server telah dicabut")
+	}
+	plain, err := u.vault.Decrypt(ref.EncryptedCiphertext, ref.WrappedDataKey)
+	if err != nil {
+		return ports.MCPTarget{}, err
+	}
+	mode := authModeBearer
+	if v, ok := srv.EgressPolicy["auth_mode"].(string); ok && v != "" {
+		mode = v
+	}
+	target.Headers = map[string]string{}
+	switch normalizeAuthMode(mode) {
+	case authModeNone:
+		// No auth header even though a secret is stored.
+	case authModeCustomHeader:
+		header := defaultAuthHeader
+		if v, ok := srv.EgressPolicy["auth_header"].(string); ok && strings.TrimSpace(v) != "" {
+			header = strings.TrimSpace(v)
+		}
+		target.Headers[header] = string(plain)
+	default:
+		target.Headers["Authorization"] = "Bearer " + string(plain)
+	}
+	return target, nil
+}
+
+func truncateProbeError(err error) string {
+	msg := strings.TrimSpace(err.Error())
+	if len(msg) > 300 {
+		msg = msg[:300]
+	}
+	return msg
+}
+
+// ProbeResult reports one probe attempt against a server.
+type ProbeResult struct {
+	OK              bool
+	LatencyMs       int64
+	ServerName      string
+	ProtocolVersion string
+	Error           string
+}
+
+// ProbeMCPServer runs an initialize handshake and records the outcome on
+// the server row: connected on success, error on failure.
+func (u *RuntimeUseCase) ProbeMCPServer(ctx context.Context, ws, userID, serverID uuid.UUID) (*domain.MCPServer, ProbeResult, error) {
+	srv, err := u.tools.GetMCPServer(ctx, ws, serverID)
+	if err != nil {
+		return nil, ProbeResult{}, err
+	}
+	if srv.ArchivedAt != nil {
+		return nil, ProbeResult{}, domain.ErrNotFound
+	}
+	now := time.Now()
+	record := func(status string, errMsg *string) (*domain.MCPServer, ProbeResult, error) {
+		_ = u.tools.RecordMCPServerProbe(ctx, ws, serverID, status, now, errMsg)
+		updated, gerr := u.tools.GetMCPServer(ctx, ws, serverID)
+		if gerr != nil {
+			return srv, ProbeResult{}, gerr
+		}
+		return updated, ProbeResult{}, nil
+	}
+	if u.mcpClient == nil {
+		msg := "klien MCP belum terpasang di server"
+		updated, _, rerr := record(string(domain.MCPServerError), &msg)
+		return updated, ProbeResult{OK: false, Error: msg}, rerr
+	}
+	target, terr := u.mcpTargetFor(ctx, srv)
+	if terr != nil {
+		msg := truncateProbeError(terr)
+		updated, _, rerr := record(string(domain.MCPServerError), &msg)
+		return updated, ProbeResult{OK: false, Error: msg}, rerr
+	}
+	res, perr := u.mcpClient.Probe(ctx, target)
+	if perr != nil {
+		msg := truncateProbeError(perr)
+		updated, _, rerr := record(string(domain.MCPServerError), &msg)
+		if rerr != nil {
+			return updated, ProbeResult{OK: false, Error: msg}, rerr
+		}
+		return updated, ProbeResult{OK: false, Error: msg}, nil
+	}
+	updated, _, rerr := record(string(domain.MCPServerConnected), nil)
+	if rerr != nil {
+		return updated, ProbeResult{}, rerr
+	}
+	return updated, ProbeResult{
+		OK: true, LatencyMs: res.LatencyMs,
+		ServerName: res.ServerName, ProtocolVersion: res.ProtocolVersion,
+	}, nil
+}
+
+// DiscoveredChange describes one catalog tool whose discovered metadata
+// differs from the stored row.
+type DiscoveredChange struct {
+	ToolName string   `json:"tool_name"`
+	Fields   []string `json:"fields"`
+}
+
+// DiscoveryPreview diffs a fresh tools/list against the stored catalog.
+type DiscoveryPreview struct {
+	New      []ports.DiscoveredTool
+	Changed  []DiscoveredChange
+	Removed  []string
+	DiscoveredAt time.Time
+}
+
+// suggestRisk heuristically proposes a risk level for a discovered tool.
+// Dangerous-sounding names get high; everything else defaults to medium.
+func suggestRisk(name, description string) string {
+	text := strings.ToLower(name + " " + description)
+	for _, kw := range []string{"delete", "remove", "drop", "purge", "publish", "send", "post", "execute"} {
+		if strings.Contains(text, kw) {
+			return "high"
+		}
+	}
+	return "medium"
+}
+
+func schemaEqual(a, b map[string]any) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// DiscoverMCPServer lists tools on the external server and diffs them
+// against the stored catalog. It writes nothing.
+func (u *RuntimeUseCase) DiscoverMCPServer(ctx context.Context, ws, userID, serverID uuid.UUID) (DiscoveryPreview, error) {
+	srv, err := u.tools.GetMCPServer(ctx, ws, serverID)
+	if err != nil {
+		return DiscoveryPreview{}, err
+	}
+	if srv.ArchivedAt != nil {
+		return DiscoveryPreview{}, domain.ErrNotFound
+	}
+	if u.mcpClient == nil {
+		return DiscoveryPreview{}, ErrMCPClientUnavailable
+	}
+	target, terr := u.mcpTargetFor(ctx, srv)
+	if terr != nil {
+		return DiscoveryPreview{}, terr
+	}
+	discovered, err := u.mcpClient.ListTools(ctx, target)
+	if err != nil {
+		return DiscoveryPreview{}, err
+	}
+	existing, err := u.tools.ListMCPTools(ctx, ws, serverID)
+	if err != nil {
+		return DiscoveryPreview{}, err
+	}
+	byName := map[string]domain.MCPTool{}
+	for _, t := range existing {
+		byName[t.ToolName] = t
+	}
+	seen := map[string]bool{}
+	preview := DiscoveryPreview{DiscoveredAt: time.Now()}
+	for _, d := range discovered {
+		seen[d.Name] = true
+		cur, ok := byName[d.Name]
+		if !ok {
+			preview.New = append(preview.New, d)
+			continue
+		}
+		var fields []string
+		curDesc := ""
+		if cur.Description != nil {
+			curDesc = *cur.Description
+		}
+		if curDesc != d.Description {
+			fields = append(fields, "description")
+		}
+		if !schemaEqual(cur.InputSchema, d.InputSchema) {
+			fields = append(fields, "input_schema")
+		}
+		if !schemaEqual(cur.OutputSchema, d.OutputSchema) {
+			fields = append(fields, "output_schema")
+		}
+		if len(fields) > 0 {
+			preview.Changed = append(preview.Changed, DiscoveredChange{ToolName: d.Name, Fields: fields})
+		}
+	}
+	for name := range byName {
+		if !seen[name] {
+			preview.Removed = append(preview.Removed, name)
+		}
+	}
+	return preview, nil
+}
+
+// ApplyDiscoveryResult imports selected discovered tools: new names are
+// created disabled; existing names get refreshed description/schemas
+// while enabled/risk stay untouched. Removed tools are never deleted.
+func (u *RuntimeUseCase) ApplyDiscoveryResult(ctx context.Context, ws, userID, serverID uuid.UUID, selections []DiscoverApplySelection) (created, updated int, err error) {
+	srv, gerr := u.tools.GetMCPServer(ctx, ws, serverID)
+	if gerr != nil {
+		return 0, 0, gerr
+	}
+	if srv.ArchivedAt != nil {
+		return 0, 0, domain.ErrNotFound
+	}
+	if u.mcpClient == nil {
+		return 0, 0, ErrMCPClientUnavailable
+	}
+	target, terr := u.mcpTargetFor(ctx, srv)
+	if terr != nil {
+		return 0, 0, terr
+	}
+	discovered, err := u.mcpClient.ListTools(ctx, target)
+	if err != nil {
+		return 0, 0, err
+	}
+	byName := map[string]ports.DiscoveredTool{}
+	for _, d := range discovered {
+		byName[d.Name] = d
+	}
+	existing, err := u.tools.ListMCPTools(ctx, ws, serverID)
+	if err != nil {
+		return 0, 0, err
+	}
+	catalog := map[string]domain.MCPTool{}
+	for _, t := range existing {
+		catalog[t.ToolName] = t
+	}
+	for _, sel := range selections {
+		d, ok := byName[sel.ToolName]
+		if !ok {
+			continue
+		}
+		if cur, exists := catalog[sel.ToolName]; exists {
+			desc := d.Description
+			if uerr := u.tools.UpdateMCPToolSchemas(ctx, ws, cur.ID, &desc, d.InputSchema, d.OutputSchema); uerr != nil {
+				return created, updated, uerr
+			}
+			updated++
+			continue
+		}
+		risk := sel.RiskLevel
+		if risk == "" {
+			risk = suggestRisk(d.Name, d.Description)
+		}
+		if _, ok := riskLevels[risk]; !ok {
+			risk = "medium"
+		}
+		tool := &domain.MCPTool{
+			ID:           uuid.New(),
+			WorkspaceID:  ws,
+			ServerID:     serverID,
+			ToolName:     d.Name,
+			Description:  nilIfEmpty(d.Description),
+			InputSchema:  d.InputSchema,
+			OutputSchema: d.OutputSchema,
+			Enabled:      false,
+			RiskLevel:    domain.RiskLevel(risk),
+		}
+		if cerr := u.tools.CreateMCPTool(ctx, tool); cerr != nil {
+			return created, updated, cerr
+		}
+		created++
+	}
+	if created > 0 || updated > 0 {
+		u.audit.Record(ctx, &ports.AuditEvent{
+			WorkspaceID: &ws, ActorType: "user", ActorID: userID.String(),
+			Action: "mcp_server.discovered", ResourceType: "mcp_server", ResourceID: serverID.String(),
+			Result: "success", TraceID: TraceIDFrom(ctx),
+			Metadata: map[string]any{"created": created, "updated": updated},
+		})
+	}
+	return created, updated, nil
+}
+
+// DiscoverApplySelection is one tool chosen in the discovery modal.
+type DiscoverApplySelection struct {
+	ToolName  string
+	RiskLevel string
+}
+
+var riskLevels = map[string]bool{
+	"low": true, "medium": true, "high": true, "critical": true,
+}
+
+// ToolTestResult is the outcome of one manual test call.
+type ToolTestResult struct {
+	Status       string
+	Output       map[string]any
+	ErrorCode    string
+	ErrorMessage string
+	DurationMs   int64
+	InvocationID uuid.UUID
+	FieldErrors  []ToolFieldError
+}
+
+// TestMCPTool executes one catalog tool directly against its server for
+// the detail-page sandbox. High/critical tools require confirm=true.
+// Calls are recorded as manual invocations (agent_id null) so the logs
+// stay honest.
+func (u *RuntimeUseCase) TestMCPTool(ctx context.Context, ws, userID, serverID, toolID uuid.UUID, arguments map[string]any, confirm bool) (ToolTestResult, error) {
+	srv, err := u.tools.GetMCPServer(ctx, ws, serverID)
+	if err != nil {
+		return ToolTestResult{}, err
+	}
+	if srv.ArchivedAt != nil {
+		return ToolTestResult{}, domain.ErrNotFound
+	}
+	tool, err := u.tools.GetMCPTool(ctx, ws, toolID)
+	if err != nil {
+		return ToolTestResult{}, err
+	}
+	if tool.ServerID != serverID {
+		return ToolTestResult{}, domain.ErrNotFound
+	}
+	if (tool.RiskLevel == domain.RiskHigh || tool.RiskLevel == domain.RiskCritical) && !confirm {
+		return ToolTestResult{}, ErrTestConfirmationRequired
+	}
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	if fieldErrs := ValidateToolArguments(arguments, tool.InputSchema); len(fieldErrs) > 0 {
+		return ToolTestResult{Status: "denied", ErrorCode: "schema_invalid", FieldErrors: fieldErrs}, nil
+	}
+	if u.mcpClient == nil {
+		return ToolTestResult{}, ErrMCPClientUnavailable
+	}
+	target, terr := u.mcpTargetFor(ctx, srv)
+	if terr != nil {
+		return ToolTestResult{}, terr
+	}
+
+	traceID, _ := uuid.Parse(TraceIDFrom(ctx))
+	inv := &domain.ToolInvocation{
+		ID:            uuid.New(),
+		WorkspaceID:   ws,
+		AgentID:       nil,
+		ToolID:        &toolID,
+		ToolName:      tool.ToolName,
+		ToolCallID:    "test:" + uuid.NewString(),
+		Status:        domain.InvocationRunning,
+		InputRedacted: redactMap(arguments),
+		TraceID:       traceID,
+	}
+	if err := u.tools.CreateToolInvocation(ctx, inv); err != nil {
+		return ToolTestResult{}, err
+	}
+	started := time.Now()
+	out, callErr := u.mcpClient.CallTool(ctx, target, tool.ToolName, arguments)
+	durationMs := time.Since(started).Milliseconds()
+	res := ToolTestResult{DurationMs: durationMs, InvocationID: inv.ID}
+	if callErr != nil {
+		code := "tool_error"
+		status := domain.InvocationFailed
+		if strings.Contains(callErr.Error(), "egress_blocked") {
+			code = "egress_blocked"
+			status = domain.InvocationDenied
+		}
+		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, status, nil, &code, nil, nil, &durationMs)
+		res.Status = string(status)
+		res.ErrorCode = code
+		res.ErrorMessage = truncateProbeError(callErr)
+		return res, nil
+	}
+	redacted := redactMap(out)
+	capped := capTestOutput(redacted)
+	if err := u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationSucceeded, capped, nil, nil, nil, &durationMs); err != nil {
+		return ToolTestResult{}, err
+	}
+	res.Status = string(domain.InvocationSucceeded)
+	res.Output = capped
+	return res, nil
+}
+
+func capTestOutput(out map[string]any) map[string]any {
+	if out == nil {
+		return map[string]any{}
+	}
+	encoded, err := jsonLen(out)
+	if err != nil || encoded <= defaultMaxToolOutputBytes {
+		return out
+	}
+	preview := fmt.Sprintf("%v", out)
+	if len(preview) > 1000 {
+		preview = preview[:1000]
+	}
+	return map[string]any{"_truncated": true, "preview": preview}
+}
+
+func jsonLen(v any) (int, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// executeViaMCPClient runs one approved catalog tool call against its
+// external MCP server. In-process handlers (tests) take precedence in
+// the gateway; this is the production execution path.
+func (u *RuntimeUseCase) executeViaMCPClient(ctx context.Context, ws uuid.UUID, inv *domain.ToolInvocation, tc ports.ToolCallRequest) (map[string]any, error) {
+	if inv.ToolID == nil {
+		return nil, fmt.Errorf("tool invocation tanpa tool_id")
+	}
+	tool, err := u.tools.GetMCPTool(ctx, ws, *inv.ToolID)
+	if err != nil {
+		return nil, err
+	}
+	srv, err := u.tools.GetMCPServer(ctx, ws, tool.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	target, terr := u.mcpTargetFor(ctx, srv)
+	if terr != nil {
+		return nil, terr
+	}
+	return u.mcpClient.CallTool(ctx, target, tool.ToolName, tc.Arguments)
+}
+
+// ListMCPToolBindings returns every agent-version binding for one tool.
+func (u *RuntimeUseCase) ListMCPToolBindings(ctx context.Context, ws, toolID uuid.UUID) ([]domain.ToolBindingInfo, error) {
+	if _, err := u.tools.GetMCPTool(ctx, ws, toolID); err != nil {
+		return nil, err
+	}
+	return u.tools.ListToolBindings(ctx, ws, toolID)
+}
+

@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -33,6 +34,8 @@ type ToolPolicyRepository interface {
 	ListMCPServersPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPServer], error)
 	UpdateMCPServer(ctx context.Context, workspaceID, id uuid.UUID, name, transport, endpoint, status *string, timeoutMs *int, egressPolicy map[string]any) error
 	ArchiveMCPServer(ctx context.Context, workspaceID, id uuid.UUID) error
+	SetMCPServerSecretRef(ctx context.Context, workspaceID, id uuid.UUID, secretRefID *uuid.UUID) error
+	RecordMCPServerProbe(ctx context.Context, workspaceID, id uuid.UUID, status string, at time.Time, errMsg *string) error
 
 	CreateMCPTool(ctx context.Context, t *domain.MCPTool) error
 	GetMCPTool(ctx context.Context, workspaceID, id uuid.UUID) (*domain.MCPTool, error)
@@ -40,6 +43,8 @@ type ToolPolicyRepository interface {
 	ListMCPToolsPaged(ctx context.Context, workspaceID, serverID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPTool], error)
 	ListMCPToolsByName(ctx context.Context, workspaceID uuid.UUID, toolName string) ([]domain.MCPTool, error)
 	UpdateMCPTool(ctx context.Context, workspaceID, id uuid.UUID, enabled *bool, riskLevel, description *string) error
+	UpdateMCPToolSchemas(ctx context.Context, workspaceID, id uuid.UUID, description *string, inputSchema, outputSchema map[string]any) error
+	ListToolBindings(ctx context.Context, workspaceID, toolID uuid.UUID) ([]domain.ToolBindingInfo, error)
 
 	SetVersionTools(ctx context.Context, workspaceID, versionID uuid.UUID, bindings []domain.AgentToolBinding) error
 	ListVersionTools(ctx context.Context, workspaceID, versionID uuid.UUID) ([]domain.AgentToolBinding, error)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/filestore"
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/mcpclient"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/postgres"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/mock"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/muse"
@@ -90,6 +91,8 @@ func run() error {
 		return fmt.Errorf("FILE_STORAGE_BACKEND %q tidak dikenal (pakai local atau r2)", cfg.FileStorageBackend)
 	}
 	runtimeSvc.SetThreadBindingDisabled(os.Getenv("MUSE_THREAD_BINDING") == "0")
+	runtimeSvc.SetSecretVault(vaultAdapter, store)
+	runtimeSvc.SetMCPClient(mcpclient.New())
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 
 	// Durable in-process worker: claims runs under lease, recovers after

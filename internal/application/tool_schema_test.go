@@ -1,0 +1,68 @@
+package application
+
+import (
+	"testing"
+)
+
+func TestValidateToolArguments(t *testing.T) {
+	schema := map[string]any{
+		"type":     "object",
+		"required": []any{"text", "count"},
+		"properties": map[string]any{
+			"text":  map[string]any{"type": "string", "maxLength": float64(5)},
+			"count": map[string]any{"type": "integer", "minimum": float64(1), "maximum": float64(10)},
+			"flag":  map[string]any{"type": "boolean"},
+			"mode":  map[string]any{"type": "string", "enum": []any{"a", "b"}},
+			"tags":  map[string]any{"type": "array", "maxItems": float64(2)},
+			"meta": map[string]any{
+				"type":     "object",
+				"required": []any{"region"},
+				"properties": map[string]any{
+					"region": map[string]any{"type": "string"},
+				},
+			},
+		},
+	}
+
+	ok := map[string]any{"text": "halo", "count": float64(3), "flag": true, "mode": "a", "tags": []any{"x"}}
+	if errs := ValidateToolArguments(ok, schema); len(errs) != 0 {
+		t.Fatalf("valid args rejected: %v", errs)
+	}
+
+	cases := []struct {
+		name string
+		args map[string]any
+		want string // field expected to fail
+	}{
+		{"missing required", map[string]any{"count": float64(1)}, "text"},
+		{"empty required string", map[string]any{"text": "  ", "count": float64(1)}, "text"},
+		{"wrong string type", map[string]any{"text": float64(1), "count": float64(1)}, "text"},
+		{"too long", map[string]any{"text": "terlalu panjang", "count": float64(1)}, "text"},
+		{"below minimum", map[string]any{"text": "ok", "count": float64(0)}, "count"},
+		{"above maximum", map[string]any{"text": "ok", "count": float64(99)}, "count"},
+		{"non integer", map[string]any{"text": "ok", "count": 1.5}, "count"},
+		{"wrong bool type", map[string]any{"text": "ok", "count": float64(1), "flag": "yes"}, "flag"},
+		{"enum violation", map[string]any{"text": "ok", "count": float64(1), "mode": "z"}, "mode"},
+		{"too many items", map[string]any{"text": "ok", "count": float64(1), "tags": []any{"a", "b", "c"}}, "tags"},
+		{"nested required", map[string]any{"text": "ok", "count": float64(1), "meta": map[string]any{}}, "meta.region"},
+	}
+	for _, tc := range cases {
+		errs := ValidateToolArguments(tc.args, schema)
+		found := false
+		for _, e := range errs {
+			if e.Field == tc.want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: errs=%v, want field %q to fail", tc.name, errs, tc.want)
+		}
+	}
+
+	if errs := ValidateToolArguments(map[string]any{"anything": true}, nil); len(errs) != 0 {
+		t.Fatalf("empty schema must pass everything, got %v", errs)
+	}
+	if errs := ValidateToolArguments(map[string]any{"anything": true}, map[string]any{}); len(errs) != 0 {
+		t.Fatalf("empty schema map must pass everything, got %v", errs)
+	}
+}

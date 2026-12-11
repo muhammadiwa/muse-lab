@@ -125,6 +125,12 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Get("/mcp/servers/{serverId}/tools", s.handleListMCPTools)
 			protected.Post("/mcp/servers/{serverId}/tools", s.handleCreateMCPTool)
 			protected.Patch("/mcp/tools/{toolId}", s.handleUpdateMCPTool)
+			protected.Post("/mcp/servers/{serverId}/probe", s.handleProbeMCPServer)
+			protected.Post("/mcp/servers/{serverId}/discover", s.handleDiscoverMCPServer)
+			protected.Post("/mcp/servers/{serverId}/discover/apply", s.handleApplyDiscovery)
+			protected.Put("/mcp/servers/{serverId}/secret", s.handleRotateMCPSecret)
+			protected.Post("/mcp/servers/{serverId}/tools/{toolId}/test", s.handleTestMCPTool)
+			protected.Get("/mcp/tools/{toolId}/bindings", s.handleListToolBindings)
 			protected.Get("/mcp/invocations", s.handleListInvocations)
 			protected.Put("/agents/{agentId}/tools", s.handleSetAgentTools)
 

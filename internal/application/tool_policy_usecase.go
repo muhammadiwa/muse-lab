@@ -22,6 +22,10 @@ type CreateMCPServerInput struct {
 	Endpoint     string
 	TimeoutMs    int
 	EgressPolicy map[string]any
+	// Secret is write-only credential material encrypted into the vault.
+	Secret     string
+	AuthMode   string
+	AuthHeader string
 }
 
 func (u *RuntimeUseCase) CreateMCPServer(ctx context.Context, in CreateMCPServerInput) (*domain.MCPServer, error) {
@@ -37,6 +41,7 @@ func (u *RuntimeUseCase) CreateMCPServer(ctx context.Context, in CreateMCPServer
 	if egress == nil {
 		egress = map[string]any{}
 	}
+	applyAuthEgress(egress, in.AuthMode, in.AuthHeader)
 	srv := &domain.MCPServer{
 		ID:           uuid.New(),
 		WorkspaceID:  in.WorkspaceID,
@@ -48,7 +53,20 @@ func (u *RuntimeUseCase) CreateMCPServer(ctx context.Context, in CreateMCPServer
 		EgressPolicy: egress,
 		CreatedBy:    &in.UserID,
 	}
+	if strings.TrimSpace(in.Secret) != "" {
+		if u.vault == nil || u.secrets == nil {
+			return nil, domain.ErrInvalidInput
+		}
+		refID, serr := u.createMCPServerSecret(ctx, in.WorkspaceID, in.UserID, srv.ID, in.Secret)
+		if serr != nil {
+			return nil, serr
+		}
+		srv.SecretRefID = &refID
+	}
 	if err := u.tools.CreateMCPServer(ctx, srv); err != nil {
+		if srv.SecretRefID != nil && u.secrets != nil {
+			_ = u.secrets.RevokeSecretRef(ctx, *srv.SecretRefID)
+		}
 		return nil, err
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
@@ -82,6 +100,10 @@ type UpdateMCPServerInput struct {
 	Status       *string
 	TimeoutMs    *int
 	EgressPolicy map[string]any
+	// Secret, when non-nil and non-empty, rotates the server credential.
+	Secret     *string
+	AuthMode   *string
+	AuthHeader *string
 }
 
 func (u *RuntimeUseCase) UpdateMCPServer(ctx context.Context, in UpdateMCPServerInput) (*domain.MCPServer, error) {
@@ -107,8 +129,48 @@ func (u *RuntimeUseCase) UpdateMCPServer(ctx context.Context, in UpdateMCPServer
 		}
 		in.Name = &name
 	}
-	if err := u.tools.UpdateMCPServer(ctx, in.WorkspaceID, in.ServerID, in.Name, in.Transport, in.Endpoint, in.Status, in.TimeoutMs, in.EgressPolicy); err != nil {
+	current, cerr := u.tools.GetMCPServer(ctx, in.WorkspaceID, in.ServerID)
+	if cerr != nil {
+		return nil, cerr
+	}
+	egress := in.EgressPolicy
+	if egress == nil && (in.AuthMode != nil || in.AuthHeader != nil) {
+		egress = map[string]any{}
+		for k, v := range current.EgressPolicy {
+			egress[k] = v
+		}
+	}
+	if egress != nil {
+		if in.AuthMode == nil {
+			if v, ok := current.EgressPolicy["auth_mode"]; ok {
+				egress["auth_mode"] = v
+			}
+		}
+		if in.AuthHeader == nil {
+			if v, ok := current.EgressPolicy["auth_header"]; ok {
+				egress["auth_header"] = v
+			}
+		}
+		mode := ""
+		if in.AuthMode != nil {
+			mode = *in.AuthMode
+		}
+		header := ""
+		if in.AuthHeader != nil {
+			header = *in.AuthHeader
+		}
+		applyAuthEgress(egress, mode, header)
+	}
+	if err := u.tools.UpdateMCPServer(ctx, in.WorkspaceID, in.ServerID, in.Name, in.Transport, in.Endpoint, in.Status, in.TimeoutMs, egress); err != nil {
 		return nil, err
+	}
+	if in.Secret != nil && strings.TrimSpace(*in.Secret) != "" {
+		if u.vault == nil || u.secrets == nil {
+			return nil, domain.ErrInvalidInput
+		}
+		if serr := u.rotateMCPServerSecret(ctx, current, *in.Secret); serr != nil {
+			return nil, serr
+		}
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &in.WorkspaceID,

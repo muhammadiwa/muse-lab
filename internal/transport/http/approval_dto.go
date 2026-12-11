@@ -53,6 +53,10 @@ type mcpServerRequest struct {
 	Endpoint     string         `json:"endpoint,omitempty"`
 	TimeoutMs    int            `json:"timeout_ms,omitempty"`
 	EgressPolicy map[string]any `json:"egress_policy,omitempty"`
+	// Secret is write-only: encrypted into the vault, never returned.
+	Secret      string `json:"secret,omitempty"`
+	AuthMode    string `json:"auth_mode,omitempty"`
+	AuthHeader  string `json:"auth_header,omitempty"`
 }
 
 type updateMCPServerRequest struct {
@@ -62,6 +66,29 @@ type updateMCPServerRequest struct {
 	Status       *string        `json:"status,omitempty"`
 	TimeoutMs    *int           `json:"timeout_ms,omitempty"`
 	EgressPolicy map[string]any `json:"egress_policy,omitempty"`
+	Secret       *string        `json:"secret,omitempty"`
+	AuthMode     *string        `json:"auth_mode,omitempty"`
+	AuthHeader   *string        `json:"auth_header,omitempty"`
+}
+
+type rotateSecretRequest struct {
+	Secret     string `json:"secret"`
+	AuthMode   string `json:"auth_mode,omitempty"`
+	AuthHeader string `json:"auth_header,omitempty"`
+}
+
+type testToolRequest struct {
+	Arguments map[string]any `json:"arguments,omitempty"`
+	Confirm   bool           `json:"confirm,omitempty"`
+}
+
+type discoverApplyRequest struct {
+	Tools []discoverApplyTool `json:"tools"`
+}
+
+type discoverApplyTool struct {
+	ToolName   string `json:"tool_name"`
+	RiskLevel  string `json:"risk_level,omitempty"`
 }
 
 type mcpServerResponse struct {
@@ -69,19 +96,25 @@ type mcpServerResponse struct {
 	WorkspaceID  uuid.UUID              `json:"workspace_id"`
 	Name         string                 `json:"name"`
 	Transport    domain.MCPTransport    `json:"transport"`
-	Endpoint     *string                `json:"endpoint,omitempty"`
-	Status       domain.MCPServerStatus `json:"status"`
-	TimeoutMs    int                    `json:"timeout_ms"`
-	EgressPolicy map[string]any         `json:"egress_policy"`
-	CreatedAt    time.Time              `json:"created_at"`
-	UpdatedAt    time.Time              `json:"updated_at"`
+	Endpoint      *string                `json:"endpoint,omitempty"`
+	SecretRefID   *uuid.UUID             `json:"secret_ref_id,omitempty"`
+	HasSecret     bool                   `json:"has_secret"`
+	Status        domain.MCPServerStatus `json:"status"`
+	TimeoutMs     int                    `json:"timeout_ms"`
+	EgressPolicy  map[string]any         `json:"egress_policy"`
+	LastProbeAt   *time.Time             `json:"last_probe_at,omitempty"`
+	LastProbeError *string               `json:"last_probe_error,omitempty"`
+	CreatedAt     time.Time              `json:"created_at"`
+	UpdatedAt     time.Time              `json:"updated_at"`
 }
 
 func toMCPServerResponse(s *domain.MCPServer) mcpServerResponse {
 	return mcpServerResponse{
 		ID: s.ID, WorkspaceID: s.WorkspaceID, Name: s.Name, Transport: s.Transport,
-		Endpoint: s.Endpoint, Status: s.Status, TimeoutMs: s.TimeoutMs,
-		EgressPolicy: s.EgressPolicy, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
+		Endpoint: s.Endpoint, SecretRefID: s.SecretRefID, HasSecret: s.SecretRefID != nil,
+		Status: s.Status, TimeoutMs: s.TimeoutMs,
+		EgressPolicy: s.EgressPolicy, LastProbeAt: s.LastProbeAt, LastProbeError: s.LastProbeError,
+		CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
 	}
 }
 
@@ -105,6 +138,8 @@ type mcpToolResponse struct {
 	ServerID    uuid.UUID        `json:"server_id"`
 	ToolName    string           `json:"tool_name"`
 	Description *string          `json:"description,omitempty"`
+	InputSchema  map[string]any     `json:"input_schema,omitempty"`
+	OutputSchema map[string]any     `json:"output_schema,omitempty"`
 	Enabled     bool             `json:"enabled"`
 	RiskLevel   domain.RiskLevel `json:"risk_level"`
 	CreatedAt   time.Time        `json:"created_at"`
@@ -114,7 +149,8 @@ type mcpToolResponse struct {
 func toMCPToolResponse(t *domain.MCPTool) mcpToolResponse {
 	return mcpToolResponse{
 		ID: t.ID, WorkspaceID: t.WorkspaceID, ServerID: t.ServerID, ToolName: t.ToolName,
-		Description: t.Description, Enabled: t.Enabled, RiskLevel: t.RiskLevel,
+		Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema,
+		Enabled: t.Enabled, RiskLevel: t.RiskLevel,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }
@@ -151,7 +187,7 @@ func toToolBindingResponses(in []domain.AgentToolBinding) []toolBindingResponse 
 type toolInvocationResponse struct {
 	ID             uuid.UUID                   `json:"id"`
 	RunID          *uuid.UUID                  `json:"run_id,omitempty"`
-	AgentID        uuid.UUID                   `json:"agent_id"`
+	AgentID        *uuid.UUID                  `json:"agent_id"`
 	ToolID         *uuid.UUID                  `json:"tool_id,omitempty"`
 	ToolName       string                      `json:"tool_name"`
 	ToolCallID     string                      `json:"tool_call_id"`

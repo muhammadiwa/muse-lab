@@ -1,0 +1,353 @@
+// Package mcpclient talks JSON-RPC to external MCP servers over
+// Streamable HTTP. It implements ports.MCPClient: initialize handshake
+// for probe, tools/list for discovery, and tools/call for execution.
+// Private/loopback targets are refused unless the caller explicitly
+// allows them, mirroring the gateway egress policy.
+package mcpclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/muse-lab/muse-creative-lab/internal/ports"
+)
+
+var (
+	ErrEgressBlocked        = errors.New("egress_blocked: target privat ditolak")
+	ErrUnsupportedTransport = errors.New("transport_tidak_didukung: klien MCP hanya mendukung streamable_http/http")
+	ErrInvalidEndpoint      = errors.New("endpoint_tidak_valid")
+)
+
+const (
+	protocolVersion = "2025-03-26"
+	maxResponseBytes = 4 << 20
+	defaultTimeout   = 15 * time.Second
+)
+
+type Client struct {
+	HTTP *http.Client
+}
+
+func New() *Client {
+	return &Client{HTTP: &http.Client{}}
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return http.DefaultClient
+}
+
+func timeoutFor(target ports.MCPTarget) time.Duration {
+	if target.TimeoutMs > 0 {
+		return time.Duration(target.TimeoutMs) * time.Millisecond
+	}
+	return defaultTimeout
+}
+
+func (c *Client) Probe(ctx context.Context, target ports.MCPTarget) (ports.ProbeResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeoutFor(target))
+	defer cancel()
+	started := time.Now()
+	result, _, err := c.initialize(ctx, target)
+	if err != nil {
+		return ports.ProbeResult{}, err
+	}
+	pr := ports.ProbeResult{LatencyMs: time.Since(started).Milliseconds()}
+	if result != nil {
+		if pv, ok := result["protocolVersion"].(string); ok {
+			pr.ProtocolVersion = pv
+		}
+		if info, ok := result["serverInfo"].(map[string]any); ok {
+			if name, ok := info["name"].(string); ok {
+				pr.ServerName = name
+			}
+		}
+	}
+	return pr, nil
+}
+
+func (c *Client) ListTools(ctx context.Context, target ports.MCPTarget) ([]ports.DiscoveredTool, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeoutFor(target))
+	defer cancel()
+	sessionID, err := c.handshake(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	result, _, err := c.call(ctx, target, "tools/list", map[string]any{}, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	rawTools, _ := result["tools"].([]any)
+	out := make([]ports.DiscoveredTool, 0, len(rawTools))
+	for _, raw := range rawTools {
+		m, _ := raw.(map[string]any)
+		if m == nil {
+			continue
+		}
+		name, _ := m["name"].(string)
+		if name == "" {
+			continue
+		}
+		t := ports.DiscoveredTool{Name: name}
+		if d, ok := m["description"].(string); ok {
+			t.Description = d
+		}
+		if s, ok := m["inputSchema"].(map[string]any); ok {
+			t.InputSchema = s
+		}
+		if s, ok := m["outputSchema"].(map[string]any); ok {
+			t.OutputSchema = s
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (c *Client) CallTool(ctx context.Context, target ports.MCPTarget, toolName string, arguments map[string]any) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeoutFor(target))
+	defer cancel()
+	sessionID, err := c.handshake(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	result, _, err := c.call(ctx, target, "tools/call", map[string]any{
+		"name":      toolName,
+		"arguments": arguments,
+	}, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if isErr, _ := result["isError"].(bool); isErr {
+		return nil, fmt.Errorf("mcp_tool_error: %s", extractText(result))
+	}
+	if structured, ok := result["structuredContent"].(map[string]any); ok && structured != nil {
+		return structured, nil
+	}
+	out := map[string]any{}
+	if content, ok := result["content"]; ok {
+		out["content"] = content
+	}
+	if text := extractText(result); text != "" {
+		out["text"] = text
+	}
+	if len(out) == 0 {
+		return result, nil
+	}
+	return out, nil
+}
+
+func extractText(result map[string]any) string {
+	content, _ := result["content"].([]any)
+	var parts []string
+	for _, raw := range content {
+		m, _ := raw.(map[string]any)
+		if m == nil {
+			continue
+		}
+		if txt, ok := m["text"].(string); ok && txt != "" {
+			parts = append(parts, txt)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// handshake runs initialize + notifications/initialized and returns the
+// session id assigned by the server, if any.
+func (c *Client) handshake(ctx context.Context, target ports.MCPTarget) (string, error) {
+	_, sessionID, err := c.initialize(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	_ = c.notify(ctx, target, "notifications/initialized", sessionID)
+	return sessionID, nil
+}
+
+func (c *Client) initialize(ctx context.Context, target ports.MCPTarget) (map[string]any, string, error) {
+	result, sessionID, err := c.call(ctx, target, "initialize", map[string]any{
+		"protocolVersion": protocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "muse-creative-lab", "version": "1.0"},
+	}, "")
+	return result, sessionID, err
+}
+
+func (c *Client) notify(ctx context.Context, target ports.MCPTarget, method, sessionID string) error {
+	ep, err := c.endpointURL(ctx, target)
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	c.setHeaders(req, target, sessionID)
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	return nil
+}
+
+func (c *Client) call(ctx context.Context, target ports.MCPTarget, method string, params map[string]any, sessionID string) (map[string]any, string, error) {
+	ep, err := c.endpointURL(ctx, target)
+	if err != nil {
+		return nil, "", err
+	}
+	payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(body))
+	if err != nil {
+		return nil, "", err
+	}
+	c.setHeaders(req, target, sessionID)
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("mcp_request_failed: %w", err)
+	}
+	defer resp.Body.Close()
+	newSession := resp.Header.Get("Mcp-Session-Id")
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return nil, newSession, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, newSession, fmt.Errorf("mcp_http_%d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	parsed, ok := parseRPCResponse(raw, resp.Header.Get("Content-Type"))
+	if !ok {
+		return nil, newSession, fmt.Errorf("mcp_response_invalid: bukan respons JSON-RPC")
+	}
+	if rpcErr, has := parsed["error"]; has && rpcErr != nil {
+		msg := "rpc error"
+		if em, ok := rpcErr.(map[string]any); ok {
+			if m, ok := em["message"].(string); ok && m != "" {
+				msg = m
+			}
+		}
+		return nil, newSession, fmt.Errorf("mcp_rpc_error: %s", truncate(msg, 300))
+	}
+	result, _ := parsed["result"].(map[string]any)
+	if result == nil {
+		result = map[string]any{}
+	}
+	return result, newSession, nil
+}
+
+func (c *Client) setHeaders(req *http.Request, target ports.MCPTarget, sessionID string) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range target.Headers {
+		req.Header.Set(k, v)
+	}
+	if sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", sessionID)
+	}
+}
+
+// endpointURL validates scheme and transport, then applies the egress
+// guard against the resolved target addresses.
+func (c *Client) endpointURL(ctx context.Context, target ports.MCPTarget) (string, error) {
+	transport := strings.ToLower(strings.TrimSpace(target.Transport))
+	if transport != "" && transport != "streamable_http" && transport != "http" {
+		return "", fmt.Errorf("%w: %s", ErrUnsupportedTransport, target.Transport)
+	}
+	ep := strings.TrimSpace(target.Endpoint)
+	if ep == "" {
+		return "", fmt.Errorf("%w: endpoint kosong", ErrInvalidEndpoint)
+	}
+	u, err := url.Parse(ep)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("%w: %s", ErrInvalidEndpoint, truncate(ep, 80))
+	}
+	if err := guardEgress(ctx, u.Hostname(), target.AllowPrivate); err != nil {
+		return "", err
+	}
+	return ep, nil
+}
+
+func guardEgress(ctx context.Context, host string, allowPrivate bool) error {
+	if allowPrivate {
+		return nil
+	}
+	if strings.EqualFold(host, "localhost") {
+		return fmt.Errorf("%w: localhost", ErrEgressBlocked)
+	}
+	var addrs []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{ip}
+	} else {
+		resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return fmt.Errorf("mcp_dns_failed: %w", err)
+		}
+		for _, r := range resolved {
+			if a, ok := netipxFromAddr(r.IP); ok {
+				addrs = append(addrs, a)
+			}
+		}
+	}
+	for _, a := range addrs {
+		if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+			return fmt.Errorf("%w: %s", ErrEgressBlocked, a.String())
+		}
+	}
+	return nil
+}
+
+func netipxFromAddr(ip net.IP) (netip.Addr, bool) {
+	return netip.AddrFromSlice(ip)
+}
+
+func parseRPCResponse(raw []byte, contentType string) (map[string]any, bool) {
+	if strings.Contains(contentType, "text/event-stream") {
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			var m map[string]any
+			if err := json.Unmarshal([]byte(data), &m); err == nil && m != nil {
+				if _, hasID := m["id"]; hasID {
+					return m, true
+				}
+			}
+		}
+		return nil, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		// Some servers stream SSE without a proper content type.
+		if strings.Contains(string(raw), "data:") {
+			return parseRPCResponse(raw, "text/event-stream")
+		}
+		return nil, false
+	}
+	return m, true
+}
+
+func truncate(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}

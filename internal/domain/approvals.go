@@ -89,18 +89,21 @@ func (t MCPTransport) IsValid() bool {
 }
 
 type MCPServer struct {
-	ID           uuid.UUID
-	WorkspaceID  uuid.UUID
-	Name         string
-	Transport    MCPTransport
-	Endpoint     *string
-	Status       MCPServerStatus
-	TimeoutMs    int
-	EgressPolicy map[string]any
-	CreatedBy    *uuid.UUID
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	ArchivedAt   *time.Time
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	Name          string
+	Transport     MCPTransport
+	Endpoint      *string
+	SecretRefID   *uuid.UUID
+	Status        MCPServerStatus
+	TimeoutMs     int
+	EgressPolicy  map[string]any
+	LastProbeAt   *time.Time
+	LastProbeError *string
+	CreatedBy     *uuid.UUID
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	ArchivedAt    *time.Time
 }
 
 // MCPTool is one tool offered by an MCP server. Enabled defaults to
@@ -117,6 +120,17 @@ type MCPTool struct {
 	RiskLevel    RiskLevel
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+// ToolBindingInfo joins one tool binding with its agent and version for
+// the MCP detail page. IsActiveVersion marks the agent's current version.
+type ToolBindingInfo struct {
+	AgentID        uuid.UUID
+	AgentName      string
+	AgentVersionID uuid.UUID
+	VersionNo      int
+	IsActiveVersion bool
+	Binding        AgentToolBinding
 }
 
 // ApprovalMode decides whether a bound tool call needs approval first.
@@ -179,7 +193,8 @@ type ToolInvocation struct {
 	ID             uuid.UUID
 	WorkspaceID    uuid.UUID
 	RunID          *uuid.UUID
-	AgentID        uuid.UUID
+	// AgentID is nil for manual tool tests run from the MCP detail page.
+	AgentID        *uuid.UUID
 	ToolID         *uuid.UUID
 	ToolName       string
 	ToolCallID     string

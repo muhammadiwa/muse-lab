@@ -28,8 +28,8 @@ const defaultMaxToolCallsPerRun = 10
 const defaultMaxToolOutputBytes = 64 * 1024
 
 // RegisterToolHandler registers the in-process handler for a catalog tool
-// name. The production binary registers none: catalog entries without a
-// handler fail honestly as handler_unavailable instead of faking success.
+// name. Production execution goes through the MCP client executor; a
+// registered handler (tests) takes precedence when present.
 func (u *RuntimeUseCase) RegisterToolHandler(toolName string, handler ports.ToolHandler) {
 	u.toolMu.Lock()
 	defer u.toolMu.Unlock()
@@ -117,7 +117,7 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 		ID:            uuid.New(),
 		WorkspaceID:   ws,
 		RunID:         &run.ID,
-		AgentID:       run.AgentID,
+		AgentID:       &run.AgentID,
 		ToolName:      tc.Name,
 		ToolCallID:    callID,
 		Status:        domain.InvocationPending,
@@ -161,6 +161,10 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 	}
 	if binding == nil || !binding.Enabled {
 		return deny("no_binding", true)
+	}
+
+	if fieldErrs := ValidateToolArguments(tc.Arguments, tool.InputSchema); len(fieldErrs) > 0 {
+		return deny("schema_invalid", false)
 	}
 
 	runLimit := policyInt(version.ToolPolicy, "max_tool_calls", defaultMaxToolCallsPerRun)
@@ -234,7 +238,7 @@ func (u *RuntimeUseCase) handleMuseApprovalCall(ctx context.Context, run *domain
 		ID:            uuid.New(),
 		WorkspaceID:   ws,
 		RunID:         &run.ID,
-		AgentID:       run.AgentID,
+		AgentID:       &run.AgentID,
 		ToolName:      "muse.approval",
 		ToolCallID:    callID,
 		Status:        domain.InvocationPending,
@@ -348,19 +352,28 @@ func (u *RuntimeUseCase) executeInvocation(ctx context.Context, run *domain.Task
 		return &ms
 	}
 	handler := u.toolHandlerFor(inv.ToolName)
-	if handler == nil {
+	if handler == nil && u.mcpClient == nil {
 		code := "handler_unavailable"
 		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationFailed, nil, &code, nil, nil, duration())
 		return toolResolution{payload: toolResultPayload(inv, "failed", code, nil)}
 	}
 	_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationRunning, nil, nil, nil, nil, nil)
-	out, err := handler.ExecuteTool(ctx, ports.ToolExecutionRequest{
-		ToolName:  inv.ToolName,
-		ServerKey: tc.ServerKey,
-		Arguments: tc.Arguments,
-	})
+	var out map[string]any
+	var err error
+	if handler != nil {
+		out, err = handler.ExecuteTool(ctx, ports.ToolExecutionRequest{
+			ToolName:  inv.ToolName,
+			ServerKey: tc.ServerKey,
+			Arguments: tc.Arguments,
+		})
+	} else {
+		out, err = u.executeViaMCPClient(ctx, ws, inv, tc)
+	}
 	if err != nil {
 		code := "tool_error"
+		if strings.Contains(err.Error(), "egress_blocked") {
+			code = "egress_blocked"
+		}
 		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationFailed, nil, &code, nil, nil, duration())
 		return toolResolution{payload: toolResultPayload(inv, "failed", code, nil)}
 	}

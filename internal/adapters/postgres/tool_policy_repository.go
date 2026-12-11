@@ -190,9 +190,9 @@ func (s *Store) CreateMCPServer(ctx context.Context, srv *domain.MCPServer) erro
 	}
 	egress, _ := json.Marshal(srv.EgressPolicy)
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO mcp_servers (id, workspace_id, name, transport, endpoint, status, timeout_ms, egress_policy, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		srv.ID, srv.WorkspaceID, srv.Name, string(srv.Transport), srv.Endpoint,
+		INSERT INTO mcp_servers (id, workspace_id, name, transport, endpoint, secret_ref_id, status, timeout_ms, egress_policy, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		srv.ID, srv.WorkspaceID, srv.Name, string(srv.Transport), srv.Endpoint, srv.SecretRefID,
 		string(srv.Status), srv.TimeoutMs, egress, srv.CreatedBy)
 	if isUniqueViolation(err) {
 		return domain.ErrConflict
@@ -298,17 +298,47 @@ func (s *Store) ArchiveMCPServer(ctx context.Context, workspaceID, id uuid.UUID)
 	return nil
 }
 
+func (s *Store) SetMCPServerSecretRef(ctx context.Context, workspaceID, id uuid.UUID, secretRefID *uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE mcp_servers
+		SET secret_ref_id = $3, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		workspaceID, id, secretRefID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) RecordMCPServerProbe(ctx context.Context, workspaceID, id uuid.UUID, status string, at time.Time, errMsg *string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE mcp_servers
+		SET status = $3, last_probe_at = $4, last_probe_error = $5, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		workspaceID, id, status, at, errMsg)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 const mcpServerSelect = `
-	SELECT id, workspace_id, name, transport, endpoint, status, timeout_ms,
-	       egress_policy, created_by, created_at, updated_at, archived_at
+	SELECT id, workspace_id, name, transport, endpoint, secret_ref_id, status, timeout_ms,
+	       egress_policy, last_probe_at, last_probe_error, created_by, created_at, updated_at, archived_at
 	FROM mcp_servers`
 
 func scanMCPServer(row rowScanner) (*domain.MCPServer, error) {
 	var srv domain.MCPServer
 	var transport, status string
 	var egress []byte
-	err := row.Scan(&srv.ID, &srv.WorkspaceID, &srv.Name, &transport, &srv.Endpoint,
-		&status, &srv.TimeoutMs, &egress, &srv.CreatedBy, &srv.CreatedAt, &srv.UpdatedAt, &srv.ArchivedAt)
+	err := row.Scan(&srv.ID, &srv.WorkspaceID, &srv.Name, &transport, &srv.Endpoint, &srv.SecretRefID,
+		&status, &srv.TimeoutMs, &egress, &srv.LastProbeAt, &srv.LastProbeError, &srv.CreatedBy, &srv.CreatedAt, &srv.UpdatedAt, &srv.ArchivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -414,6 +444,63 @@ func (s *Store) UpdateMCPTool(ctx context.Context, workspaceID, id uuid.UUID, en
 		return domain.ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) UpdateMCPToolSchemas(ctx context.Context, workspaceID, id uuid.UUID, description *string, inputSchema, outputSchema map[string]any) error {
+	var inB, outB []byte
+	if inputSchema != nil {
+		inB, _ = json.Marshal(inputSchema)
+	}
+	if outputSchema != nil {
+		outB, _ = json.Marshal(outputSchema)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE mcp_tools
+		SET description = COALESCE($3, description),
+		    input_schema = COALESCE($4, input_schema),
+		    output_schema = COALESCE($5, output_schema),
+		    updated_at = now()
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, id, description, inB, outB)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ListToolBindings(ctx context.Context, workspaceID, toolID uuid.UUID) ([]domain.ToolBindingInfo, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT b.workspace_id, b.agent_version_id, b.tool_id, b.enabled, b.approval_mode, b.limits, b.created_at, b.updated_at,
+		       a.id, a.display_name, v.id, v.version_no, COALESCE(a.active_version_id = v.id, false)
+		FROM agent_tool_bindings b
+		JOIN agent_versions v ON v.id = b.agent_version_id AND v.workspace_id = b.workspace_id
+		JOIN agents a ON a.id = v.agent_id AND a.workspace_id = b.workspace_id
+		WHERE b.workspace_id = $1 AND b.tool_id = $2
+		ORDER BY a.display_name ASC, v.version_no DESC`, workspaceID, toolID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.ToolBindingInfo
+	for rows.Next() {
+		var info domain.ToolBindingInfo
+		var mode string
+		var limits []byte
+		if err := rows.Scan(&info.Binding.WorkspaceID, &info.Binding.AgentVersionID, &info.Binding.ToolID,
+			&info.Binding.Enabled, &mode, &limits, &info.Binding.CreatedAt, &info.Binding.UpdatedAt,
+			&info.AgentID, &info.AgentName, &info.AgentVersionID, &info.VersionNo, &info.IsActiveVersion); err != nil {
+			return nil, err
+		}
+		info.Binding.ApprovalMode = domain.ApprovalMode(mode)
+		_ = json.Unmarshal(limits, &info.Binding.Limits)
+		if info.Binding.Limits == nil {
+			info.Binding.Limits = map[string]any{}
+		}
+		out = append(out, info)
+	}
+	return out, rows.Err()
 }
 
 const mcpToolSelect = `

@@ -30,6 +30,9 @@ type RuntimeUseCase struct {
 	tools     ports.ToolPolicyRepository
 	rooms     ports.RoomRepository
 	files     ports.FileStore
+	secrets   ports.SecretRepository
+	vault     ports.Vault
+	mcpClient ports.MCPClient
 
 	threadBindingOff bool
 
@@ -56,6 +59,18 @@ func NewRuntimeUseCase(
 
 // SetFileStore wires the room attachment byte store (nil disables uploads).
 func (u *RuntimeUseCase) SetFileStore(fs ports.FileStore) { u.files = fs }
+
+// SetSecretVault wires MCP server secret encryption (nil keeps server
+// secrets unavailable; servers then cannot store credentials).
+func (u *RuntimeUseCase) SetSecretVault(vault ports.Vault, secrets ports.SecretRepository) {
+	u.vault = vault
+	u.secrets = secrets
+}
+
+// SetMCPClient wires the external MCP server client used for probe,
+// discovery, test calls, and gateway execution (nil keeps execution
+// honest handler_unavailable).
+func (u *RuntimeUseCase) SetMCPClient(c ports.MCPClient) { u.mcpClient = c }
 
 // SetThreadBindingDisabled turns off provider node-lane reuse
 // (kill switch MUSE_THREAD_BINDING=0); every run then gets a fresh node.
