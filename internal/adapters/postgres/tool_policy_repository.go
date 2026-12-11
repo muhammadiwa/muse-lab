@@ -228,16 +228,21 @@ func (s *Store) ListMCPServers(ctx context.Context, workspaceID uuid.UUID) ([]do
 	return out, rows.Err()
 }
 
-func (s *Store) ListMCPServersPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPServer], error) {
+func (s *Store) ListMCPServersPaged(ctx context.Context, workspaceID uuid.UUID, status string, page domain.PageRequest) (domain.PageResult[domain.MCPServer], error) {
 	page = page.Normalized()
+	where := "WHERE workspace_id = $1 AND archived_at IS NULL"
+	args := []any{workspaceID}
+	if status != "" {
+		args = append(args, status)
+		where += fmt.Sprintf(" AND status = $%d", len(args))
+	}
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM mcp_servers WHERE workspace_id = $1 AND archived_at IS NULL`,
-		workspaceID).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM mcp_servers "+where, args...).Scan(&total); err != nil {
 		return domain.PageResult[domain.MCPServer]{}, err
 	}
-	rows, err := s.pool.Query(ctx, mcpServerSelect+`
-		WHERE workspace_id = $1 AND archived_at IS NULL ORDER BY created_at ASC LIMIT $2 OFFSET $3`,
-		workspaceID, page.PerPage, page.Offset())
+	args = append(args, page.PerPage, page.Offset())
+	query := mcpServerSelect + " " + where + fmt.Sprintf(" ORDER BY created_at ASC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return domain.PageResult[domain.MCPServer]{}, err
 	}
@@ -390,16 +395,21 @@ func (s *Store) ListMCPTools(ctx context.Context, workspaceID, serverID uuid.UUI
 	return scanMCPTools(rows, err)
 }
 
-func (s *Store) ListMCPToolsPaged(ctx context.Context, workspaceID, serverID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPTool], error) {
+func (s *Store) ListMCPToolsPaged(ctx context.Context, workspaceID, serverID uuid.UUID, enabled *bool, page domain.PageRequest) (domain.PageResult[domain.MCPTool], error) {
 	page = page.Normalized()
+	where := "WHERE workspace_id = $1 AND server_id = $2"
+	args := []any{workspaceID, serverID}
+	if enabled != nil {
+		args = append(args, *enabled)
+		where += fmt.Sprintf(" AND enabled = $%d", len(args))
+	}
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM mcp_tools WHERE workspace_id = $1 AND server_id = $2`,
-		workspaceID, serverID).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM mcp_tools "+where, args...).Scan(&total); err != nil {
 		return domain.PageResult[domain.MCPTool]{}, err
 	}
-	rows, err := s.pool.Query(ctx, mcpToolSelect+`
-		WHERE workspace_id = $1 AND server_id = $2 ORDER BY tool_name ASC LIMIT $3 OFFSET $4`,
-		workspaceID, serverID, page.PerPage, page.Offset())
+	args = append(args, page.PerPage, page.Offset())
+	query := mcpToolSelect + " " + where + fmt.Sprintf(" ORDER BY tool_name ASC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+	rows, err := s.pool.Query(ctx, query, args...)
 	items, err := scanMCPTools(rows, err)
 	if err != nil {
 		return domain.PageResult[domain.MCPTool]{}, err
@@ -733,13 +743,17 @@ func (s *Store) ListInvocations(ctx context.Context, workspaceID uuid.UUID, runI
 	return out, rows.Err()
 }
 
-func (s *Store) ListInvocationsPaged(ctx context.Context, workspaceID uuid.UUID, runID *uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.ToolInvocation], error) {
+func (s *Store) ListInvocationsPaged(ctx context.Context, workspaceID uuid.UUID, runID *uuid.UUID, status string, page domain.PageRequest) (domain.PageResult[domain.ToolInvocation], error) {
 	page = page.Normalized()
 	where := " WHERE workspace_id = $1"
 	args := []any{workspaceID}
 	if runID != nil {
 		where += " AND run_id = $2"
 		args = append(args, *runID)
+	}
+	if status != "" {
+		args = append(args, status)
+		where += fmt.Sprintf(" AND status = $%d", len(args))
 	}
 	var total int
 	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM tool_invocations"+where, args...).Scan(&total); err != nil {

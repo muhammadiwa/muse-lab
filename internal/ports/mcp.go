@@ -1,6 +1,13 @@
 package ports
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrMCPTimeout marks an MCP request that exceeded its deadline, so
+// callers can record timed_out instead of a generic tool failure.
+var ErrMCPTimeout = errors.New("mcp_timeout")
 
 // MCPTarget describes one MCP server endpoint for client calls. Headers
 // carry auth material resolved by the application layer; the client never

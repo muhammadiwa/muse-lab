@@ -95,6 +95,16 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 					// tool itself has no handler to run.
 					return toolResolution{payload: toolResultPayload(existing, "succeeded", "", map[string]any{"decided": true})}
 				}
+				// Approval was granted against the catalog state at
+				// park time. Re-run the policy ladder against the
+				// current state before executing anything.
+				if denyCode, violation, failed := u.revalidateApprovedInvocation(ctx, ws, version, existing, tc); failed {
+					return failInternal
+				} else if denyCode != "" {
+					code := denyCode
+					_ = u.tools.UpdateInvocation(ctx, ws, existing.ID, domain.InvocationDenied, nil, &code, &violation, nil, nil)
+					return toolResolution{payload: toolResultPayload(existing, "denied", denyCode, nil)}
+				}
 				return u.executeInvocation(ctx, run, version, existing, tc)
 			case domain.InvocationPending:
 				return toolResolution{park: true}
@@ -147,6 +157,9 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 	if server != nil && server.ArchivedAt != nil {
 		return deny("tool_server_archived", true)
 	}
+	if server != nil && server.Status == domain.MCPServerDisabled {
+		return deny("tool_server_disabled", true)
+	}
 
 	bindings, berr := u.tools.ListVersionTools(ctx, ws, version.ID)
 	if berr != nil {
@@ -192,7 +205,7 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 	if v, ok := binding.Limits["allow_private_targets"].(bool); ok && v {
 		allowPrivate = true
 	}
-	if blockedEgressTarget(tc.Arguments, allowPrivate) {
+	if egressBlockedForServer(server, allowPrivate, tc.Arguments) {
 		return deny("egress_blocked", true)
 	}
 
@@ -341,6 +354,66 @@ func (u *RuntimeUseCase) resolveTool(ctx context.Context, ws, versionID uuid.UUI
 	return &tool, server, nil
 }
 
+// revalidateApprovedInvocation re-checks the policy ladder for an
+// approved invocation against the current catalog state. It returns a
+// deny code (empty to proceed), whether the denial is a policy
+// violation, and whether the revalidation itself failed internally.
+func (u *RuntimeUseCase) revalidateApprovedInvocation(ctx context.Context, ws uuid.UUID, version *domain.AgentVersion, inv *domain.ToolInvocation, tc ports.ToolCallRequest) (string, bool, bool) {
+	if inv.ToolID == nil {
+		return "tool_unknown", true, false
+	}
+	tool, err := u.tools.GetMCPTool(ctx, ws, *inv.ToolID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return "tool_unknown", true, false
+	}
+	if err != nil {
+		return "", false, true
+	}
+	if !tool.Enabled {
+		return "tool_disabled", true, false
+	}
+	server, serr := u.tools.GetMCPServer(ctx, ws, tool.ServerID)
+	if serr != nil && !errors.Is(serr, domain.ErrNotFound) {
+		return "", false, true
+	}
+	if server != nil && server.ArchivedAt != nil {
+		return "tool_server_archived", true, false
+	}
+	if server != nil && server.Status == domain.MCPServerDisabled {
+		return "tool_server_disabled", true, false
+	}
+	bindings, berr := u.tools.ListVersionTools(ctx, ws, version.ID)
+	if berr != nil {
+		return "", false, true
+	}
+	var binding *domain.AgentToolBinding
+	for i := range bindings {
+		if bindings[i].ToolID == tool.ID {
+			binding = &bindings[i]
+			break
+		}
+	}
+	if binding == nil || !binding.Enabled {
+		return "no_binding", true, false
+	}
+	if ferrs := ValidateToolArguments(tc.Arguments, tool.InputSchema); len(ferrs) > 0 {
+		return "schema_invalid", false, false
+	}
+	allowPrivate := false
+	if server != nil {
+		if v, ok := server.EgressPolicy["allow_local"].(bool); ok && v {
+			allowPrivate = true
+		}
+	}
+	if v, ok := binding.Limits["allow_private_targets"].(bool); ok && v {
+		allowPrivate = true
+	}
+	if egressBlockedForServer(server, allowPrivate, tc.Arguments) {
+		return "egress_blocked", true, false
+	}
+	return "", false, false
+}
+
 // executeInvocation runs the registered handler for an approved or
 // never-gated invocation and records the outcome. Output is redacted and
 // size-capped before storage; tool output is untrusted content.
@@ -358,24 +431,54 @@ func (u *RuntimeUseCase) executeInvocation(ctx context.Context, run *domain.Task
 		return toolResolution{payload: toolResultPayload(inv, "failed", code, nil)}
 	}
 	_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationRunning, nil, nil, nil, nil, nil)
+	// Load the catalog tool/server once for execution timeout and
+	// output validation.
+	var catTool *domain.MCPTool
+	var catServer *domain.MCPServer
+	if inv.ToolID != nil {
+		if t, terr := u.tools.GetMCPTool(ctx, ws, *inv.ToolID); terr == nil {
+			catTool = t
+			if s, serr := u.tools.GetMCPServer(ctx, ws, t.ServerID); serr == nil {
+				catServer = s
+			}
+		}
+	}
 	var out map[string]any
 	var err error
 	if handler != nil {
-		out, err = handler.ExecuteTool(ctx, ports.ToolExecutionRequest{
+		execTimeout := 30 * time.Second
+		if catServer != nil && catServer.TimeoutMs > 0 {
+			execTimeout = time.Duration(catServer.TimeoutMs) * time.Millisecond
+		}
+		execCtx, cancel := context.WithTimeout(ctx, execTimeout)
+		out, err = handler.ExecuteTool(execCtx, ports.ToolExecutionRequest{
 			ToolName:  inv.ToolName,
 			ServerKey: tc.ServerKey,
 			Arguments: tc.Arguments,
 		})
+		cancel()
 	} else {
 		out, err = u.executeViaMCPClient(ctx, ws, inv, tc)
 	}
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ports.ErrMCPTimeout) {
+			code := "tool_timeout"
+			_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationTimedOut, nil, &code, nil, nil, duration())
+			return toolResolution{payload: toolResultPayload(inv, "timed_out", code, nil)}
+		}
 		code := "tool_error"
 		if strings.Contains(err.Error(), "egress_blocked") {
 			code = "egress_blocked"
 		}
 		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationFailed, nil, &code, nil, nil, duration())
 		return toolResolution{payload: toolResultPayload(inv, "failed", code, nil)}
+	}
+	if catTool != nil && len(catTool.OutputSchema) > 0 {
+		if ferrs := ValidateToolArguments(out, catTool.OutputSchema); len(ferrs) > 0 {
+			code := "output_invalid"
+			_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationFailed, nil, &code, nil, nil, duration())
+			return toolResolution{payload: toolResultPayload(inv, "failed", code, nil)}
+		}
 	}
 	maxOutput := defaultMaxToolOutputBytes
 	if bindings, berr := u.tools.ListVersionTools(ctx, ws, version.ID); berr == nil {
@@ -469,23 +572,105 @@ func blockedEgressTarget(arguments map[string]any, allowPrivate bool) bool {
 
 func extractURLs(arguments map[string]any) []string {
 	var out []string
-	for key, val := range arguments {
-		lower := strings.ToLower(key)
-		matched := false
-		for _, candidate := range urlArgumentKeys {
-			if lower == candidate {
-				matched = true
-				break
+	extractURLsFromValue(arguments, &out)
+	return out
+}
+
+// extractURLsFromValue walks nested objects and arrays so URL-valued
+// arguments cannot hide below the top level.
+func extractURLsFromValue(v any, out *[]string) {
+	switch t := v.(type) {
+	case map[string]any:
+		for key, val := range t {
+			lower := strings.ToLower(key)
+			matched := false
+			for _, candidate := range urlArgumentKeys {
+				if lower == candidate {
+					matched = true
+					break
+				}
 			}
+			if matched {
+				if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
+					*out = append(*out, s)
+					continue
+				}
+			}
+			extractURLsFromValue(val, out)
 		}
-		if !matched {
-			continue
+	case []any:
+		for _, item := range t {
+			extractURLsFromValue(item, out)
 		}
-		if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
-			out = append(out, s)
+	}
+}
+
+// allowedHostsOf reads the egress_policy.allowed_hosts allowlist:
+// exact hosts, plus leading-dot suffix entries (".example.com").
+func allowedHostsOf(server *domain.MCPServer) []string {
+	if server == nil {
+		return nil
+	}
+	raw, ok := server.EgressPolicy["allowed_hosts"].([]any)
+	if !ok {
+		if list, ok := server.EgressPolicy["allowed_hosts"].([]string); ok {
+			return list
+		}
+		return nil
+	}
+	var out []string
+	for _, item := range raw {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.ToLower(strings.TrimSpace(s)))
 		}
 	}
 	return out
+}
+
+func hostAllowedByList(host string, allowed []string) bool {
+	h := strings.ToLower(host)
+	if portHost, _, err := net.SplitHostPort(h); err == nil {
+		h = portHost
+	}
+	for _, entry := range allowed {
+		e := entry
+		if portHost, _, err := net.SplitHostPort(e); err == nil {
+			e = portHost
+		}
+		if strings.HasPrefix(e, ".") {
+			if strings.HasSuffix(h, e) {
+				return true
+			}
+			continue
+		}
+		if h == e {
+			return true
+		}
+	}
+	return false
+}
+
+// egressBlockedForServer applies the private-target guard plus the
+// server's allowed_hosts allowlist when one is configured. A listed
+// host must still pass the private-target guard unless allowPrivate
+// is set.
+func egressBlockedForServer(server *domain.MCPServer, allowPrivate bool, arguments map[string]any) bool {
+	allowed := allowedHostsOf(server)
+	for _, raw := range extractURLs(arguments) {
+		if len(allowed) > 0 {
+			u, err := url.Parse(raw)
+			if err != nil || u.Hostname() == "" {
+				return true
+			}
+			if !hostAllowedByList(u.Hostname(), allowed) {
+				return true
+			}
+		}
+		if isBlockedTarget(raw, allowPrivate) {
+			return true
+		}
+	}
+	return false
 }
 
 func isBlockedTarget(raw string, allowPrivate bool) bool {

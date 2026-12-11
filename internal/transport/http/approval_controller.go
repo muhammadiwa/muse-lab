@@ -98,12 +98,22 @@ func (s *Server) handleListInvocations(w http.ResponseWriter, r *http.Request) {
 		}
 		runID = &id
 	}
+	status := r.URL.Query().Get("status")
+	if status != "" {
+		switch domain.ToolInvocationStatus(status) {
+		case domain.InvocationPending, domain.InvocationApproved, domain.InvocationRunning,
+			domain.InvocationSucceeded, domain.InvocationFailed, domain.InvocationDenied, domain.InvocationTimedOut:
+		default:
+			writeError(w, r, domain.ErrInvalidInput)
+			return
+		}
+	}
 	page, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	res, err := s.runtime.ListInvocationsPaged(r.Context(), ws, runID, page)
+	res, err := s.runtime.ListInvocationsPaged(r.Context(), ws, runID, status, page)
 	if err != nil {
 		writeError(w, r, err)
 		return

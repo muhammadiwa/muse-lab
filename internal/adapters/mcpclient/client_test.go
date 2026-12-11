@@ -3,10 +3,12 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
@@ -139,6 +141,20 @@ func TestEgressBlocksPrivateWithoutAllow(t *testing.T) {
 	_, err := c.Probe(context.Background(), target)
 	if err == nil || !strings.Contains(err.Error(), "egress_blocked") {
 		t.Fatalf("expected egress block, got %v", err)
+	}
+}
+
+func TestProbeTimeoutSentinel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{}})
+	}))
+	t.Cleanup(srv.Close)
+	c := New()
+	target := ports.MCPTarget{Endpoint: srv.URL + "/mcp", Transport: "streamable_http", TimeoutMs: 50, AllowPrivate: true}
+	_, err := c.Probe(context.Background(), target)
+	if !errors.Is(err, ports.ErrMCPTimeout) {
+		t.Fatalf("expected ErrMCPTimeout, got %v", err)
 	}
 }
 

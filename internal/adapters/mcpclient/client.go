@@ -8,6 +8,7 @@ package mcpclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,17 +188,17 @@ func (c *Client) initialize(ctx context.Context, target ports.MCPTarget) (map[st
 }
 
 func (c *Client) notify(ctx context.Context, target ports.MCPTarget, method, sessionID string) error {
-	ep, err := c.endpointURL(ctx, target)
+	epURL, addrs, err := resolveTarget(ctx, target)
 	if err != nil {
 		return err
 	}
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, epURL.String(), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	c.setHeaders(req, target, sessionID)
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.clientFor(epURL, addrs).Do(req)
 	if err != nil {
 		return err
 	}
@@ -207,19 +208,22 @@ func (c *Client) notify(ctx context.Context, target ports.MCPTarget, method, ses
 }
 
 func (c *Client) call(ctx context.Context, target ports.MCPTarget, method string, params map[string]any, sessionID string) (map[string]any, string, error) {
-	ep, err := c.endpointURL(ctx, target)
+	epURL, addrs, err := resolveTarget(ctx, target)
 	if err != nil {
 		return nil, "", err
 	}
 	payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, epURL.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, "", err
 	}
 	c.setHeaders(req, target, sessionID)
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.clientFor(epURL, addrs).Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, "", fmt.Errorf("%w: %w", ports.ErrMCPTimeout, err)
+		}
 		return nil, "", fmt.Errorf("mcp_request_failed: %w", err)
 	}
 	defer resp.Body.Close()
@@ -262,33 +266,30 @@ func (c *Client) setHeaders(req *http.Request, target ports.MCPTarget, sessionID
 	}
 }
 
-// endpointURL validates scheme and transport, then applies the egress
-// guard against the resolved target addresses.
-func (c *Client) endpointURL(ctx context.Context, target ports.MCPTarget) (string, error) {
+// resolveTarget validates scheme and transport, resolves the target
+// host exactly once, and applies the egress guard to those addresses.
+// The returned addresses are pinned for dialing so a DNS rebinding
+// between validation and connection cannot swap in a private target.
+func resolveTarget(ctx context.Context, target ports.MCPTarget) (*url.URL, []netip.Addr, error) {
 	transport := strings.ToLower(strings.TrimSpace(target.Transport))
 	if transport != "" && transport != "streamable_http" && transport != "http" {
-		return "", fmt.Errorf("%w: %s", ErrUnsupportedTransport, target.Transport)
+		return nil, nil, fmt.Errorf("%w: %s", ErrUnsupportedTransport, target.Transport)
 	}
 	ep := strings.TrimSpace(target.Endpoint)
 	if ep == "" {
-		return "", fmt.Errorf("%w: endpoint kosong", ErrInvalidEndpoint)
+		return nil, nil, fmt.Errorf("%w: endpoint kosong", ErrInvalidEndpoint)
 	}
 	u, err := url.Parse(ep)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("%w: %s", ErrInvalidEndpoint, truncate(ep, 80))
+		msg := truncate(ep, 80)
+		if u != nil {
+			msg = truncate(u.Redacted(), 80)
+		}
+		return nil, nil, fmt.Errorf("%w: %s", ErrInvalidEndpoint, msg)
 	}
-	if err := guardEgress(ctx, u.Hostname(), target.AllowPrivate); err != nil {
-		return "", err
-	}
-	return ep, nil
-}
-
-func guardEgress(ctx context.Context, host string, allowPrivate bool) error {
-	if allowPrivate {
-		return nil
-	}
-	if strings.EqualFold(host, "localhost") {
-		return fmt.Errorf("%w: localhost", ErrEgressBlocked)
+	host := u.Hostname()
+	if !target.AllowPrivate && strings.EqualFold(host, "localhost") {
+		return nil, nil, fmt.Errorf("%w: localhost", ErrEgressBlocked)
 	}
 	var addrs []netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
@@ -296,7 +297,7 @@ func guardEgress(ctx context.Context, host string, allowPrivate bool) error {
 	} else {
 		resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 		if err != nil {
-			return fmt.Errorf("mcp_dns_failed: %w", err)
+			return nil, nil, fmt.Errorf("mcp_dns_failed: %w", err)
 		}
 		for _, r := range resolved {
 			if a, ok := netipxFromAddr(r.IP); ok {
@@ -304,12 +305,58 @@ func guardEgress(ctx context.Context, host string, allowPrivate bool) error {
 			}
 		}
 	}
-	for _, a := range addrs {
-		if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
-			return fmt.Errorf("%w: %s", ErrEgressBlocked, a.String())
+	if len(addrs) == 0 {
+		return nil, nil, fmt.Errorf("mcp_dns_failed: tidak ada alamat untuk %s", host)
+	}
+	if !target.AllowPrivate {
+		for _, a := range addrs {
+			if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+				return nil, nil, fmt.Errorf("%w: %s", ErrEgressBlocked, a.String())
+			}
 		}
 	}
-	return nil
+	return u, addrs, nil
+}
+
+// clientFor returns a client that dials the pinned addresses resolved
+// by resolveTarget. An explicitly injected transport (tests) wins.
+func (c *Client) clientFor(u *url.URL, addrs []netip.Addr) *http.Client {
+	if c.HTTP != nil && c.HTTP.Transport != nil {
+		return c.HTTP
+	}
+	return &http.Client{Transport: pinnedTransport(u, addrs)}
+}
+
+func pinnedTransport(u *url.URL, addrs []netip.Addr) *http.Transport {
+	dialer := &net.Dialer{}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil || port == "" {
+				if u.Scheme == "https" {
+					port = "443"
+				} else {
+					port = "80"
+				}
+			}
+			var lastErr error
+			for _, a := range addrs {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr == nil {
+				lastErr = fmt.Errorf("tidak ada alamat target")
+			}
+			return nil, lastErr
+		},
+	}
+	if u.Scheme == "https" {
+		tr.TLSClientConfig = &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}
+	}
+	return tr
 }
 
 func netipxFromAddr(ip net.IP) (netip.Addr, bool) {

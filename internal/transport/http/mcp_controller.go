@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -11,6 +14,34 @@ import (
 	"github.com/muse-lab/muse-creative-lab/internal/application"
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
 )
+
+// writeMCPError maps MCP usecase errors onto the canonical envelope.
+// Upstream transport failures become a generic 502 so raw provider
+// errors (which may embed endpoint details) never reach the client.
+func writeMCPError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, application.ErrMCPClientUnavailable):
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{
+			Error:     APIError{Code: "mcp_client_unavailable", Message: "Klien MCP belum terpasang di server."},
+			RequestID: RequestID(r),
+		})
+	case errors.Is(err, application.ErrTestConfirmationRequired):
+		writeJSON(w, http.StatusForbidden, errorBody{
+			Error:     APIError{Code: "approval_required", Message: "Uji tool risiko tinggi memerlukan konfirmasi."},
+			RequestID: RequestID(r),
+		})
+	case errors.Is(err, domain.ErrInvalidInput), errors.Is(err, domain.ErrNotFound),
+		errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrForbidden),
+		errors.Is(err, domain.ErrUnauthenticated):
+		writeError(w, r, err)
+	default:
+		slog.Error("mcp upstream failed", "err", err, "request_id", RequestID(r), "path", r.URL.Path)
+		writeJSON(w, http.StatusBadGateway, errorBody{
+			Error:     APIError{Code: "mcp_upstream_error", Message: "Server MCP tidak dapat dihubungi."},
+			RequestID: RequestID(r),
+		})
+	}
+}
 
 func (s *Server) serverFromURL(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, bool) {
 	ws, err := s.workspaceFromRequest(r)
@@ -65,7 +96,16 @@ func (s *Server) handleListMCPServers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	res, err := s.runtime.ListMCPServersPaged(r.Context(), ws, page)
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	if status != "" {
+		switch domain.MCPServerStatus(status) {
+		case domain.MCPServerDraft, domain.MCPServerConnected, domain.MCPServerDegraded, domain.MCPServerDisabled, domain.MCPServerError:
+		default:
+			writeError(w, r, domain.ErrInvalidInput)
+			return
+		}
+	}
+	res, err := s.runtime.ListMCPServersPaged(r.Context(), ws, status, page)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -138,7 +178,16 @@ func (s *Server) handleListMCPTools(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	res, err := s.runtime.ListMCPToolsPaged(r.Context(), ws, serverID, page)
+	var enabled *bool
+	if raw := strings.TrimSpace(r.URL.Query().Get("enabled")); raw != "" {
+		v, perr := strconv.ParseBool(raw)
+		if perr != nil {
+			writeError(w, r, domain.ErrInvalidInput)
+			return
+		}
+		enabled = &v
+	}
+	res, err := s.runtime.ListMCPToolsPaged(r.Context(), ws, serverID, enabled, page)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -245,7 +294,7 @@ func (s *Server) handleProbeMCPServer(w http.ResponseWriter, r *http.Request) {
 	uid, _ := UserID(r.Context())
 	srv, probe, err := s.runtime.ProbeMCPServer(r.Context(), ws, uid, serverID)
 	if err != nil {
-		writeError(w, r, err)
+		writeMCPError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -266,11 +315,7 @@ func (s *Server) handleDiscoverMCPServer(w http.ResponseWriter, r *http.Request)
 	uid, _ := UserID(r.Context())
 	preview, err := s.runtime.DiscoverMCPServer(r.Context(), ws, uid, serverID)
 	if err != nil {
-		if err == application.ErrMCPClientUnavailable {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error_code": "mcp_client_unavailable", "message": "Klien MCP belum terpasang di server."})
-			return
-		}
-		writeError(w, r, err)
+		writeMCPError(w, r, err)
 		return
 	}
 	newTools := make([]map[string]any, 0, len(preview.New))
@@ -315,16 +360,12 @@ func (s *Server) handleApplyDiscovery(w http.ResponseWriter, r *http.Request) {
 	for _, t := range req.Tools {
 		selections = append(selections, application.DiscoverApplySelection{ToolName: t.ToolName, RiskLevel: t.RiskLevel})
 	}
-	created, updated, err := s.runtime.ApplyDiscoveryResult(r.Context(), ws, uid, serverID, selections)
+	created, updated, disabled, err := s.runtime.ApplyDiscoveryResult(r.Context(), ws, uid, serverID, selections)
 	if err != nil {
-		if err == application.ErrMCPClientUnavailable {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error_code": "mcp_client_unavailable", "message": "Klien MCP belum terpasang di server."})
-			return
-		}
-		writeError(w, r, err)
+		writeMCPError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"created": created, "updated": updated})
+	writeJSON(w, http.StatusOK, map[string]any{"created": created, "updated": updated, "disabled": disabled})
 }
 
 func (s *Server) handleRotateMCPSecret(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +381,7 @@ func (s *Server) handleRotateMCPSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	srv, err := s.runtime.RotateMCPServerSecret(r.Context(), ws, uid, serverID, req.Secret, req.AuthMode, req.AuthHeader)
 	if err != nil {
-		writeError(w, r, err)
+		writeMCPError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toMCPServerResponse(srv))
@@ -364,15 +405,7 @@ func (s *Server) handleTestMCPTool(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.runtime.TestMCPTool(r.Context(), ws, uid, serverID, toolID, req.Arguments, req.Confirm)
 	if err != nil {
-		if err == application.ErrTestConfirmationRequired {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error_code": "approval_required", "message": "Uji tool risiko tinggi memerlukan konfirmasi."})
-			return
-		}
-		if err == application.ErrMCPClientUnavailable {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error_code": "mcp_client_unavailable", "message": "Klien MCP belum terpasang di server."})
-			return
-		}
-		writeError(w, r, err)
+		writeMCPError(w, r, err)
 		return
 	}
 	resp := map[string]any{

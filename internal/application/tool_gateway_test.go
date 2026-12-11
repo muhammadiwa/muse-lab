@@ -133,6 +133,56 @@ func TestApprovalModeRequiresApproval(t *testing.T) {
 	}
 }
 
+func TestExtractURLsNested(t *testing.T) {
+	args := map[string]any{
+		"outer": map[string]any{
+			"list": []any{
+				map[string]any{"target_url": "https://8.8.8.8/a"},
+				"plain string ignored",
+			},
+			"deep": map[string]any{"endpoint": "https://1.1.1.1/b"},
+		},
+		"url": "https://9.9.9.9/c",
+	}
+	got := extractURLs(args)
+	if len(got) != 3 {
+		t.Fatalf("extractURLs nested = %v, want 3 urls", got)
+	}
+	// All three are public IP literals, so none may block.
+	if blockedEgressTarget(args, false) {
+		t.Fatalf("public nested urls must not block, got %v", got)
+	}
+}
+
+func TestEgressAllowedHosts(t *testing.T) {
+	srv := &domain.MCPServer{EgressPolicy: map[string]any{
+		"allowed_hosts": []any{"8.8.8.8", ".example.com"},
+	}}
+	cases := []struct {
+		name    string
+		args    map[string]any
+		blocked bool
+	}{
+		{"allowed ip literal", map[string]any{"url": "https://8.8.8.8/x"}, false},
+		{"unlisted public ip", map[string]any{"url": "https://1.1.1.1/x"}, true},
+		{"nested unlisted", map[string]any{"a": map[string]any{"url": "https://1.1.1.1/x"}}, true},
+		{"no url args", map[string]any{"text": "halo"}, false},
+	}
+	for _, tc := range cases {
+		if got := egressBlockedForServer(srv, false, tc.args); got != tc.blocked {
+			t.Errorf("%s: blocked=%v, want %v", tc.name, got, tc.blocked)
+		}
+	}
+	// Without allowed_hosts, nested private targets still block.
+	plain := &domain.MCPServer{EgressPolicy: map[string]any{}}
+	if !egressBlockedForServer(plain, false, map[string]any{"a": []any{map[string]any{"url": "http://10.0.0.1/x"}}}) {
+		t.Fatal("nested private target must block without allowlist")
+	}
+	if egressBlockedForServer(plain, true, map[string]any{"a": []any{map[string]any{"url": "http://10.0.0.1/x"}}}) {
+		t.Fatal("allow_private must permit nested private target")
+	}
+}
+
 func TestPolicyRiskDefault(t *testing.T) {
 	if got := policyRisk(map[string]any{}, "approval_risk"); got != domain.RiskMedium {
 		t.Errorf("unset risk = %s, want medium", got)

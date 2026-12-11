@@ -37,11 +37,15 @@ func (u *RuntimeUseCase) CreateMCPServer(ctx context.Context, in CreateMCPServer
 	if name == "" || !transport.IsValid() {
 		return nil, domain.ErrInvalidInput
 	}
+	if endpointHasUserinfo(in.Endpoint) {
+		return nil, domain.ErrInvalidInput
+	}
 	egress := in.EgressPolicy
 	if egress == nil {
 		egress = map[string]any{}
 	}
 	applyAuthEgress(egress, in.AuthMode, in.AuthHeader)
+	egress = sanitizeEgressPolicy(egress)
 	srv := &domain.MCPServer{
 		ID:           uuid.New(),
 		WorkspaceID:  in.WorkspaceID,
@@ -86,8 +90,8 @@ func (u *RuntimeUseCase) ListMCPServers(ctx context.Context, workspaceID uuid.UU
 	return u.tools.ListMCPServers(ctx, workspaceID)
 }
 
-func (u *RuntimeUseCase) ListMCPServersPaged(ctx context.Context, workspaceID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPServer], error) {
-	return u.tools.ListMCPServersPaged(ctx, workspaceID, page)
+func (u *RuntimeUseCase) ListMCPServersPaged(ctx context.Context, workspaceID uuid.UUID, status string, page domain.PageRequest) (domain.PageResult[domain.MCPServer], error) {
+	return u.tools.ListMCPServersPaged(ctx, workspaceID, status, page)
 }
 
 type UpdateMCPServerInput struct {
@@ -116,8 +120,10 @@ func (u *RuntimeUseCase) UpdateMCPServer(ctx context.Context, in UpdateMCPServer
 		in.Transport = &s
 	}
 	if in.Status != nil {
+		// Probe owns connected/error; operators may only move a
+		// server back to draft or disable it manually.
 		switch domain.MCPServerStatus(*in.Status) {
-		case domain.MCPServerDraft, domain.MCPServerConnected, domain.MCPServerDegraded, domain.MCPServerDisabled, domain.MCPServerError:
+		case domain.MCPServerDraft, domain.MCPServerDisabled:
 		default:
 			return nil, domain.ErrInvalidInput
 		}
@@ -161,9 +167,15 @@ func (u *RuntimeUseCase) UpdateMCPServer(ctx context.Context, in UpdateMCPServer
 		}
 		applyAuthEgress(egress, mode, header)
 	}
-	if err := u.tools.UpdateMCPServer(ctx, in.WorkspaceID, in.ServerID, in.Name, in.Transport, in.Endpoint, in.Status, in.TimeoutMs, egress); err != nil {
-		return nil, err
+	if in.Endpoint != nil && endpointHasUserinfo(*in.Endpoint) {
+		return nil, domain.ErrInvalidInput
 	}
+	if egress != nil {
+		egress = sanitizeEgressPolicy(egress)
+	}
+	// Rotate the credential before the field update: the secret is
+	// the security-sensitive half, and a later field failure leaves
+	// a rotated secret the operator can simply retry against.
 	if in.Secret != nil && strings.TrimSpace(*in.Secret) != "" {
 		if u.vault == nil || u.secrets == nil {
 			return nil, domain.ErrInvalidInput
@@ -171,6 +183,9 @@ func (u *RuntimeUseCase) UpdateMCPServer(ctx context.Context, in UpdateMCPServer
 		if serr := u.rotateMCPServerSecret(ctx, current, *in.Secret); serr != nil {
 			return nil, serr
 		}
+	}
+	if err := u.tools.UpdateMCPServer(ctx, in.WorkspaceID, in.ServerID, in.Name, in.Transport, in.Endpoint, in.Status, in.TimeoutMs, egress); err != nil {
+		return nil, err
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &in.WorkspaceID,
@@ -262,11 +277,11 @@ func (u *RuntimeUseCase) ListMCPTools(ctx context.Context, workspaceID, serverID
 	return u.tools.ListMCPTools(ctx, workspaceID, serverID)
 }
 
-func (u *RuntimeUseCase) ListMCPToolsPaged(ctx context.Context, workspaceID, serverID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.MCPTool], error) {
+func (u *RuntimeUseCase) ListMCPToolsPaged(ctx context.Context, workspaceID, serverID uuid.UUID, enabled *bool, page domain.PageRequest) (domain.PageResult[domain.MCPTool], error) {
 	if _, err := u.tools.GetMCPServer(ctx, workspaceID, serverID); err != nil {
 		return domain.PageResult[domain.MCPTool]{}, err
 	}
-	return u.tools.ListMCPToolsPaged(ctx, workspaceID, serverID, page)
+	return u.tools.ListMCPToolsPaged(ctx, workspaceID, serverID, enabled, page)
 }
 
 type UpdateMCPToolInput struct {
@@ -604,6 +619,6 @@ func (u *RuntimeUseCase) ListInvocations(ctx context.Context, workspaceID uuid.U
 	return u.tools.ListInvocations(ctx, workspaceID, runID)
 }
 
-func (u *RuntimeUseCase) ListInvocationsPaged(ctx context.Context, workspaceID uuid.UUID, runID *uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.ToolInvocation], error) {
-	return u.tools.ListInvocationsPaged(ctx, workspaceID, runID, page)
+func (u *RuntimeUseCase) ListInvocationsPaged(ctx context.Context, workspaceID uuid.UUID, runID *uuid.UUID, status string, page domain.PageRequest) (domain.PageResult[domain.ToolInvocation], error) {
+	return u.tools.ListInvocationsPaged(ctx, workspaceID, runID, status, page)
 }

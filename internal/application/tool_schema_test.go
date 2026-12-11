@@ -59,6 +59,48 @@ func TestValidateToolArguments(t *testing.T) {
 		}
 	}
 
+	// pattern, additionalProperties, array items, nested empty required.
+	ext := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"code":  map[string]any{"type": "string", "pattern": "^[A-Z]{2}[0-9]+$"},
+			"items": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+			"meta": map[string]any{
+				"type":     "object",
+				"required": []any{"region"},
+				"properties": map[string]any{
+					"region": map[string]any{"type": "string"},
+				},
+			},
+		},
+	}
+	if errs := ValidateToolArguments(map[string]any{"code": "AB12", "items": []any{float64(1)}}, ext); len(errs) != 0 {
+		t.Fatalf("valid ext args rejected: %v", errs)
+	}
+	extCases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"pattern mismatch", map[string]any{"code": "ab12"}, "code"},
+		{"extra property", map[string]any{"surprise": true}, "surprise"},
+		{"bad array item", map[string]any{"items": []any{"nope"}}, "items[0]"},
+		{"nested empty required", map[string]any{"meta": map[string]any{"region": "  "}}, "meta.region"},
+	}
+	for _, tc := range extCases {
+		errs := ValidateToolArguments(tc.args, ext)
+		found := false
+		for _, e := range errs {
+			if e.Field == tc.want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: errs=%v, want field %q to fail", tc.name, errs, tc.want)
+		}
+	}
+
 	if errs := ValidateToolArguments(map[string]any{"anything": true}, nil); len(errs) != 0 {
 		t.Fatalf("empty schema must pass everything, got %v", errs)
 	}

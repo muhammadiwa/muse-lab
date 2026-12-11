@@ -211,7 +211,7 @@ func TestMCPClientFlowIntegration(t *testing.T) {
 	if tools, _ := runtimeSvc.ListMCPTools(ctx, wsID, srv.ID); len(tools) != 0 {
 		t.Fatalf("discover must not write, catalog has %d tools", len(tools))
 	}
-	created, updatedN, err := runtimeSvc.ApplyDiscoveryResult(ctx, wsID, userID, srv.ID, []DiscoverApplySelection{
+	created, updatedN, _, err := runtimeSvc.ApplyDiscoveryResult(ctx, wsID, userID, srv.ID, []DiscoverApplySelection{
 		{ToolName: "echo_text"}, {ToolName: "delete_records"},
 	})
 	if err != nil {
@@ -254,7 +254,7 @@ func TestMCPClientFlowIntegration(t *testing.T) {
 	if len(preview.New) != 0 || len(preview.Changed) != 1 || preview.Changed[0].ToolName != "echo_text" {
 		t.Fatalf("changed preview = %+v", preview)
 	}
-	created, updatedN, err = runtimeSvc.ApplyDiscoveryResult(ctx, wsID, userID, srv.ID, []DiscoverApplySelection{{ToolName: "echo_text"}})
+	created, updatedN, _, err = runtimeSvc.ApplyDiscoveryResult(ctx, wsID, userID, srv.ID, []DiscoverApplySelection{{ToolName: "echo_text"}})
 	if err != nil || created != 0 || updatedN != 1 {
 		t.Fatalf("apply update created=%d updated=%d err=%v, want 0/1", created, updatedN, err)
 	}

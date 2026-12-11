@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -42,6 +43,38 @@ func normalizeAuthMode(mode string) string {
 	return ""
 }
 
+// egressPolicyKeys is the allowlist of egress_policy keys the server
+// reads back. Anything else a caller submits is dropped at the
+// boundary so secret-shaped values can never persist verbatim in the
+// policy JSONB or echo through the response DTO.
+var egressPolicyKeys = map[string]bool{
+	"allowed_hosts": true,
+	"allow_local":   true,
+	"auth_mode":     true,
+	"auth_header":   true,
+}
+
+// endpointHasUserinfo reports whether an endpoint URL embeds
+// credentials (scheme://user:pass@host). Such endpoints are rejected
+// at the boundary so credentials never persist or echo back.
+func endpointHasUserinfo(ep string) bool {
+	u, err := url.Parse(strings.TrimSpace(ep))
+	if err != nil || u == nil {
+		return false
+	}
+	return u.User != nil
+}
+
+func sanitizeEgressPolicy(in map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range in {
+		if egressPolicyKeys[k] {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // applyAuthEgress writes auth_mode/auth_header into the egress policy map.
 // Empty mode/header leave existing keys untouched.
 func applyAuthEgress(egress map[string]any, mode, header string) {
@@ -50,7 +83,10 @@ func applyAuthEgress(egress map[string]any, mode, header string) {
 		return
 	}
 	if m == authModeNone {
-		delete(egress, "auth_mode")
+		// Stored explicitly: deleting the key would fall back to
+		// the bearer default in mcpTargetFor and silently send the
+		// stored secret anyway.
+		egress["auth_mode"] = authModeNone
 		delete(egress, "auth_header")
 		return
 	}
@@ -146,9 +182,11 @@ func (u *RuntimeUseCase) RotateMCPServerSecret(ctx context.Context, ws, userID, 
 	}
 	applyAuthEgress(egress, authMode, authHeader)
 	if authMode == "" && authHeader == "" {
-		egress["auth_mode"] = authModeBearer
+		if _, hasMode := egress["auth_mode"]; !hasMode {
+			egress["auth_mode"] = authModeBearer
+		}
 	}
-	if err := u.tools.UpdateMCPServer(ctx, ws, serverID, nil, nil, nil, nil, nil, egress); err != nil {
+	if err := u.tools.UpdateMCPServer(ctx, ws, serverID, nil, nil, nil, nil, nil, sanitizeEgressPolicy(egress)); err != nil {
 		return nil, err
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
@@ -164,6 +202,9 @@ func (u *RuntimeUseCase) RotateMCPServerSecret(ctx context.Context, ws, userID, 
 func (u *RuntimeUseCase) mcpTargetFor(ctx context.Context, srv *domain.MCPServer) (ports.MCPTarget, error) {
 	if srv.Endpoint == nil || strings.TrimSpace(*srv.Endpoint) == "" {
 		return ports.MCPTarget{}, fmt.Errorf("endpoint kosong untuk server %s", srv.Name)
+	}
+	if endpointHasUserinfo(*srv.Endpoint) {
+		return ports.MCPTarget{}, fmt.Errorf("endpoint mengandung kredensial userinfo")
 	}
 	target := ports.MCPTarget{
 		Endpoint:  *srv.Endpoint,
@@ -236,6 +277,11 @@ func (u *RuntimeUseCase) ProbeMCPServer(ctx context.Context, ws, userID, serverI
 	}
 	if srv.ArchivedAt != nil {
 		return nil, ProbeResult{}, domain.ErrNotFound
+	}
+	if srv.Status == domain.MCPServerDisabled {
+		// Disabled is an explicit operator decision that owns the
+		// status column; probe must not dial or resurrect the server.
+		return nil, ProbeResult{}, domain.ErrConflict
 	}
 	now := time.Now()
 	record := func(status string, errMsg *string) (*domain.MCPServer, ProbeResult, error) {
@@ -376,25 +422,27 @@ func (u *RuntimeUseCase) DiscoverMCPServer(ctx context.Context, ws, userID, serv
 
 // ApplyDiscoveryResult imports selected discovered tools: new names are
 // created disabled; existing names get refreshed description/schemas
-// while enabled/risk stay untouched. Removed tools are never deleted.
-func (u *RuntimeUseCase) ApplyDiscoveryResult(ctx context.Context, ws, userID, serverID uuid.UUID, selections []DiscoverApplySelection) (created, updated int, err error) {
+// while enabled/risk stay untouched. Catalog tools the server no
+// longer lists are disabled (never deleted) so a retired tool cannot
+// keep executing through a stale binding.
+func (u *RuntimeUseCase) ApplyDiscoveryResult(ctx context.Context, ws, userID, serverID uuid.UUID, selections []DiscoverApplySelection) (created, updated, disabled int, err error) {
 	srv, gerr := u.tools.GetMCPServer(ctx, ws, serverID)
 	if gerr != nil {
-		return 0, 0, gerr
+		return 0, 0, 0, gerr
 	}
 	if srv.ArchivedAt != nil {
-		return 0, 0, domain.ErrNotFound
+		return 0, 0, 0, domain.ErrNotFound
 	}
 	if u.mcpClient == nil {
-		return 0, 0, ErrMCPClientUnavailable
+		return 0, 0, 0, ErrMCPClientUnavailable
 	}
 	target, terr := u.mcpTargetFor(ctx, srv)
 	if terr != nil {
-		return 0, 0, terr
+		return 0, 0, 0, terr
 	}
 	discovered, err := u.mcpClient.ListTools(ctx, target)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	byName := map[string]ports.DiscoveredTool{}
 	for _, d := range discovered {
@@ -402,7 +450,7 @@ func (u *RuntimeUseCase) ApplyDiscoveryResult(ctx context.Context, ws, userID, s
 	}
 	existing, err := u.tools.ListMCPTools(ctx, ws, serverID)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	catalog := map[string]domain.MCPTool{}
 	for _, t := range existing {
@@ -416,7 +464,7 @@ func (u *RuntimeUseCase) ApplyDiscoveryResult(ctx context.Context, ws, userID, s
 		if cur, exists := catalog[sel.ToolName]; exists {
 			desc := d.Description
 			if uerr := u.tools.UpdateMCPToolSchemas(ctx, ws, cur.ID, &desc, d.InputSchema, d.OutputSchema); uerr != nil {
-				return created, updated, uerr
+				return created, updated, disabled, uerr
 			}
 			updated++
 			continue
@@ -440,19 +488,32 @@ func (u *RuntimeUseCase) ApplyDiscoveryResult(ctx context.Context, ws, userID, s
 			RiskLevel:    domain.RiskLevel(risk),
 		}
 		if cerr := u.tools.CreateMCPTool(ctx, tool); cerr != nil {
-			return created, updated, cerr
+			return created, updated, disabled, cerr
 		}
 		created++
 	}
-	if created > 0 || updated > 0 {
+	for name, cur := range catalog {
+		if _, stillThere := byName[name]; stillThere {
+			continue
+		}
+		if !cur.Enabled {
+			continue
+		}
+		off := false
+		if uerr := u.tools.UpdateMCPTool(ctx, ws, cur.ID, &off, nil, nil); uerr != nil {
+			return created, updated, disabled, uerr
+		}
+		disabled++
+	}
+	if created > 0 || updated > 0 || disabled > 0 {
 		u.audit.Record(ctx, &ports.AuditEvent{
 			WorkspaceID: &ws, ActorType: "user", ActorID: userID.String(),
 			Action: "mcp_server.discovered", ResourceType: "mcp_server", ResourceID: serverID.String(),
 			Result: "success", TraceID: TraceIDFrom(ctx),
-			Metadata: map[string]any{"created": created, "updated": updated},
+			Metadata: map[string]any{"created": created, "updated": updated, "disabled": disabled},
 		})
 	}
-	return created, updated, nil
+	return created, updated, disabled, nil
 }
 
 // DiscoverApplySelection is one tool chosen in the discovery modal.
@@ -478,8 +539,11 @@ type ToolTestResult struct {
 
 // TestMCPTool executes one catalog tool directly against its server for
 // the detail-page sandbox. High/critical tools require confirm=true.
-// Calls are recorded as manual invocations (agent_id null) so the logs
-// stay honest.
+// Every attempt is recorded as a manual invocation (agent_id null),
+// including refused confirmations, schema violations, egress blocks,
+// and timeouts, so the logs stay honest. Enabled/binding state is
+// deliberately not consulted: the sandbox exists to verify a tool
+// before it is bound and enabled.
 func (u *RuntimeUseCase) TestMCPTool(ctx context.Context, ws, userID, serverID, toolID uuid.UUID, arguments map[string]any, confirm bool) (ToolTestResult, error) {
 	srv, err := u.tools.GetMCPServer(ctx, ws, serverID)
 	if err != nil {
@@ -495,21 +559,8 @@ func (u *RuntimeUseCase) TestMCPTool(ctx context.Context, ws, userID, serverID, 
 	if tool.ServerID != serverID {
 		return ToolTestResult{}, domain.ErrNotFound
 	}
-	if (tool.RiskLevel == domain.RiskHigh || tool.RiskLevel == domain.RiskCritical) && !confirm {
-		return ToolTestResult{}, ErrTestConfirmationRequired
-	}
 	if arguments == nil {
 		arguments = map[string]any{}
-	}
-	if fieldErrs := ValidateToolArguments(arguments, tool.InputSchema); len(fieldErrs) > 0 {
-		return ToolTestResult{Status: "denied", ErrorCode: "schema_invalid", FieldErrors: fieldErrs}, nil
-	}
-	if u.mcpClient == nil {
-		return ToolTestResult{}, ErrMCPClientUnavailable
-	}
-	target, terr := u.mcpTargetFor(ctx, srv)
-	if terr != nil {
-		return ToolTestResult{}, terr
 	}
 
 	traceID, _ := uuid.Parse(TraceIDFrom(ctx))
@@ -528,30 +579,87 @@ func (u *RuntimeUseCase) TestMCPTool(ctx context.Context, ws, userID, serverID, 
 		return ToolTestResult{}, err
 	}
 	started := time.Now()
+	finish := func(status domain.ToolInvocationStatus, code string, violation bool, output map[string]any) ToolTestResult {
+		dur := time.Since(started).Milliseconds()
+		var codePtr *string
+		if code != "" {
+			codePtr = &code
+		}
+		var violPtr *bool
+		if violation {
+			v := true
+			violPtr = &v
+		}
+		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, status, output, codePtr, violPtr, nil, &dur)
+		return ToolTestResult{
+			Status: string(status), ErrorCode: code, DurationMs: dur,
+			InvocationID: inv.ID, Output: output,
+		}
+	}
+
+	if srv.Status == domain.MCPServerDisabled {
+		res := finish(domain.InvocationDenied, "tool_server_disabled", true, nil)
+		res.ErrorMessage = "Server dinonaktifkan."
+		return res, nil
+	}
+	if (tool.RiskLevel == domain.RiskHigh || tool.RiskLevel == domain.RiskCritical) && !confirm {
+		finish(domain.InvocationDenied, "approval_required", false, nil)
+		return ToolTestResult{}, ErrTestConfirmationRequired
+	}
+	if fieldErrs := ValidateToolArguments(arguments, tool.InputSchema); len(fieldErrs) > 0 {
+		res := finish(domain.InvocationDenied, "schema_invalid", false, nil)
+		res.FieldErrors = fieldErrs
+		return res, nil
+	}
+	allowPrivate := false
+	if v, ok := srv.EgressPolicy["allow_local"].(bool); ok && v {
+		allowPrivate = true
+	}
+	if egressBlockedForServer(srv, allowPrivate, arguments) {
+		res := finish(domain.InvocationDenied, "egress_blocked", true, nil)
+		res.ErrorMessage = "Target argumen diblokir egress policy server."
+		return res, nil
+	}
+	if u.mcpClient == nil {
+		finish(domain.InvocationFailed, "mcp_client_unavailable", false, nil)
+		return ToolTestResult{}, ErrMCPClientUnavailable
+	}
+	target, terr := u.mcpTargetFor(ctx, srv)
+	if terr != nil {
+		finish(domain.InvocationFailed, "tool_error", false, nil)
+		return ToolTestResult{}, terr
+	}
+
 	out, callErr := u.mcpClient.CallTool(ctx, target, tool.ToolName, arguments)
-	durationMs := time.Since(started).Milliseconds()
-	res := ToolTestResult{DurationMs: durationMs, InvocationID: inv.ID}
 	if callErr != nil {
+		if errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, ports.ErrMCPTimeout) {
+			res := finish(domain.InvocationTimedOut, "tool_timeout", false, nil)
+			res.ErrorMessage = truncateProbeError(callErr)
+			return res, nil
+		}
 		code := "tool_error"
 		status := domain.InvocationFailed
+		violation := false
 		if strings.Contains(callErr.Error(), "egress_blocked") {
 			code = "egress_blocked"
 			status = domain.InvocationDenied
+			violation = true
 		}
-		_ = u.tools.UpdateInvocation(ctx, ws, inv.ID, status, nil, &code, nil, nil, &durationMs)
-		res.Status = string(status)
-		res.ErrorCode = code
+		res := finish(status, code, violation, nil)
 		res.ErrorMessage = truncateProbeError(callErr)
 		return res, nil
 	}
+	if len(tool.OutputSchema) > 0 {
+		if ferrs := ValidateToolArguments(out, tool.OutputSchema); len(ferrs) > 0 {
+			res := finish(domain.InvocationFailed, "output_invalid", false, nil)
+			res.ErrorMessage = "Output tidak sesuai output_schema."
+			res.FieldErrors = ferrs
+			return res, nil
+		}
+	}
 	redacted := redactMap(out)
 	capped := capTestOutput(redacted)
-	if err := u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationSucceeded, capped, nil, nil, nil, &durationMs); err != nil {
-		return ToolTestResult{}, err
-	}
-	res.Status = string(domain.InvocationSucceeded)
-	res.Output = capped
-	return res, nil
+	return finish(domain.InvocationSucceeded, "", false, capped), nil
 }
 
 func capTestOutput(out map[string]any) map[string]any {
