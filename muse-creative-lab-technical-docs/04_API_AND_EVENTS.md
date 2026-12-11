@@ -91,13 +91,17 @@ Jangan pernah memasukkan token, cookie, raw secret, stack trace, atau isi prompt
 
 ### MCP
 - `GET /mcp/servers`, `POST /mcp/servers`
-- `GET /mcp/servers/{id}`, `PATCH /mcp/servers/{id}`, `DELETE /mcp/servers/{id}`
-- `POST /mcp/servers/{id}/test`
-- `POST /mcp/servers/{id}/discover`
-- `GET /mcp/servers/{id}/tools`
+- `GET /mcp/servers/{id}`, `PATCH /mcp/servers/{id}`, `DELETE /mcp/servers/{id}` (arsip)
+- `POST /mcp/servers/{id}/probe`
+- `POST /mcp/servers/{id}/discover`, `POST /mcp/servers/{id}/discover/apply`
+- `PUT /mcp/servers/{id}/secret`
+- `GET /mcp/servers/{id}/tools`, `POST /mcp/servers/{id}/tools` (manual)
 - `PATCH /mcp/tools/{toolId}`
-- `POST /mcp/tools/{toolId}/invoke` (admin/operator only; policy enforced)
+- `POST /mcp/servers/{id}/tools/{toolId}/test` (sandbox; high/critical butuh confirm)
+- `GET /mcp/tools/{toolId}/bindings`
 - `GET /mcp/invocations`
+
+Eksekusi tool hanya lewat Policy Gateway saat run agent memohon tool; tidak ada endpoint invoke HTTP langsung. Kontrak field lengkap ada di `FINAL_API_SPECIFICATION.md` seksi 2.9.
 
 ### Gateway / workflow
 - `GET /gateway/health`

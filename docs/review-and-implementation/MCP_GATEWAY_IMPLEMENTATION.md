@@ -9,8 +9,8 @@ Spesifikasi teknis MCP server, tools, permissions, dan gateway security. MCP ada
 | Komponen | Paket | Tanggung jawab |
 |---|---|---|
 | MCP Server Registry | `application/mcp` | CRUD server + health |
-| MCP Client | `adapters/mcp/client` | koneksi ke server (http/sse/streamable_http/stdio) |
-| Tool Discovery | `adapters/mcp/discovery` | list tools/resources/prompts dari server |
+| MCP Client | `adapters/mcpclient` | koneksi ke server (hanya streamable_http/http) |
+| Tool Discovery | `application/mcp_client_usecase` | list tools dari server (resources/prompts belum didukung) |
 | Tool Registry | `application/mcp` | katalog tool + schema + risk level |
 | Tool Policy Engine | `application/mcp/policy` | deny-by-default, allowlist, approval, limits |
 | Tool Broker | `application/mcp/executor` | eksekusi setelah authorization |
@@ -48,12 +48,12 @@ sequenceDiagram
 
 ## 3. Transport
 
-| Transport | Dukungan MVP | Catatan |
+| Transport | Dukungan aktual | Catatan |
 |---|---|---|
-| HTTP | ✅ | egress control penuh |
-| SSE | ✅ | stream events |
-| Streamable HTTP | ✅ | setelah SDK/protokol mendukung |
-| stdio | ⚠️ (default nonaktif) | hanya binary admin-installed/signed di isolated worker; MVP dapat menonaktifkan |
+| HTTP | ✅ | satu jalur JSON-RPC yang sama dengan Streamable HTTP |
+| SSE | ❌ (transport) | transport legacy SSE ditolak klien; hanya framing SSE di atas Streamable HTTP yang diterima |
+| Streamable HTTP | ✅ | satu-satunya jalur produksi; handshake `initialize`, `tools/list`, `tools/call` |
+| stdio | ❌ | ditolak klien; tidak ada proses lokal yang dijalankan |
 
 ---
 
@@ -91,24 +91,26 @@ Tool invocation yang membutuhkan approval membuat record `approvals` dengan `res
 
 ## 7. Credential management
 
-- Credential server per workspace disimpan di vault (`secret_ref_id`).
-- Tidak ada secret di request/response UI (masked hint saja).
-- Rotate via `POST /vault/secrets/{id}/rotate`.
-- Revoke pada disable/delete server.
+- Credential server per workspace disimpan di vault (`secret_ref_id`), terenkripsi envelope.
+- Tidak ada plaintext secret di response API; response hanya membawa `secret_ref_id` dan `has_secret`. Secret dikirim ke server MCP sebagai header sesuai `auth_mode` di `egress_policy` (allowlist kunci: `allowed_hosts`, `allow_local`, `auth_mode`, `auth_header`).
+- Rotate via `PUT /mcp/servers/{serverId}/secret` (body: `secret`, `auth_mode`, `auth_header`). Rotasi tanpa mode mempertahankan mode yang sudah tersimpan; mode `none` tersimpan eksplisit dan tidak mengirim header apa pun.
+- Endpoint dengan kredensial userinfo ditolak saat create/update server.
+- Disable/delete server tidak menghapus secret vault; arsip server memblokir semua eksekusi lewat gateway.
 
 ---
 
 ## 8. Schema validation
 
-- JSON Schema (draft yang didukung library) untuk input validation.
-- Cap output size (`MCP_MAX_OUTPUT_BYTES`); truncate/error bila melebihi.
-- Validasi input dilakukan sebelum authorisasi invocation dan sebelum eksekusi.
+- Validasi memakai subset JSON Schema internal: required, tipe primitif, panjang string, `pattern`, batas angka, enum, `items`, dan `additionalProperties`. Keyword `format` dan `$ref` diabaikan (permisif, tidak fail-closed).
+- Input divalidasi terhadap `input_schema` katalog sebelum approval dan sebelum eksekusi; kegagalan dicatat `denied` dengan `error_code=schema_invalid` dan bukan pelanggaran policy.
+- Output divalidasi terhadap `output_schema` bila terdaftar; kegagalan dicatat `failed` dengan `error_code=output_invalid`.
+- Cap output size (`MCP_MAX_OUTPUT_BYTES`); truncate/error bila melebihi. Output diredaksi (kunci secret-shaped) sebelum disimpan dan diperlakukan untrusted.
 
 ---
 
 ## 9. Invocation audit
 
-Setiap invocation menyimpan: `workspace_id`, `run_id`, `agent_id`, `tool_id`, status, `input_redacted`/`output_redacted`, `duration_ms`, `error_code`, `trace_id`. Audit log terpisah mencatum actor + result.
+Setiap invocation menyimpan: `workspace_id`, `run_id`, `agent_id` (NULL untuk test manual), `tool_id`, `tool_call_id`, status, `input_redacted`/`output_redacted`, `duration_ms`, `error_code`, `violation`, `approval_id`, `trace_id`, `created_at`, `finished_at`. Audit log terpisah mencatat actor + result.
 
 ---
 
@@ -126,7 +128,8 @@ Rujukan detail: `COMPLETE_TEST_STRATEGY.md` (§5 & §6).
 
 ## 11. Batasan eksplisit
 
-- Discovery tidak otomatis memberikan izin eksekusi.
-- stdio dinonaktifkan di MVP kecuali binary admin-installed yang diizinkan.
+- Discovery tidak otomatis memberikan izin eksekusi. Tool baru masuk disabled; tool yang hilang dari server dinonaktifkan saat apply (tidak dihapus).
+- Transport `sse` dan `stdio` tidak dijalankan klien.
+- Approval yang sudah diberikan divalidasi ulang terhadap keadaan katalog terkini sebelum resume eksekusi.
 - Tool output dianggap untrusted; tidak dijadikan system instruction.
 - Tidak ada egress yang menghindari provider enforce/rate-limit.

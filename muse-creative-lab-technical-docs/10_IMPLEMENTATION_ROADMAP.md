@@ -36,12 +36,12 @@ Build vertical slices: tiap milestone menghasilkan alur end-to-end yang dapat di
 - Approval center.
 **Exit:** empat agent mock berkolaborasi dalam satu room dengan traceable child runs.
 
-### M4 — MCP Gateway
-- MCP server registry/discovery.
-- Tool allowlist, binding, invocation logs.
-- Egress/SSRF policy, timeout, output cap.
-- Human approval for sensitive tools.
-**Exit:** agent hanya dapat memanggil tool yang secara eksplisit diizinkan.
+### M4 — MCP Gateway ✅ (jalur streamable_http)
+- MCP server registry/discovery. ✅
+- Tool allowlist, binding, invocation logs. ✅
+- Egress/SSRF policy, timeout, output cap. ✅
+- Human approval for sensitive tools. ✅
+**Exit:** agent hanya dapat memanggil tool yang secara eksplisit diizinkan. ✅ Terpenuhi untuk transport streamable_http/http; transport `sse`/`stdio` dan discovery resources/prompts tidak dijalankan klien.
 
 ### M5 — Muse integration
 - Confirm supported integration/auth method and provider terms.

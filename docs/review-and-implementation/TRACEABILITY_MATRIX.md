@@ -13,7 +13,7 @@ Mapping: Requirement → Design → Database → API → Implementation Task →
 | R-03 | Multi-account | §5.3 | muse_accounts, secret_references | `/accounts/*` | M1-03/08, M5 | QA-007, E2E-03 | health + no secret |
 | R-04 | Agent Room | §5.4 | rooms, room_members | `/rooms/*` | M2-05/07 | E2E-04 | membership |
 | R-05 | A2A communication | §5.5 | messages, task_runs | `/messages`, `/tasks` | M3-03 | QA-011/012 | hop/TTL |
-| R-06 | MCP integration | §5.6 | mcp_servers, mcp_tools | `/mcp/*` | M4-* | QA-008/009, E2E-06 | deny-by-default |
+| R-06 | MCP integration | §5.6 | mcp_servers, mcp_tools, agent_tool_bindings, tool_invocations | `/mcp/*` | M4-* ✅ (jalur streamable_http) | QA-008/009, E2E-06 | deny-by-default; transport sse/stdio tidak dijalankan klien |
 | R-07 | Gateway/Orchestrator | §5.7 | task_runs, agent_account_bindings | `/gateway/*` | M2/M3 | RACE-*, E2E-05 | dispatch policy |
 | R-08 | Workflow | §5.8 | workflows, workflow_versions/nodes/edges/runs | `/workflows/*` | M6-02/03 | QA-018, E2E-07 | DAG valid |
 | R-09 | Logs & Monitor | §5.9 | run_events, audit_logs, usage_records | `/logs`, `/usage/*` | M6-04/07 | QA-015, E2E-10 | redaction |

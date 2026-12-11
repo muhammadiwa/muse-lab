@@ -384,12 +384,14 @@ Keputusan: **semua data (termasuk secret/cookie) tersimpan di PostgreSQL, tanpa 
 | id | uuid | PK |
 | workspace_id | uuid | FK NOT NULL |
 | name | text | NOT NULL |
-| transport | text | CHECK IN (http, sse, streamable_http, stdio) |
-| endpoint | text | NULL (host untuk stdio = path binary) |
+| transport | text | CHECK IN (http, sse, streamable_http, stdio); klien hanya menjalankan streamable_http dan http |
+| endpoint | text | NULL; kredensial userinfo ditolak oleh aplikasi |
 | secret_ref_id | uuid | NULL FK secret_references |
 | status | text | CHECK IN (draft, connected, degraded, disabled, error) |
 | timeout_ms | int | NOT NULL DEFAULT 15000 |
-| egress_policy | jsonb | NOT NULL DEFAULT '{}' |
+| egress_policy | jsonb | NOT NULL DEFAULT '{}' (hanya kunci allowed_hosts, allow_local, auth_mode, auth_header) |
+| last_probe_at | timestamptz | NULL (migrasi 0024) |
+| last_probe_error | text | NULL (migrasi 0024) |
 | created_by | uuid | FK NULL |
 | created_at/updated_at/archived_at | timestamptz | |
 
@@ -403,7 +405,7 @@ Keputusan: **semua data (termasuk secret/cookie) tersimpan di PostgreSQL, tanpa 
 | description | text | NULL |
 | input_schema | jsonb | NULL |
 | output_schema | jsonb | NULL |
-| discovered_at | timestamptz | |
+| discovered_at | timestamptz | NULL |
 | enabled | boolean | NOT NULL DEFAULT false (deny-by-default) |
 | risk_level | text | CHECK IN (low, medium, high, critical) DEFAULT 'medium' |
 
@@ -427,15 +429,19 @@ Keputusan: **semua data (termasuk secret/cookie) tersimpan di PostgreSQL, tanpa 
 | id | uuid | PK |
 | workspace_id | uuid | FK NOT NULL |
 | run_id | uuid | NULL FK task_runs |
-| agent_id | uuid | FK NOT NULL |
-| tool_id | uuid | FK NOT NULL |
+| agent_id | uuid | NULL FK agents (NULL untuk test manual; migrasi 0024) |
+| tool_id | uuid | NULL FK mcp_tools ON DELETE SET NULL |
+| tool_call_id | text | NOT NULL DEFAULT '' |
 | status | text | CHECK IN (pending, approved, running, succeeded, failed, denied, timed_out) |
 | input_redacted | jsonb | NULL |
 | output_redacted | jsonb | NULL |
 | duration_ms | int | NULL |
 | error_code | text | NULL |
+| violation | boolean | NOT NULL DEFAULT false |
+| approval_id | uuid | NULL FK approvals ON DELETE SET NULL |
 | trace_id | uuid | NOT NULL |
 | created_at | timestamptz | |
+| finished_at | timestamptz | NULL |
 
 ---
 

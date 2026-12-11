@@ -59,23 +59,29 @@ Legenda permission: **O**wner, **A**dmin, **Op**erator, **V**iewer, **S**ervice 
 
 ### 2.3 Accounts (Multi-Account Muse)
 
+> **Catatan Model Akses (Updated):** Aplikasi berjalan dalam mode **single-user, single-workspace** tanpa RBAC multi-role (tidak ada pemisahan Owner/Admin/Operator/Viewer). Semua endpoint di bawah cukup terautentikasi sebagai pemilik workspace.
+
 | Method | URL | Permission | Tabel | Idempotency |
 |---|---|---|---|---|
-| GET | `/accounts` | member | muse_accounts | — |
-| POST | `/accounts/connect` | Owner/Admin | muse_accounts+secret_references | ✅ |
-| GET | `/accounts/{id}` | member | muse_accounts | — |
-| POST | `/accounts/{id}/health-check` | Owner/Admin | muse_accounts | — |
-| POST | `/accounts/{id}/reconnect` | Owner/Admin | muse_accounts | ✅ |
-| POST | `/accounts/{id}/disable` | Owner/Admin | muse_accounts | — |
-| POST | `/accounts/{id}/disconnect` | Owner/Admin | muse_accounts | ✅ |
-| GET | `/accounts/{id}/usage` | member | usage_records | — |
-| GET | `/accounts/{id}/bindings` | member | agent_account_bindings | —
+| GET | `/accounts` | authenticated (workspace) | muse_accounts | — |
+| POST | `/accounts/connect` | authenticated (workspace) | muse_accounts+secret_references | ✅ |
+| GET | `/accounts/{id}` | authenticated (workspace) | muse_accounts | — |
+| DELETE | `/accounts/{id}` | authenticated (workspace) | muse_accounts (soft archive) | — |
+| POST | `/accounts/{id}/health-check` | authenticated (workspace) | muse_accounts | — |
+| POST | `/accounts/{id}/reconnect` | authenticated (workspace) | muse_accounts+secret_references | ✅ |
+| POST | `/accounts/{id}/disable` | authenticated (workspace) | muse_accounts | — |
+| POST | `/accounts/{id}/disconnect` | authenticated (workspace) | muse_accounts | ✅ |
+| POST | `/accounts/{id}/rotate` | authenticated (workspace) | muse_accounts+secret_references | — |
+| GET | `/accounts/{id}/usage` | authenticated (workspace) | muse_accounts / usage | — |
+| GET | `/accounts/{id}/bindings` | authenticated (workspace) | agent_account_bindings + agents | — |
 
 Request `POST /accounts/connect`:
 ```json
-{ "provider_key": "muse", "label": "Akun Utama", "redirect_url": "http://localhost:8080/api/v1/accounts/callback" }
+{ "provider_key": "muse", "label": "Akun Utama", "credential": "<muse-session-cookie>" }
 ```
-Response `202` → mengembalikan auth URL resmi atau status `unsupported` bila provider tidak memiliki jalur OAuth yang sah.
+Response `201` → validasi credential langsung ke provider (`muse` via `https://muse.ai/api/auth/check`, atau `mock` untuk dev/test), simpan ciphertext (envelope encryption) di `secret_references`, lalu jalankan health-check awal.
+`POST /accounts/{id}/rotate` juga memvalidasi ulang credential baru ke provider dan memperbarui `connection_status` + `quota`.
+`GET /accounts/{id}/bindings` mengembalikan `agent_id`, `agent_name`, `role`, dan `enabled`. `GET /activity` mendukung filter opsional `?resource_id=<uuid>&limit=50`.
 
 ### 2.4 Agents
 
@@ -159,19 +165,69 @@ Request `PATCH /approvals/{id}`:
 
 ### 2.9 MCP
 
+Semua route di bawah berada di grup terproteksi (auth Bearer + `X-Workspace-ID`). Eksekusi tool hanya terjadi lewat Policy Gateway saat run agent memohon tool; tidak ada endpoint invoke HTTP langsung. Transport yang dijalankan klien MCP adalah `streamable_http` dan `http` (satu jalur JSON-RPC yang sama). Transport `sse` dan `stdio` ditolak klien: probe membalas `ok:false`, discovery membalas 502 `MCP_UPSTREAM_ERROR`, dan test/gateway gagal sebagai `tool_error`.
+
 | Method | URL | Permission | Tabel |
 |---|---|---|---|
-| GET | `/mcp/servers` | member | mcp_servers |
-| POST | `/mcp/servers` | Owner/Admin | mcp_servers | ✅ |
-| GET | `/mcp/servers/{id}` | member | mcp_servers |
-| PATCH | `/mcp/servers/{id}` | Owner/Admin | mcp_servers |
-| DELETE | `/mcp/servers/{id}` | Owner/Admin | mcp_servers |
-| POST | `/mcp/servers/{id}/test` | Owner/Admin | mcp_servers | ✅ |
-| POST | `/mcp/servers/{id}/discover` | Owner/Admin | mcp_tools | ✅ |
-| GET | `/mcp/servers/{id}/tools` | member | mcp_tools |
-| PATCH | `/mcp/tools/{toolId}` | Owner/Admin | mcp_tools |
-| POST | `/mcp/tools/{toolId}/invoke` | Operator/Admin (policy enforced) | tool_invocations | ✅ |
-| GET | `/mcp/invocations` | member | tool_invocations |
+| GET | `/mcp/servers?page&per_page&status` | member | mcp_servers |
+| POST | `/mcp/servers` | auth member | mcp_servers | ✅ |
+| GET | `/mcp/servers/{serverId}` | member | mcp_servers |
+| PATCH | `/mcp/servers/{serverId}` | auth member | mcp_servers |
+| DELETE | `/mcp/servers/{serverId}` (arsip) | auth member | mcp_servers |
+| POST | `/mcp/servers/{serverId}/probe` | auth member | mcp_servers | ✅ |
+| POST | `/mcp/servers/{serverId}/discover` | auth member | mcp_tools | ✅ |
+| POST | `/mcp/servers/{serverId}/discover/apply` | auth member | mcp_tools | ✅ |
+| PUT | `/mcp/servers/{serverId}/secret` | auth member | secret_references | ✅ |
+| GET | `/mcp/servers/{serverId}/tools?page&per_page&enabled` | member | mcp_tools |
+| POST | `/mcp/servers/{serverId}/tools` (manual, disabled) | auth member | mcp_tools | ✅ |
+| PATCH | `/mcp/tools/{toolId}` | auth member | mcp_tools |
+| POST | `/mcp/servers/{serverId}/tools/{toolId}/test` | auth member | tool_invocations | ✅ |
+| GET | `/mcp/tools/{toolId}/bindings` | member | agent_tool_bindings |
+| GET | `/mcp/invocations?run_id&status&page&per_page` | member | tool_invocations |
+
+Binding tool ke versi agent diatur lewat `PUT /agents/{agentId}/versions/{versionId}/tools` (di luar seksi ini). Event WebSocket `mcp.server.health.changed`, `mcp.tool.discovered`, dan `mcp.invocation.completed` belum terbukti ter-emisi oleh implementasi saat ini.
+
+Request `POST /mcp/servers` dan `PATCH /mcp/servers/{serverId}` (semua field PATCH opsional):
+
+```json
+{
+  "name": "Social Publish MCP",
+  "transport": "streamable_http",
+  "endpoint": "https://mcp.example.com/v1",
+  "timeout_ms": 30000,
+  "egress_policy": { "allowed_hosts": ["api.example.com"], "allow_local": false },
+  "secret": "write-only, opsional",
+  "auth_mode": "bearer | custom_header | none",
+  "auth_header": "X-Api-Key (hanya untuk custom_header)"
+}
+```
+
+Response server (`mcpServerResponse`):
+
+```json
+{
+  "id": "uuid", "workspace_id": "uuid", "name": "Social Publish MCP",
+  "transport": "streamable_http", "endpoint": "https://mcp.example.com/v1",
+  "secret_ref_id": "uuid (hanya bila secret tersimpan)", "has_secret": true,
+  "status": "draft | connected | degraded | error | disabled",
+  "timeout_ms": 30000,
+  "egress_policy": { "allowed_hosts": ["api.example.com"] },
+  "last_probe_at": "RFC3339 (opsional)", "last_probe_error": "string (opsional)",
+  "created_at": "RFC3339", "updated_at": "RFC3339"
+}
+```
+
+Aturan status: probe memiliki `connected` dan `error`. PATCH manual hanya menerima `draft` dan `disabled` (status lain ditolak 422). Probe pada server `disabled` ditolak 409 `CONFLICT`. Gateway menolak eksekusi untuk server `disabled` atau terarsip. `egress_policy` hanya mempertahankan kunci allowlist `allowed_hosts`, `allow_local`, `auth_mode`, `auth_header`; endpoint dengan kredensial userinfo (`scheme://user:pass@host`) ditolak 422.
+
+Probe mengembalikan `{ "server": {...}, "probe": { "ok": true, "latency_ms": 42, "server_name": "...", "protocol_version": "2025-03-26", "error": "" } }` dengan HTTP 200 untuk hasil handshake maupun kegagalan handshake (kegagalan tetap dicatat ke `last_probe_at` dan `last_probe_error`).
+
+Discovery dua tahap. `POST .../discover` tidak menulis apa pun dan membalas `{ "new_tools": [{ "tool_name", "description", "input_schema", "output_schema", "suggested_risk" }], "changed_tools": [{ "tool_name", "fields": ["description", "input_schema"] }], "removed_tools": ["nama"], "discovered_at": "RFC3339" }`. `POST .../discover/apply` dengan body `{ "tools": [{ "tool_name": "...", "risk_level": "low|medium|high|critical" }] }` membuat tool baru dalam keadaan disabled, memperbarui deskripsi dan schema tool yang berubah (enabled dan risk tersimpan tidak berubah), dan menonaktifkan tool katalog yang tidak lagi muncul di server. Respons: `{ "created": 0, "updated": 0, "disabled": 0 }`.
+
+Response tool (`mcpToolResponse`): `{ "id", "workspace_id", "server_id", "tool_name", "description?", "input_schema?", "output_schema?", "enabled", "risk_level", "created_at", "updated_at" }`. `PATCH /mcp/tools/{toolId}` hanya menerima `enabled`, `risk_level`, dan `description`; schema hanya berubah lewat discovery apply. Tool manual selalu masuk disabled.
+
+Test sandbox `POST .../tools/{toolId}/test` dengan body `{ "arguments": { ... }, "confirm": false }` menjalankan `tools/call` asli ke server MCP. Tool berisiko `high` atau `critical` tanpa `confirm:true` ditolak 403 envelope `APPROVAL_REQUIRED`. Respons sukses data (HTTP 200): `{ "status": "succeeded|failed|denied|timed_out", "output?": {}, "error_code?": "...", "error_message?": "...", "duration_ms": 0, "invocation_id": "uuid", "field_errors?": [{ "field": "...", "message": "..." }] }`. Setiap percobaan dicatat sebagai invocation manual (`agent_id` null di response invocation), termasuk kegagalan schema (`schema_invalid`), egress (`egress_blocked`), output (`output_invalid`), timeout (`tool_timeout`), dan penolakan konfirmasi (`approval_required`). Validasi argumen dan output memakai subset JSON Schema backend: required, tipe primitif, panjang string, `pattern`, batas angka, enum, `items`, dan `additionalProperties`; keyword `format` dan `$ref` diabaikan.
+
+Error MCP memakai envelope kanonik `{ "error": { "code": "...", "message": "..." }, "request_id": "..." }`. Kode khusus MCP: `MCP_CLIENT_UNAVAILABLE` (503), `APPROVAL_REQUIRED` (403), `MCP_UPSTREAM_ERROR` (502, pesan generik tanpa detail upstream). Error domain memakai pemetaan standar (`NOT_FOUND` 404, `CONFLICT` 409, `VALIDATION_ERROR` 422).
 
 ### 2.10 Gateway
 
@@ -213,8 +269,9 @@ Request `PATCH /approvals/{id}`:
 | GET | `/usage/records` | member | usage_records |
 | GET | `/settings` | member | workspaces.settings |
 | PATCH | `/settings` | Owner/Admin | workspaces.settings |
-| GET | `/vault/secrets` | Owner/Admin | secret_references (masked) |
-| POST | `/vault/secrets/{id}/rotate` | Owner/Admin | secret_references | ✅ |
+| PUT | `/mcp/servers/{serverId}/secret` | auth member | secret_references | ✅ |
+
+Vault generik (`/vault/secrets`) tidak tersedia. Secret hanya dikelola per server MCP lewat route di atas dan hanya terekspos sebagai `secret_ref_id` dan `has_secret`.
 | POST | `/backup/export` | Owner/Admin | multi |
 | POST | `/backup/restore/validate` | Owner/Admin | multi |
 | POST | `/backup/restore` | Owner/Admin | multi |
@@ -274,7 +331,7 @@ Request `PATCH /approvals/{id}`:
 
 ## 4. Idempotency
 
-- Berlaku untuk: `POST /workspaces`, `POST /tasks`, `POST /tasks/{id}/run`, `POST /tasks/{id}/retry`, `POST /accounts/connect`, `POST /accounts/{id}/reconnect`, `POST /mcp/tools/{toolId}/invoke`, `POST /workflows/{id}/run`, `POST /restore`.
+- Berlaku untuk: `POST /workspaces`, `POST /tasks`, `POST /tasks/{id}/run`, `POST /tasks/{id}/retry`, `POST /accounts/connect`, `POST /accounts/{id}/reconnect`, `POST /workflows/{id}/run`, `POST /restore`. (Catatan: `POST /mcp/tools/{toolId}/invoke` tidak pernah diimplementasikan; eksekusi tool hanya lewat Policy Gateway dan test sandbox per-tool tidak memakai Idempotency-Key.)
 - Implementasi: simpan key + workspace + request hash + response reference + expiry.
 - Key sama + payload sama → kembalikan resource existing (200/201). Key sama + payload beda → `409 IDEMPOTENCY_CONFLICT`.
 

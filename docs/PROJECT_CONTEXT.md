@@ -47,7 +47,7 @@ Kondisi nyata di kode per analisa ini:
 | Execute chat Muse nyata via Noise WebSocket | Belum ada. `Execute` dan `Cancel` mengembalikan error eksplisit |
 | M2 Rooms, tasks, queue, worker, realtime | Belum dimulai di kode |
 | M3 Orchestration multi-agent, A2A, approval | Belum dimulai di kode |
-| M4 MCP Gateway | Belum dimulai di kode |
+| M4 MCP Gateway | Terimplementasi parsial di kode: katalog server/tool, probe, discovery, secret vault per server, test sandbox, bindings, invocation logs, Policy Gateway (transport client hanya streamable_http/http) |
 | M5 Muse integration penuh | Sebagian: lifecycle akun nyata jalan, chat execution belum |
 | M6 Workflow, logs/monitor UI, usage, backup | Belum di kode (audit dasar sudah ada sejak M0/M1) |
 | M7 Hardening dan production readiness | Belum |
@@ -114,9 +114,9 @@ Prinsip arsitektur yang menjadi undang-undang (ADR dan PRD):
 
 ```text
 apps/web/
-  src/pages/        Dashboard, Agents, AgentWizard, Accounts (nyata)
+  src/pages/        Dashboard, Agents, AgentWizard, Accounts, Mcp, McpDetail, McpServerForm (nyata)
                     Login, Register (nyata), StaticPages (forgot/terms/privacy/oauth-info)
-                    ComingSoon = placeholder jujur untuk modul M2-M6
+                    ComingSoon = placeholder jujur untuk modul yang belum dibangun
   src/components/   AppShell, AuthLayout, BrandLogo, ui.tsx
   src/lib/          api.ts (HTTP client + auto-refresh), auth.ts (token), session.tsx (workspace context)
   e2e/              auth.spec.ts, accounts.spec.ts, m1.spec.ts, helpers.ts
@@ -168,7 +168,7 @@ muse-creative-lab-technical-docs/
 | Realtime WebSocket streaming | Belum ada (tidak ada route WS, tidak ada ticket) | Belum | RENCANA M2 |
 | Orchestration multi-agent, A2A relay, mention routing | Belum ada runtime. Hanya interface provider + mock Execute | Belum | RENCANA M3 |
 | Approval center / human-in-the-loop | Belum ada (tabel dan endpoint direncanakan polymorphic) | Belum | RENCANA M3 |
-| MCP Gateway | Belum ada | `/mcp` ComingSoon | RENCANA M4 |
+| MCP Gateway | Ada: route katalog/probe/discovery/secret/test/bindings/invocations, MCP client Streamable HTTP, Policy Gateway dengan approval | Halaman MCP nyata (`/mcp`, `/mcp/new`, `/mcp/:id`) | TERIMPLEMENTASI PARSIAL |
 | Muse Gateway / orchestrator UI | Belum | `/gateway` ComingSoon | RENCANA M2-M3 |
 | Workflow dan automation | Belum ada | `/workflows` ComingSoon | RENCANA M6 |
 | Logs & monitor UI, usage dashboard | Backend activity/usage dasar ada | `/analytics` ComingSoon | RENCANA M6 |

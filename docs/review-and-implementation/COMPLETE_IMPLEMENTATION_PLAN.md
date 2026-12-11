@@ -195,16 +195,16 @@ Technical tasks:
 
 | Task ID | Nama | Priority | Dependency | Output |
 |---|---|---|---|---|
-| M4-01 | Migrasi `0024–0027` (mcp servers/tools/bindings/invocations) | P0 | M3-01 | migrasi |
-| M4-02 | MCP client + discovery (http/sse) | P0 | M4-01 | adapters/mcp |
-| M4-03 | Tool policy engine (deny-by-default + limits) | P0 | M4-01 | application/mcp/policy |
-| M4-04 | Egress/SSRF validator | P0 | M4-02 | application/mcp/egress |
-| M4-05 | Tool broker (execute + redact + audit) | P0 | M4-03/M4-04 | application/mcp/executor |
-| M4-06 | UI: MCP server wizard + tool allowlist + policies | P0 | M4-02 | features/mcp |
-| M4-07 | UI: invocation logs | P1 | M4-05 | features/mcp |
+| M4-01 | Migrasi `0018` (mcp servers/tools/bindings/invocations) + `0024` (probe fields, agent_id nullable) | P0 | M3-01 | migrasi | ✅ Selesai (0018 di EP-05; 0024 di lanjutan MCP) |
+| M4-02 | MCP client + discovery (streamable_http saja) | P0 | M4-01 | adapters/mcpclient | ✅ Selesai |
+| M4-03 | Tool policy engine (deny-by-default + limits) | P0 | M4-01 | application/tool_gateway.go | ✅ Selesai (EP-05 + hardening lanjutan) |
+| M4-04 | Egress/SSRF validator | P0 | M4-02 | application/tool_gateway.go + adapters/mcpclient | ✅ Selesai |
+| M4-05 | Tool broker (execute + redact + audit) | P0 | M4-03/M4-04 | application/tool_gateway.go | ✅ Selesai |
+| M4-06 | UI: MCP server wizard + tool allowlist + policies | P0 | M4-02 | pages/Mcp*.tsx | ✅ Selesai |
+| M4-07 | UI: invocation logs | P1 | M4-05 | pages/Mcp.tsx | ✅ Selesai |
 
-DB: `0024`–`0027`.
-API: `/mcp/*`.
+DB: `0018` + `0024`.
+API: `/mcp/*` (kontrak di FINAL_API_SPECIFICATION.md seksi 2.9).
 Frontend: MCP Tools page (servers/tools/invocations/policies).
 
 **Acceptance criteria (M4):**
@@ -213,7 +213,7 @@ Frontend: MCP Tools page (servers/tools/invocations/policies).
 - SSRF/rebinding diblokir (QA-009).
 - Invocation tercatat + output diredaksi.
 
-**Exit criteria:** AC + security test MCP pass.
+**Exit criteria:** AC + security test MCP pass. ✅ Terpenuhi untuk jalur streamable_http (unit + integrasi BE dan E2E MCP hijau). Transport `sse`/`stdio` dan discovery resources/prompts di luar exit criteria ini karena tidak dijalankan klien.
 
 ---
 
