@@ -155,6 +155,18 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Patch("/skills/{skillId}", s.handleUpdateSkill)
 			protected.Delete("/skills/{skillId}", s.handleDeleteSkill)
 
+			protected.Post("/workflows", s.handleCreateWorkflow)
+			protected.Get("/workflows", s.handleListWorkflows)
+			protected.Get("/workflows/{workflowId}", s.handleGetWorkflow)
+			protected.Patch("/workflows/{workflowId}", s.handleUpdateWorkflow)
+			protected.Put("/workflows/{workflowId}/definition", s.handleSaveWorkflowDefinition)
+			protected.Post("/workflows/{workflowId}/validate", s.handleValidateWorkflow)
+			protected.Post("/workflows/{workflowId}/publish", s.handlePublishWorkflow)
+			protected.Post("/workflows/{workflowId}/run", s.handleRunWorkflow)
+			protected.Get("/workflows/{workflowId}/runs", s.handleListWorkflowRuns)
+			protected.Get("/workflow-runs/{runId}", s.handleGetWorkflowRun)
+			protected.Post("/workflow-runs/{runId}/cancel", s.handleCancelWorkflowRun)
+
 			protected.Get("/dashboard/summary", s.handleDashboardSummary)
 			protected.Get("/activity", s.handleActivity)
 		})

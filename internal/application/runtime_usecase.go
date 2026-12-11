@@ -33,6 +33,7 @@ type RuntimeUseCase struct {
 	secrets   ports.SecretRepository
 	vault     ports.Vault
 	mcpClient ports.MCPClient
+	workflows ports.WorkflowRepository
 
 	threadBindingOff bool
 

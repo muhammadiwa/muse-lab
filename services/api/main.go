@@ -93,6 +93,7 @@ func run() error {
 	runtimeSvc.SetThreadBindingDisabled(os.Getenv("MUSE_THREAD_BINDING") == "0")
 	runtimeSvc.SetSecretVault(vaultAdapter, store)
 	runtimeSvc.SetMCPClient(mcpclient.New())
+	runtimeSvc.SetWorkflowRepository(store)
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 
 	// Durable in-process worker: claims runs under lease, recovers after
