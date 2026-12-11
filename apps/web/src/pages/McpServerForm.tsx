@@ -4,6 +4,20 @@ import { ArrowLeft, Lock, Plus, ShieldCheck, X } from "lucide-react";
 import { api, type McpServer } from "../lib/api";
 import { Button, Card, Checkbox, Input } from "../components/ui";
 
+function isPrivateHost(h: string): boolean {
+  const host = h.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (!host.includes(".") && !host.includes(":")) return true;
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (host === "::1") return true;
+  return false;
+}
+
 export function McpServerForm() {
   const navigate = useNavigate();
   const [name, setName] = useState("");
@@ -20,9 +34,22 @@ export function McpServerForm() {
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const [hostError, setHostError] = useState("");
+
   function addHost() {
     const v = hostDraft.trim().toLowerCase();
     if (!v) return;
+    const hostPart = v.includes(":") ? v.split(":")[0] : v;
+    const labels = hostPart.replace(/^\./, "").split(".");
+    const valid =
+      !v.includes("://") &&
+      !/[\s/@*\\]/.test(v) &&
+      labels.every((l) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(l));
+    if (!valid) {
+      setHostError("Host tidak valid. Gunakan hostname polos atau awalan titik untuk subdomain, tanpa skema, path, atau wildcard.");
+      return;
+    }
+    setHostError("");
     if (!allowedHosts.includes(v)) setAllowedHosts((prev) => [...prev, v]);
     setHostDraft("");
   }
@@ -36,7 +63,11 @@ export function McpServerForm() {
     } else {
       try {
         const u = new URL(ep);
-        if (u.protocol === "https:") {
+        if (u.username || u.password) {
+          errs.endpoint = "Endpoint tidak boleh mengandung kredensial userinfo.";
+        } else if (u.protocol === "https:" && isPrivateHost(u.hostname) && !allowPrivate) {
+          errs.endpoint = "Endpoint HTTPS ke host privat hanya diizinkan bersama opsi target privat.";
+        } else if (u.protocol === "https:") {
           // Public endpoint OK.
         } else if (u.protocol === "http:" && allowPrivate) {
           // HTTP only allowed together with the allow-private egress flag.
@@ -224,6 +255,7 @@ export function McpServerForm() {
                 <Plus className="h-4 w-4" />
               </button>
             </div>
+            {hostError && <p className="mt-1.5 text-[12px] text-danger" role="alert">{hostError}</p>}
             <p className="mt-1.5 text-[12px] text-text-muted">Host disimpan sebagai kebijakan workspace. Penegakan target privat mengikuti Policy Gateway.</p>
 
             <div className="mt-4">

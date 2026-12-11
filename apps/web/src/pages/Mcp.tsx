@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AlertTriangle, Cog, Loader2, Lock, MoreHorizontal, Plug, Plus, ShieldCheck, XCircle } from "lucide-react";
 import { ApiError, api, type Approval, type McpInvocation, type McpServer, type PaginationMeta } from "../lib/api";
@@ -101,18 +101,25 @@ export function McpManagement() {
   const [invDetail, setInvDetail] = useState<McpInvocation | null>(null);
   const [bottomTab, setBottomTab] = useState<"logs" | "rules">("logs");
 
+  const serversSeq = useRef(0);
+  const invSeq = useRef(0);
+
   async function loadServers() {
+    const seq = ++serversSeq.current;
     const q = new URLSearchParams({ page: String(page), per_page: String(pageSize) });
     if (filter !== "all") q.set("status", filter);
     const r = await api.get<{ servers: McpServer[]; pagination: PaginationMeta }>(`/mcp/servers?${q}`);
+    if (seq !== serversSeq.current) return;
     setServers(r.servers ?? []);
     setTotal(r.pagination?.total_items ?? r.servers?.length ?? 0);
   }
 
   async function loadInvocations() {
+    const seq = ++invSeq.current;
     const q = new URLSearchParams({ page: String(invPage), per_page: String(invPageSize) });
     if (invFilter !== "all") q.set("status", invFilter);
     const r = await api.get<{ invocations: McpInvocation[]; pagination: PaginationMeta }>(`/mcp/invocations?${q}`);
+    if (seq !== invSeq.current) return;
     setInvocations(r.invocations ?? []);
     setInvTotal(r.pagination?.total_items ?? r.invocations?.length ?? 0);
   }
@@ -172,6 +179,10 @@ export function McpManagement() {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const safePage = Math.min(page, pageCount);
   const visible = servers;
+
+  useEffect(() => {
+    if (!loading && total > 0 && page > pageCount) setPage(pageCount);
+  }, [loading, total, page, pageCount]);
 
   useEffect(() => {
     if (visible.length === 0) return;
@@ -482,7 +493,7 @@ export function McpManagement() {
               aria-pressed={bottomTab === "logs"}
               className={`cursor-pointer rounded-md px-3 py-2 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${bottomTab === "logs" ? "bg-brand-100 text-brand-800" : "text-text-muted hover:text-text"}`}
             >
-              Invocation Logs ({invTotal})
+              Invocation Logs ({invTotal}{invFilter !== "all" ? " hasil filter" : ""})
             </button>
             <button
               type="button"
@@ -519,8 +530,15 @@ export function McpManagement() {
                       {visibleInv.map((inv) => (
                         <tr
                           key={inv.id}
+                          tabIndex={0}
                           onClick={() => setInvDetail(inv)}
-                          className="cursor-pointer border-b border-border/60 last:border-0 hover:bg-surface-low"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setInvDetail(inv);
+                            }
+                          }}
+                          className="cursor-pointer border-b border-border/60 last:border-0 hover:bg-surface-low focus:bg-surface-low focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-700/40"
                           title="Lihat detail invocation"
                         >
                           <td className="whitespace-nowrap py-2.5 pr-3 tabular-nums text-text-muted">{fmtClock(inv.created_at)}</td>
@@ -666,23 +684,27 @@ function InvocationDetailModal({
   onDecided: () => Promise<void>;
 }) {
   const [approval, setApproval] = useState<Approval | null>(null);
+  const [approvalError, setApprovalError] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
 
+  async function loadApproval(id: string) {
+    setApprovalError("");
+    try {
+      setApproval(await api.get<Approval>(`/approvals/${id}`));
+    } catch (e) {
+      setApproval(null);
+      setApprovalError(e instanceof Error ? e.message : "Gagal memuat approval.");
+    }
+  }
+
   useEffect(() => {
     setApproval(null);
+    setApprovalError("");
     setNote("");
     if (!inv?.approval_id) return;
-    let cancelled = false;
-    api
-      .get<Approval>(`/approvals/${inv.approval_id}`)
-      .then((r) => {
-        if (!cancelled) setApproval(r);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+    void loadApproval(inv.approval_id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inv?.approval_id]);
 
   async function decide(decision: "approved" | "rejected") {
@@ -725,7 +747,14 @@ function InvocationDetailModal({
           {inv.approval_id && (
             <div className="rounded-md border border-border bg-surface-low p-3">
               <p className="text-[13px] font-semibold text-text">Keputusan approval</p>
-              {!approval ? (
+              {approvalError ? (
+                <div className="mt-1">
+                  <p className="text-[13px] text-danger" role="alert">Gagal memuat approval: {approvalError}</p>
+                  <Button variant="secondary" className="mt-2" onClick={() => inv.approval_id && void loadApproval(inv.approval_id)}>
+                    Muat Ulang Approval
+                  </Button>
+                </div>
+              ) : !approval ? (
                 <p className="mt-1 flex items-center gap-2 text-[13px] text-text-muted"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Memuat approval…</p>
               ) : approval.status === "pending" ? (
                 <>
@@ -763,6 +792,19 @@ function DetailField({ label, value, mono }: { label: string; value: string; mon
   );
 }
 
+function isPrivateEditHost(h: string): boolean {
+  const host = h.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (!host.includes(".") && !host.includes(":")) return true;
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+  }
+  return host === "::1";
+}
+
 function EditServerModal({
   server,
   onClose,
@@ -795,22 +837,28 @@ function EditServerModal({
       return;
     }
     const ep = endpoint.trim();
-    if (ep) {
-      try {
-        const u = new URL(ep);
-        if (u.username || u.password) {
-          setErr("Endpoint tidak boleh mengandung kredensial userinfo.");
-          return;
-        }
-        const allowLocal = (server.egress_policy as Record<string, unknown> | undefined)?.allow_local === true;
-        if (u.protocol !== "https:" && !(u.protocol === "http:" && allowLocal)) {
-          setErr("Endpoint harus HTTPS (HTTP hanya bila target privat diizinkan di egress policy).");
-          return;
-        }
-      } catch {
-        setErr("Endpoint bukan URL yang valid.");
+    if (!ep) {
+      setErr("Endpoint URL wajib diisi.");
+      return;
+    }
+    try {
+      const u = new URL(ep);
+      if (u.username || u.password) {
+        setErr("Endpoint tidak boleh mengandung kredensial userinfo.");
         return;
       }
+      const allowLocal = (server.egress_policy as Record<string, unknown> | undefined)?.allow_local === true;
+      if (u.protocol !== "https:" && !(u.protocol === "http:" && allowLocal)) {
+        setErr("Endpoint harus HTTPS (HTTP hanya bila target privat diizinkan di egress policy).");
+        return;
+      }
+      if (u.protocol === "https:" && isPrivateEditHost(u.hostname) && !allowLocal) {
+        setErr("Endpoint HTTPS ke host privat hanya diizinkan bila target privat diizinkan di egress policy.");
+        return;
+      }
+    } catch {
+      setErr("Endpoint bukan URL yang valid.");
+      return;
     }
     const timeout = Number(timeoutSec);
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > 300) {

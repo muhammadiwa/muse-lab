@@ -264,7 +264,7 @@ export function Dashboard() {
               <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-0 py-1">
                 <div className="flex min-w-0 flex-col gap-2">
                   <GatewayNode icon={Users} label="Agents" count={data.counts.total_agents} onClick={() => navigate("/agents")} />
-                  <GatewayNode icon={Boxes} label="MCP Tools" count={mcpTotal} onClick={() => navigate("/mcp")} />
+                  <GatewayNode icon={Boxes} label="MCP Server" count={mcpTotal} onClick={() => navigate("/mcp")} />
                   <GatewayNode icon={Workflow} label="Workflow" count={0} onClick={() => navigate("/workflows")} />
                 </div>
 

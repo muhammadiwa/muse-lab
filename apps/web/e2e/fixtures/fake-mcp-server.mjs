@@ -35,14 +35,30 @@ function sendJson(res, status, body, sessionId) {
   res.end(payload);
 }
 
+const MAX_BODY_BYTES = 1 << 20;
+const SESSION_ID = "e2e-session-1";
+
 const server = createServer((req, res) => {
   if (req.method !== "POST") {
     res.writeHead(405).end();
     return;
   }
   let raw = "";
-  req.on("data", (chunk) => (raw += chunk));
+  let size = 0;
+  let tooLarge = false;
+  req.on("data", (chunk) => {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      tooLarge = true;
+      return;
+    }
+    raw += chunk;
+  });
   req.on("end", () => {
+    if (tooLarge) {
+      sendJson(res, 413, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "request too large" } });
+      return;
+    }
     let msg;
     try {
       msg = JSON.parse(raw || "{}");
@@ -51,6 +67,10 @@ const server = createServer((req, res) => {
       return;
     }
     const { id, method, params } = msg;
+    if ((method === "tools/list" || method === "tools/call") && req.headers["mcp-session-id"] !== SESSION_ID) {
+      sendJson(res, 404, { jsonrpc: "2.0", id, error: { code: -32000, message: "session not found" } });
+      return;
+    }
     if (method === "initialize") {
       sendJson(
         res,
@@ -64,7 +84,7 @@ const server = createServer((req, res) => {
             serverInfo: { name: "e2e-fake-mcp", version: "1.0.0" },
           },
         },
-        "e2e-session-1",
+        SESSION_ID,
       );
       return;
     }

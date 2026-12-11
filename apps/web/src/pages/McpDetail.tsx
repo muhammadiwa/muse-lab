@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Activity, ArrowLeft, Check, Info, Loader2, Lock, Pencil, Play, Plus, Search, X } from "lucide-react";
 import {
@@ -113,15 +113,20 @@ export function McpDetail() {
   const [testError, setTestError] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [bindings, setBindings] = useState<McpToolBindingInfo[] | null>(null);
+  const [bindingsError, setBindingsError] = useState(false);
+  const toolsSeq = useRef(0);
+  const selectedToolIdRef = useRef(selectedToolId);
   const [secretDraft, setSecretDraft] = useState("");
   const [authMode, setAuthMode] = useState("bearer");
   const [authHeader, setAuthHeader] = useState("X-Api-Key");
 
   async function loadTools(pg: number, size: number) {
     if (!serverId) return;
+    const seq = ++toolsSeq.current;
     const r = await api.get<{ tools: McpTool[]; pagination: PaginationMeta }>(
       `/mcp/servers/${serverId}/tools?page=${pg}&per_page=${size}`,
     );
+    if (seq !== toolsSeq.current) return;
     const items = r.tools ?? [];
     setTools(items);
     setToolsTotal(r.pagination?.total_items ?? items.length);
@@ -139,11 +144,7 @@ export function McpDetail() {
     setLoading(true);
     setError("");
     try {
-      const [srv] = await Promise.all([
-        api.get<McpServer>(`/mcp/servers/${serverId}`),
-        loadTools(page, pageSize),
-        loadEnabledCount(),
-      ]);
+      const srv = await api.get<McpServer>(`/mcp/servers/${serverId}`);
       setServer(srv);
       setStatusDraft(srv.status);
       const egress = (srv.egress_policy ?? {}) as Record<string, unknown>;
@@ -156,12 +157,18 @@ export function McpDetail() {
     } finally {
       setLoading(false);
     }
+    void Promise.allSettled([loadTools(page, pageSize), loadEnabledCount()]);
   }
 
   useEffect(() => {
+    setPage(1);
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverId]);
+
+  useEffect(() => {
+    selectedToolIdRef.current = selectedToolId;
+  }, [selectedToolId]);
 
   useEffect(() => {
     void loadTools(page, pageSize).catch(() => undefined);
@@ -192,13 +199,17 @@ export function McpDetail() {
     }
     let cancelled = false;
     setBindings(null);
+    setBindingsError(false);
     api
       .get<{ bindings: McpToolBindingInfo[] }>(`/mcp/tools/${selectedTool.id}/bindings`)
       .then((r) => {
         if (!cancelled) setBindings(r.bindings ?? []);
       })
       .catch(() => {
-        if (!cancelled) setBindings([]);
+        if (!cancelled) {
+          setBindings([]);
+          setBindingsError(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -234,6 +245,7 @@ export function McpDetail() {
     setBusy("discover");
     try {
       const preview = await api.post<McpDiscoveryPreview>(`/mcp/servers/${server.id}/discover`);
+      if (!preview) throw new Error("Respons discovery kosong dari server.");
       setDiscoverPreview(preview);
       const checked: Record<string, boolean> = {};
       const risks: Record<string, string> = {};
@@ -259,7 +271,11 @@ export function McpDetail() {
     if (!server) return;
     const selections = Object.entries(discoverChecked)
       .filter(([, v]) => v)
-      .map(([toolName]) => ({ tool_name: toolName, risk_level: discoverRisk[toolName] ?? "" }));
+      .map(([toolName]) =>
+        discoverRisk[toolName]
+          ? { tool_name: toolName, risk_level: discoverRisk[toolName] }
+          : { tool_name: toolName },
+      );
     if (selections.length === 0) return;
     setBusy("apply");
     try {
@@ -289,16 +305,24 @@ export function McpDetail() {
       setTestResult(null);
       return;
     }
+    if (!confirm && (selectedTool.risk_level === "high" || selectedTool.risk_level === "critical")) {
+      setConfirmOpen(true);
+      return;
+    }
+    const runToolId = selectedTool.id;
+    const runServerId = server.id;
     setBusy("test");
     setTestError("");
     try {
-      const res = await api.post<McpTestResult>(`/mcp/servers/${server.id}/tools/${selectedTool.id}/test`, {
+      const res = await api.post<McpTestResult>(`/mcp/servers/${runServerId}/tools/${runToolId}/test`, {
         arguments: args,
         confirm,
       });
+      if (selectedToolIdRef.current !== runToolId) return;
       setTestResult(res);
     } catch (e) {
-      if (e instanceof ApiError && (e.code === "approval_required" || e.status === 403)) {
+      if (selectedToolIdRef.current !== runToolId) return;
+      if (e instanceof ApiError && e.code === "approval_required") {
         setConfirmOpen(true);
       } else {
         setTestError(e instanceof Error ? e.message : "Test tool gagal dijalankan.");
@@ -311,8 +335,13 @@ export function McpDetail() {
 
   async function saveSecret() {
     if (!server) return;
-    if (!secretDraft.trim()) {
-      setNotice("Secret baru wajib diisi untuk disimpan.");
+    const egress = (server.egress_policy ?? {}) as Record<string, unknown>;
+    const currentMode = typeof egress.auth_mode === "string" && egress.auth_mode ? egress.auth_mode : "bearer";
+    const currentHeader = typeof egress.auth_header === "string" && egress.auth_header ? egress.auth_header : "X-Api-Key";
+    const authDirty =
+      authMode !== currentMode || (authMode === "custom_header" && authHeader.trim() !== currentHeader);
+    if (!secretDraft.trim() && !authDirty) {
+      setNotice("Secret baru wajib diisi, atau ubah mode/header auth untuk menyimpannya tanpa secret baru.");
       return;
     }
     setBusy("secret");
@@ -482,8 +511,8 @@ export function McpDetail() {
 
       <section aria-label="Ringkasan server" className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Total Tools" value={String(toolsTotal)} />
-        <StatCard label="Enabled Aktif" value={`${enabledCount} / ${tools.length}`} accent />
-        <StatCard label="Disabled" value={String(tools.length - enabledCount)} />
+        <StatCard label="Enabled Aktif" value={`${enabledCount} / ${toolsTotal}`} accent />
+        <StatCard label="Disabled" value={String(toolsTotal - enabledCount)} />
         <StatCard label="Timeout Deadline" value={timeoutSec > 0 ? `${timeoutSec} detik` : "—"} />
       </section>
 
@@ -597,7 +626,7 @@ export function McpDetail() {
             <>
 
               {selectedTool && tab === "schema" && (
-                <div className="space-y-5 px-5 py-4">
+                <div className="space-y-5 px-5 py-4" role="tabpanel" aria-label="Schema dan policy">
                   <SchemaBlock title="Input Schema" value={selectedTool.input_schema} />
                   <SchemaBlock title="Output Schema" value={selectedTool.output_schema} />
                   <p className="text-[12px] text-text-muted">
@@ -633,6 +662,10 @@ export function McpDetail() {
                       {bindings === null ? (
                         <p className="mt-1.5 flex items-center gap-2 text-[13px] text-text-muted">
                           <Loader2 className="h-3.5 w-3.5 animate-spin" /> Memuat binding…
+                        </p>
+                      ) : bindingsError ? (
+                        <p className="mt-1.5 text-[13px] leading-relaxed text-danger" role="alert">
+                          Gagal memuat binding tool ini. Ini berbeda dari tool yang belum terikat — coba muat ulang halaman.
                         </p>
                       ) : bindings.length === 0 ? (
                         <p className="mt-1.5 text-[13px] leading-relaxed text-text-muted">
@@ -692,7 +725,7 @@ export function McpDetail() {
               )}
 
               {selectedTool && tab === "test" && (
-                <div className="space-y-4 px-5 py-4">
+                <div className="space-y-4 px-5 py-4" role="tabpanel" aria-label="Test tool">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded-full bg-brand-100 px-2.5 py-1 text-[11px] font-semibold text-brand-800">Live tools/call</span>
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${riskCls(selectedTool.risk_level)}`}>
@@ -770,7 +803,7 @@ export function McpDetail() {
               )}
 
               {tab === "vault" && (
-                <div className="space-y-5 px-5 py-4">
+                <div className="space-y-5 px-5 py-4" role="tabpanel" aria-label="Connection dan secret vault">
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div>
                       <p className="mb-1.5 text-[13px] font-semibold text-text">Endpoint URL</p>
@@ -1033,11 +1066,24 @@ export function McpDetail() {
 
             {(discoverPreview.removed_tools ?? []).length > 0 && (
               <div className="rounded-md border border-warning/30 bg-warning/5 px-3 py-2.5">
-                <h3 className="text-[13px] font-bold text-text">Tidak Ada Lagi di Server</h3>
+                <h3 className="text-[13px] font-bold text-text">Tidak Ada Lagi di Server {(discoverPreview.removed_tools ?? []).length}</h3>
                 <p className="mt-0.5 text-[12px] text-text-muted">
-                  Tool berikut tidak muncul lagi di tools/list. Discovery tidak pernah menghapus tool, tetapi apply akan menonaktifkannya agar tidak bisa dieksekusi lewat binding lama.
+                  Tool berikut tidak muncul lagi di tools/list. Discovery tidak pernah menghapus tool, tetapi apply akan menonaktifkannya agar tidak bisa dieksekusi lewat binding lama. Centang untuk menonaktifkannya lewat apply tanpa perubahan lain.
                 </p>
-                <p className="mt-1.5 font-mono text-[12px] text-text">{(discoverPreview.removed_tools ?? []).join(", ")}</p>
+                <ul className="mt-2 space-y-1.5">
+                  {(discoverPreview.removed_tools ?? []).map((name) => (
+                    <li key={name} className="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-2">
+                      <Checkbox
+                        id={`disc-removed-${name}`}
+                        checked={discoverChecked[name] ?? false}
+                        onChange={(v) => setDiscoverChecked((prev) => ({ ...prev, [name]: v }))}
+                      >
+                        <span className="font-mono text-[12px] font-semibold text-text">{name}</span>
+                      </Checkbox>
+                      <span className="text-[12px] text-text-muted">akan dinonaktifkan</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 
@@ -1227,22 +1273,16 @@ function ToolModal({
     }
   }, [state]);
 
-  const inputValid = useMemo(() => {
+  const isObjectSchema = (text: string): boolean => {
     try {
-      JSON.parse(inputSchema || "{}");
-      return true;
+      const parsed = JSON.parse(text || "{}") as unknown;
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
     } catch {
       return false;
     }
-  }, [inputSchema]);
-  const outputValid = useMemo(() => {
-    try {
-      JSON.parse(outputSchema || "{}");
-      return true;
-    } catch {
-      return false;
-    }
-  }, [outputSchema]);
+  };
+  const inputValid = useMemo(() => isObjectSchema(inputSchema), [inputSchema]);
+  const outputValid = useMemo(() => isObjectSchema(outputSchema), [outputSchema]);
 
   async function save() {
     if (!state) return;
@@ -1311,11 +1351,14 @@ function ToolModal({
             onChange={(e) => setRisk(e.target.value)}
             className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm capitalize text-text focus:outline-none focus:ring-2 focus:ring-brand-700/20"
           >
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
+            <option value="low" disabled={isEdit && state?.tool?.risk_level === "critical"}>Low</option>
+            <option value="medium" disabled={isEdit && state?.tool?.risk_level === "critical"}>Medium</option>
+            <option value="high" disabled={isEdit && state?.tool?.risk_level === "critical"}>High</option>
             <option value="critical">Critical</option>
           </select>
+          {isEdit && state?.tool?.risk_level === "critical" && (
+            <p className="mt-1 text-[12px] text-text-muted">Risk Critical tidak dapat diturunkan.</p>
+          )}
         </div>
         <SchemaEditor
           id="tool-input-schema"
