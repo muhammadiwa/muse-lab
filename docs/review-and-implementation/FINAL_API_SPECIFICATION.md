@@ -243,16 +243,19 @@ Error MCP memakai envelope kanonik `{ "error": { "code": "...", "message": "..."
 
 | Method | URL | Permission | Tabel | Idempotency |
 |---|---|---|---|---|
-| GET | `/workflows` | member | workflows | — |
-| POST | `/workflows` | Owner/Admin/Operator | workflows | ✅ |
-| GET | `/workflows/{id}` | member | workflows | — |
-| PATCH | `/workflows/{id}` | Owner/Admin | workflows | — |
-| POST | `/workflows/{id}/validate` | Owner/Admin | workflow_versions | — |
-| POST | `/workflows/{id}/publish` | Owner/Admin | workflow_versions | — |
-| POST | `/workflows/{id}/run` | Operator/Admin | workflow_runs | ✅ |
-| GET | `/workflows/{id}/runs` | member | workflow_runs | ✅ (ditambahkan) |
-| POST | `/workflow-runs/{id}/cancel` | Operator/Admin | workflow_runs | — |
+| GET | `/workflows?page&per_page&status` | member | workflows | — |
+| POST | `/workflows` | auth member | workflows+workflow_versions | — |
+| GET | `/workflows/{id}` | member | workflows+versions | — |
+| PATCH | `/workflows/{id}` | auth member | workflows | — |
+| PUT | `/workflows/{id}/definition` | auth member | workflow_versions+nodes+edges | — |
+| POST | `/workflows/{id}/validate` | auth member | workflow_versions | — |
+| POST | `/workflows/{id}/publish` | auth member | workflow_versions | — |
+| POST | `/workflows/{id}/run` | auth member | workflow_runs | — |
+| GET | `/workflows/{id}/runs?page&per_page` | member | workflow_runs | — |
+| POST | `/workflow-runs/{id}/cancel` | auth member | workflow_runs | — |
 | GET | `/workflow-runs/{id}` | member | workflow_runs | — |
+
+Penegakan memakai model auth member single-user (lihat legenda seksi 2). `POST /workflows` membuat workflow draft plus versi 1 berisi skeleton `start -> end`. Detail mengembalikan `{ workflow, latest_version, published_version }`. `PUT .../definition` dengan body `{ "definition": { "nodes": [{ "key", "type", "config" }], "edges": [{ "source", "target" }] } }` memperbarui draft terbaru atau membuat versi draft baru bila versi terbaru sudah published; versi published tidak pernah diubah. `POST .../validate` menerima definition opsional dan selalu membalas 200 `{ "valid": bool, "errors": [{ "node_key"?, "message" }] }`. Publish menolak 422 `workflow_invalid` bila DAG tidak valid. Run membuat `workflow_run` berstatus `queued` pada versi published; eksekusi node dilakukan workflow engine (M6-03) sehingga run tetap queued sampai engine mengklaimnya.
 
 ### 2.12 Logs, usage, settings, files, notifications, vault
 
