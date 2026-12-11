@@ -65,8 +65,8 @@ Per workspace, per room, per agent, per user approval:
 - Allowlist pada `agent_tool_bindings` (terikat `agent_version_id`).
 - Scope: tool hanya bisa dipanggil dari run yang agent-nya ter-allowlist, dalam workspace yang sama.
 - `approval_mode`: `never` | `auto` (policy) | `always` (human) — destructive/external side-effect wajib `always`.
-- `limits`: `max_calls_per_run`, `max_concurrent`, `max_input_bytes`, `max_output_bytes`, `timeout_ms`.
-- Explosion limit global (G-17): `max_calls_per_run` per run, `max_concurrent_mcp_invocations` per workspace.
+- `limits` kanonik yang ditegakkan gateway: `max_calls` (batas panggilan per run untuk binding ini), `max_output` (cap byte output; default 64 KiB bila tidak di-set), `max_input_bytes` (cap byte argumen JSON; hanya bila di-set), `timeout_ms` (override timeout per binding; bila tidak di-set memakai timeout server), `allow_private_targets` (boolean). Kunci lama `max_calls_per_run`, `max_output_bytes`, `max_concurrent`, dan cap konkuren per workspace **tidak ditegakkan** dan tidak boleh diklaim aktif.
+- Explosion limit yang ditegakkan saat ini hanya `max_calls` per run per binding.
 
 ---
 
@@ -104,7 +104,7 @@ Tool invocation yang membutuhkan approval membuat record `approvals` dengan `res
 - Validasi memakai subset JSON Schema internal: required, tipe primitif, panjang string, `pattern`, batas angka, enum, `items`, dan `additionalProperties`. Keyword `format` dan `$ref` diabaikan (permisif, tidak fail-closed).
 - Input divalidasi terhadap `input_schema` katalog sebelum approval dan sebelum eksekusi; kegagalan dicatat `denied` dengan `error_code=schema_invalid` dan bukan pelanggaran policy.
 - Output divalidasi terhadap `output_schema` bila terdaftar; kegagalan dicatat `failed` dengan `error_code=output_invalid`.
-- Cap output size (`MCP_MAX_OUTPUT_BYTES`); truncate/error bila melebihi. Output diredaksi (kunci secret-shaped) sebelum disimpan dan diperlakukan untrusted.
+- Cap output size ditegakkan lewat limit binding `max_output` dengan default 64 KiB; lingkungan `MCP_MAX_OUTPUT_BYTES` tidak dibaca. Output diredaksi (kunci secret-shaped) sebelum disimpan dan diperlakukan untrusted.
 
 ---
 

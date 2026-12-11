@@ -31,7 +31,7 @@ Kode error standar: `VALIDATION_ERROR`, `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOU
 
 ## 2. Katalog endpoint
 
-Legenda permission: **O**wner, **A**dmin, **Op**erator, **V**iewer, **S**ervice identity.
+Legenda permission: **O**wner, **A**dmin, **Op**erator, **V**iewer, **S**ervice identity. Penegakan aktual runtime saat ini adalah mode single-user: semua route terproteksi cukup memakai auth Bearer + membership workspace (`auth member`), tanpa cek role RBAC. Label Owner/Admin/Operator/Viewer pada tabel adalah target peran masa depan, bukan penegakan runtime.
 
 ### 2.1 Workspace & identity
 
@@ -170,22 +170,22 @@ Semua route di bawah berada di grup terproteksi (auth Bearer + `X-Workspace-ID`)
 | Method | URL | Permission | Tabel |
 |---|---|---|---|
 | GET | `/mcp/servers?page&per_page&status` | member | mcp_servers |
-| POST | `/mcp/servers` | auth member | mcp_servers | ✅ |
+| POST | `/mcp/servers` | auth member | mcp_servers |
 | GET | `/mcp/servers/{serverId}` | member | mcp_servers |
 | PATCH | `/mcp/servers/{serverId}` | auth member | mcp_servers |
 | DELETE | `/mcp/servers/{serverId}` (arsip) | auth member | mcp_servers |
-| POST | `/mcp/servers/{serverId}/probe` | auth member | mcp_servers | ✅ |
-| POST | `/mcp/servers/{serverId}/discover` | auth member | mcp_tools | ✅ |
-| POST | `/mcp/servers/{serverId}/discover/apply` | auth member | mcp_tools | ✅ |
-| PUT | `/mcp/servers/{serverId}/secret` | auth member | secret_references | ✅ |
+| POST | `/mcp/servers/{serverId}/probe` | auth member | mcp_servers |
+| POST | `/mcp/servers/{serverId}/discover` | auth member | mcp_tools |
+| POST | `/mcp/servers/{serverId}/discover/apply` | auth member | mcp_tools |
+| PUT | `/mcp/servers/{serverId}/secret` | auth member | secret_references |
 | GET | `/mcp/servers/{serverId}/tools?page&per_page&enabled` | member | mcp_tools |
-| POST | `/mcp/servers/{serverId}/tools` (manual, disabled) | auth member | mcp_tools | ✅ |
+| POST | `/mcp/servers/{serverId}/tools` (manual, disabled) | auth member | mcp_tools |
 | PATCH | `/mcp/tools/{toolId}` | auth member | mcp_tools |
-| POST | `/mcp/servers/{serverId}/tools/{toolId}/test` | auth member | tool_invocations | ✅ |
+| POST | `/mcp/servers/{serverId}/tools/{toolId}/test` | auth member | tool_invocations |
 | GET | `/mcp/tools/{toolId}/bindings` | member | agent_tool_bindings |
 | GET | `/mcp/invocations?run_id&status&page&per_page` | member | tool_invocations |
 
-Binding tool ke versi agent diatur lewat `PUT /agents/{agentId}/versions/{versionId}/tools` (di luar seksi ini). Event WebSocket `mcp.server.health.changed`, `mcp.tool.discovered`, dan `mcp.invocation.completed` belum terbukti ter-emisi oleh implementasi saat ini.
+Binding tool ke versi agent diatur lewat `PUT /agents/{agentId}/versions/{versionId}/tools` (di luar seksi ini). Limit binding yang ditegakkan gateway: `max_calls`, `max_output`, `max_input_bytes`, `timeout_ms`, `allow_private_targets`. Konfirmasi test sandbox adalah self-confirm oleh member terautentikasi, bukan approval aktor kedua dan tidak membuat record `approvals`. Event WebSocket `mcp.server.health.changed`, `mcp.tool.discovered`, dan `mcp.invocation.completed` belum terbukti ter-emisi oleh implementasi saat ini. Endpoint MCP tidak memakai `Idempotency-Key`; proteksi replay hanya berlaku pada invocation gateway lewat `tool_call_id` per run.
 
 Request `POST /mcp/servers` dan `PATCH /mcp/servers/{serverId}` (semua field PATCH opsional):
 
