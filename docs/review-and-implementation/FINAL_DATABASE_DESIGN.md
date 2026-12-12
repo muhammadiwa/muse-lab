@@ -492,7 +492,7 @@ Keputusan: **semua data (termasuk secret/cookie) tersimpan di PostgreSQL, tanpa 
 | workflow_version_id | uuid | FK NOT NULL |
 | source_node_id | uuid | FK workflow_nodes |
 | target_node_id | uuid | FK workflow_nodes |
-| condition | jsonb | NULL |
+| condition | jsonb | NULL (belum dimigrasikan; guard condition saat ini hidup di definition JSONB sebagai string edge `condition`) |
 
 #### `workflow_runs`
 | Kolom | Tipe | Constraint |
@@ -503,9 +503,14 @@ Keputusan: **semua data (termasuk secret/cookie) tersimpan di PostgreSQL, tanpa 
 | workflow_version_id | uuid | FK NOT NULL |
 | status | text | CHECK IN (queued, running, waiting_approval, succeeded, failed, cancelled) |
 | trigger_type | text | CHECK IN (manual, schedule, webhook) |
-| trigger_payload_redacted | jsonb | NULL |
+| trigger_payload_redacted | jsonb | NULL (belum ditulis produser trigger mana pun) |
 | started_at/finished_at | timestamptz | |
 | trace_id | uuid | NOT NULL |
+| created_by | uuid | FK users NULL (0026; dipakai engine untuk agent_task) |
+| current_node_key | text | NULL (0026) |
+| node_results | jsonb | NOT NULL DEFAULT '[]' (0026; hasil per node engine) |
+| next_run_at | timestamptz | NULL (0026; bangun dari delay) |
+| attempt | int | NOT NULL DEFAULT 0 (0026; CAS engine, reset saat retry) |
 
 ---
 
