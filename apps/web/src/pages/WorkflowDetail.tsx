@@ -18,6 +18,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  ApiError,
   api,
   type PaginationMeta,
   type WorkflowDefinition,
@@ -115,6 +116,29 @@ function buildDefinition(steps: Step[]): WorkflowDefinition {
   return { nodes, edges };
 }
 
+const BUILDER_TYPES = new Set(["start", "agent_task", "approval", "delay", "notify", "transform", "end"]);
+
+// The builder edits a single chain. A definition is linear when it is
+// exactly one start -> ... -> end chain with no condition edges and
+// only builder-supported node types.
+function isLinearDefinition(def: WorkflowDefinition): boolean {
+  const nodes = def.nodes ?? [];
+  if (nodes.length < 2) return false;
+  if (!nodes.every((n) => BUILDER_TYPES.has(n.type))) return false;
+  if (!def.edges.every((e) => !e.condition)) return false;
+  const outDeg = new Map<string, number>();
+  const inDeg = new Map<string, number>();
+  for (const e of def.edges) {
+    outDeg.set(e.source, (outDeg.get(e.source) ?? 0) + 1);
+    inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1);
+  }
+  if (def.edges.length !== nodes.length - 1) return false;
+  for (const n of nodes) {
+    if ((outDeg.get(n.key) ?? 0) > 1 || (inDeg.get(n.key) ?? 0) > 1) return false;
+  }
+  return true;
+}
+
 interface AgentOption {
   id: string;
   name: string;
@@ -123,6 +147,8 @@ interface AgentOption {
 export function WorkflowDetail() {
   const { workflowId } = useParams();
   const [detail, setDetail] = useState<WorkflowDetailData | null>(null);
+  const [loadedLinear, setLoadedLinear] = useState(true);
+  const [runsError, setRunsError] = useState("");
   const [steps, setSteps] = useState<Step[]>([]);
   const [savedSnapshot, setSavedSnapshot] = useState("");
   const [agents, setAgents] = useState<AgentOption[]>([]);
@@ -151,6 +177,7 @@ export function WorkflowDetail() {
       ? d.latest_version.definition
       : d.published_version?.definition ?? d.latest_version?.definition ?? defaultDefinition();
     const loaded = stepsFromDefinition(editable);
+    setLoadedLinear(isLinearDefinition(editable));
     setSteps(loaded);
     setSavedSnapshot(JSON.stringify(buildDefinition(loaded)));
     setSelectedKey(loaded[0]?.key ?? "");
@@ -171,17 +198,17 @@ export function WorkflowDetail() {
     }
   }
 
-  async function loadRuns() {
+  async function loadRuns(pg: number = runPage) {
     if (!workflowId) return;
     try {
       const r = await api.get<{ runs: WorkflowRun[]; pagination: PaginationMeta }>(
-        `/workflows/${workflowId}/runs?page=${runPage}&per_page=${runPageSize}`,
+        `/workflows/${workflowId}/runs?page=${pg}&per_page=${runPageSize}`,
       );
       setRuns(r.runs ?? []);
       setRunsTotal(r.pagination?.total_items ?? r.runs?.length ?? 0);
-    } catch {
-      setRuns([]);
-      setRunsTotal(0);
+      setRunsError("");
+    } catch (e) {
+      setRunsError(e instanceof Error ? e.message : "Gagal memuat riwayat run.");
     }
   }
 
@@ -193,6 +220,25 @@ export function WorkflowDetail() {
       .catch(() => setAgents([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflowId]);
+
+  // A step may reference an agent beyond the first 100 listed; fetch
+  // it singly so the select never renders blank for a valid agent.
+  useEffect(() => {
+    const step = steps.find((s) => s.key === selectedKey);
+    const agentID = step?.type === "agent_task" && typeof step.config.agent_id === "string" ? step.config.agent_id : "";
+    if (!agentID || agents.some((a) => a.id === agentID)) return;
+    let cancelled = false;
+    api
+      .get<AgentOption>(`/agents/${agentID}`)
+      .then((a) => {
+        if (!cancelled && a?.id === agentID) setAgents((prev) => (prev.some((x) => x.id === agentID) ? prev : [{ id: a.id, name: a.name }, ...prev]));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedKey]);
 
   useEffect(() => {
     void loadRuns();
@@ -293,7 +339,12 @@ export function WorkflowDetail() {
       setNotice("Workflow berhasil dipublish. Versi ini tidak dapat diubah lagi; perubahan membuat draft versi baru.");
       await load();
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : "Gagal mempublish workflow.");
+      if (e instanceof ApiError && e.code === "workflow_invalid" && e.details?.length) {
+        setValidation(e.details.map((d) => ({ node_key: d.field === "definition" ? undefined : d.field, message: d.reason })));
+        setNotice("Definisi belum valid. Periksa daftar kesalahan validasi.");
+      } else {
+        setNotice(e instanceof Error ? e.message : "Gagal mempublish workflow.");
+      }
     } finally {
       setBusy("");
     }
@@ -307,7 +358,7 @@ export function WorkflowDetail() {
       await api.post(`/workflows/${workflowId}/run`, {});
       setNotice("Run workflow dibuat dan masuk antrean (queued).");
       setRunPage(1);
-      void loadRuns();
+      void loadRuns(1);
       await loadCountsOnly();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Gagal menjalankan workflow.");
@@ -333,7 +384,7 @@ export function WorkflowDetail() {
       await api.post(`/workflow-runs/${run.id}/retry`, {});
       setNotice("Run gagal diulang dari node yang gagal.");
       setRunPage(1);
-      void loadRuns();
+      void loadRuns(1);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Gagal mengulang run.");
     } finally {
@@ -498,9 +549,9 @@ export function WorkflowDetail() {
           {wf.description && <p className="mt-1 max-w-2xl text-sm text-text-muted">{wf.description}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" loading={busy === "save"} disabled={!dirty} onClick={() => void saveDraft()}>Simpan Draft</Button>
+          <Button variant="secondary" loading={busy === "save"} disabled={!dirty || !loadedLinear} title={!loadedLinear ? "Definisi non-linear tidak dapat disimpan dari builder ini" : undefined} onClick={() => void saveDraft()}>Simpan Draft</Button>
           <Button variant="secondary" loading={busy === "validate"} onClick={() => void validate()}>Validasi</Button>
-          <Button variant="secondary" loading={busy === "publish"} onClick={() => void publish()}>Publish</Button>
+          <Button variant="secondary" loading={busy === "publish"} disabled={!loadedLinear} title={!loadedLinear ? "Definisi non-linear tidak dapat dipublish dari builder ini" : undefined} onClick={() => void publish()}>Publish</Button>
           <Button loading={busy === "run"} disabled={!detail.published_version || wf.status === "paused"} onClick={() => void runWorkflow()}>
             <Play className="h-4 w-4" /> Jalankan
           </Button>
@@ -541,6 +592,12 @@ export function WorkflowDetail() {
               </Button>
             </div>
           </div>
+
+          {!loadedLinear && (
+            <div className="mx-5 mt-4 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-[13px] leading-relaxed text-text" role="alert">
+              Definisi tersimpan memiliki percabangan atau tipe node di luar builder linear (fan-out, condition, atau mcp_tool). Builder tidak dapat menampilkannya tanpa mengubah struktur, jadi Simpan dan Publish dinonaktifkan untuk mencegah penulisan ulang diam-diam. Definisi tetap dapat divalidasi dan run yang sudah dipublish tetap berjalan lewat engine.
+            </div>
+          )}
 
           <div className="space-y-0 px-5 py-4">
             <div className="flex items-center gap-3 rounded-md border border-brand-100 bg-brand-50 px-3.5 py-3">
@@ -639,6 +696,11 @@ export function WorkflowDetail() {
           <h2 className="text-[15px] font-bold text-text">Riwayat Run</h2>
           <p className="mt-0.5 text-[12px] text-text-muted">Engine menjalankan langkah berurutan pada versi published. Run yang gagal dapat diulang dari node yang gagal.</p>
         </div>
+        {runsError && (
+          <p className="mx-5 mt-3 rounded-md border border-danger/30 bg-danger/5 px-3 py-2.5 text-[13px] text-danger" role="alert">
+            Gagal memuat riwayat run: {runsError}
+          </p>
+        )}
         {runs.length === 0 ? (
           <p className="px-5 py-8 text-center text-sm text-text-muted">Belum ada run. Publish workflow lalu klik Jalankan untuk membuat run pertama.</p>
         ) : (

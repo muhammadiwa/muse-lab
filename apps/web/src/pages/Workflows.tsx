@@ -45,6 +45,7 @@ export function Workflows() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [confirmArchive, setConfirmArchive] = useState<Workflow | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -219,9 +220,11 @@ export function Workflows() {
             <WorkflowIcon className="mx-auto h-8 w-8 text-text-muted" aria-hidden="true" />
             <p className="mt-3 text-sm font-semibold text-text">Belum ada workflow</p>
             <p className="mt-1 text-[13px] text-text-muted">
-              {search.trim() || filter !== "all"
-                ? "Tidak ada workflow yang cocok dengan filter halaman ini."
-                : "Buat workflow pertama untuk menyusun otomatisasi multi-step antar agent."}
+              {search.trim()
+                ? "Tidak ada nama yang cocok di halaman ini. Pencarian hanya bekerja pada halaman yang sedang ditampilkan; gunakan filter status atau pindah halaman."
+                : filter !== "all"
+                  ? "Tidak ada workflow dengan status ini."
+                  : "Buat workflow pertama untuk menyusun otomatisasi multi-step antar agent."}
             </p>
             {!search.trim() && filter === "all" && (
               <Button className="mt-4" onClick={() => setCreateOpen(true)}>
@@ -252,7 +255,7 @@ export function Workflows() {
                       <button
                         type="button"
                         disabled={busy === w.id}
-                        onClick={() => void archiveWorkflow(w)}
+                        onClick={() => setConfirmArchive(w)}
                         aria-label={`Arsipkan workflow ${w.name}`}
                         className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[12px] font-semibold text-danger transition-colors hover:bg-danger/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -281,6 +284,25 @@ export function Workflows() {
           </>
         )}
       </Card>
+
+      <Modal open={confirmArchive !== null} title="Arsipkan Workflow" onClose={() => setConfirmArchive(null)}>
+        <div className="space-y-4">
+          <p className="text-sm leading-relaxed text-text">
+            Arsipkan workflow <span className="font-semibold">{confirmArchive?.name}</span>? Workflow terarsip tidak lagi muncul di daftar dan tidak dapat dijalankan. Tindakan ini tidak dapat dibatalkan dari UI.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setConfirmArchive(null)}>Tidak</Button>
+            <Button
+              loading={busy === confirmArchive?.id}
+              onClick={() => {
+                if (confirmArchive) void archiveWorkflow(confirmArchive).then(() => setConfirmArchive(null));
+              }}
+            >
+              Arsipkan
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal open={createOpen} title="Tambah Workflow" onClose={() => setCreateOpen(false)}>
         <div className="space-y-4">
