@@ -92,6 +92,10 @@ type WorkflowNodeDef struct {
 type WorkflowEdgeDef struct {
 	Source string `json:"source"`
 	Target string `json:"target"`
+	// Condition is an optional guard evaluated only when Source is a
+	// condition node: "field == value", "field != value",
+	// "field > n", "field < n", "field exists", or "default".
+	Condition string `json:"condition,omitempty"`
 }
 
 // WorkflowVersion is one immutable snapshot of a workflow definition.

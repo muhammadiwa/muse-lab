@@ -50,10 +50,18 @@ func (s *Store) GetWorkflow(ctx context.Context, workspaceID, id uuid.UUID) (*do
 	return scanWorkflow(row)
 }
 
+func (s *Store) GetWorkflowAny(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Workflow, error) {
+	row := s.pool.QueryRow(ctx, workflowSelect+` WHERE workspace_id = $1 AND id = $2`, workspaceID, id)
+	return scanWorkflow(row)
+}
+
 func (s *Store) ListWorkflowsPaged(ctx context.Context, workspaceID uuid.UUID, status string, page domain.PageRequest) (domain.PageResult[domain.Workflow], error) {
 	page = page.Normalized()
 	where := "WHERE workspace_id = $1 AND archived_at IS NULL"
 	args := []any{workspaceID}
+	if status == "archived" {
+		where = "WHERE workspace_id = $1"
+	}
 	if status != "" {
 		args = append(args, status)
 		where += fmt.Sprintf(" AND status = $%d", len(args))
@@ -143,7 +151,9 @@ func scanWorkflowVersion(row rowScanner) (*domain.WorkflowVersion, error) {
 		return nil, err
 	}
 	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &v.Definition)
+		if err := json.Unmarshal(raw, &v.Definition); err != nil {
+			return nil, err
+		}
 	}
 	if v.Definition.Nodes == nil {
 		v.Definition.Nodes = []domain.WorkflowNodeDef{}
@@ -175,7 +185,7 @@ func insertNodesEdges(ctx context.Context, tx pgx.Tx, versionID uuid.UUID, def d
 		src, ok1 := nodeIDs[e.Source]
 		dst, ok2 := nodeIDs[e.Target]
 		if !ok1 || !ok2 {
-			continue
+			return domain.ErrInvalidInput
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO workflow_edges (workflow_version_id, source_node_id, target_node_id)
@@ -224,7 +234,7 @@ func (s *Store) GetPublishedWorkflowVersion(ctx context.Context, workspaceID, wo
 	return scanWorkflowVersion(row)
 }
 
-func (s *Store) UpdateWorkflowVersionDefinition(ctx context.Context, workspaceID, versionID uuid.UUID, definition domain.WorkflowDefinition, hash string) error {
+func (s *Store) UpdateWorkflowVersionDefinition(ctx context.Context, workspaceID, versionID uuid.UUID, definition domain.WorkflowDefinition, hash, expectedHash string) error {
 	def, _ := json.Marshal(definition)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -233,8 +243,8 @@ func (s *Store) UpdateWorkflowVersionDefinition(ctx context.Context, workspaceID
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `
 		UPDATE workflow_versions SET definition = $3, definition_hash = $4
-		WHERE workspace_id = $1 AND id = $2 AND published_at IS NULL`,
-		workspaceID, versionID, def, hash)
+		WHERE workspace_id = $1 AND id = $2 AND published_at IS NULL AND definition_hash = $5`,
+		workspaceID, versionID, def, hash, expectedHash)
 	if err != nil {
 		return err
 	}
@@ -242,6 +252,69 @@ func (s *Store) UpdateWorkflowVersionDefinition(ctx context.Context, workspaceID
 		return domain.ErrConflict
 	}
 	if err := insertNodesEdges(ctx, tx, versionID, definition); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) CreateWorkflowWithVersion(ctx context.Context, w *domain.Workflow, v *domain.WorkflowVersion) error {
+	now := time.Now()
+	w.CreatedAt = now
+	w.UpdatedAt = now
+	if w.Status == "" {
+		w.Status = domain.WorkflowDraft
+	}
+	v.CreatedAt = now
+	def, _ := json.Marshal(v.Definition)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO workflows (id, workspace_id, name, description, status, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6)`,
+		w.ID, w.WorkspaceID, w.Name, w.Description, string(w.Status), w.CreatedBy); err != nil {
+		if isUniqueViolation(err) {
+			return domain.ErrConflict
+		}
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO workflow_versions (id, workspace_id, workflow_id, version_no, definition, definition_hash, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		v.ID, v.WorkspaceID, v.WorkflowID, v.VersionNo, def, v.DefinitionHash, v.CreatedBy); err != nil {
+		if isUniqueViolation(err) {
+			return domain.ErrConflict
+		}
+		return err
+	}
+	if err := insertNodesEdges(ctx, tx, v.ID, v.Definition); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) PublishWorkflowAtomic(ctx context.Context, workspaceID, versionID, workflowID uuid.UUID, expectedHash string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE workflow_versions SET published_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND published_at IS NULL AND definition_hash = $3`,
+		workspaceID, versionID, expectedHash)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrConflict
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflows SET status = 'published', updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		workspaceID, workflowID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -278,7 +351,9 @@ func scanWorkflowRun(row rowScanner) (*domain.WorkflowRun, error) {
 	}
 	r.Status = domain.WorkflowRunStatus(status)
 	if len(rawResults) > 0 {
-		_ = json.Unmarshal(rawResults, &r.NodeResults)
+		if err := json.Unmarshal(rawResults, &r.NodeResults); err != nil {
+			return nil, err
+		}
 	}
 	if r.NodeResults == nil {
 		r.NodeResults = []domain.WorkflowNodeResult{}
@@ -343,14 +418,18 @@ func (s *Store) ClaimNextWorkflowRun(ctx context.Context) (*domain.WorkflowRun, 
 	row := s.pool.QueryRow(ctx, `
 		UPDATE workflow_runs
 		SET status = 'running',
-		    attempt = attempt + 1,
+		    attempt = attempt + (CASE WHEN status = 'queued' THEN 1
+		                              WHEN status = 'running' AND next_run_at IS NULL THEN 1
+		                              ELSE 0 END),
 		    started_at = COALESCE(started_at, now())
 		WHERE id = (
-			SELECT id FROM workflow_runs
-			WHERE status = 'queued'
-			   OR (status = 'running' AND next_run_at IS NOT NULL AND next_run_at <= now())
-			   OR (status = 'running' AND started_at < now() - interval '10 minutes')
-			ORDER BY created_at ASC
+			SELECT r.id FROM workflow_runs r
+			JOIN workflows w ON w.id = r.workflow_id
+			WHERE w.status NOT IN ('paused', 'archived') AND w.archived_at IS NULL
+			  AND (r.status = 'queued'
+			   OR (r.status = 'running' AND r.next_run_at IS NOT NULL AND r.next_run_at <= now())
+			   OR (r.status = 'running' AND r.next_run_at IS NULL AND r.started_at < now() - interval '10 minutes'))
+			ORDER BY r.created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED
 		)
@@ -358,7 +437,7 @@ func (s *Store) ClaimNextWorkflowRun(ctx context.Context) (*domain.WorkflowRun, 
 	return scanWorkflowRun(row)
 }
 
-func (s *Store) UpdateWorkflowRunState(ctx context.Context, workspaceID, id uuid.UUID, status domain.WorkflowRunStatus, currentNodeKey *string, results []domain.WorkflowNodeResult, nextRunAt *time.Time) error {
+func (s *Store) UpdateWorkflowRunState(ctx context.Context, workspaceID, id uuid.UUID, status domain.WorkflowRunStatus, currentNodeKey *string, results []domain.WorkflowNodeResult, nextRunAt *time.Time, expectedAttempt int) error {
 	raw, _ := json.Marshal(results)
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE workflow_runs
@@ -367,22 +446,35 @@ func (s *Store) UpdateWorkflowRunState(ctx context.Context, workspaceID, id uuid
 		    node_results = $5,
 		    next_run_at = $6,
 		    finished_at = CASE WHEN $3 IN ('succeeded', 'failed', 'cancelled') THEN now() ELSE finished_at END
-		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, id, string(status), currentNodeKey, raw, nextRunAt)
+		WHERE workspace_id = $1 AND id = $2
+		  AND attempt = $7
+		  AND status IN ('queued', 'running', 'waiting_approval')`,
+		workspaceID, id, string(status), currentNodeKey, raw, nextRunAt, expectedAttempt)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return domain.ErrNotFound
+		return domain.ErrConflict
 	}
 	return nil
 }
 
-func (s *Store) RetryWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) error {
+func (s *Store) HeartbeatWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID, expectedAttempt int) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs SET started_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND attempt = $3 AND status = 'running'`,
+		workspaceID, id, expectedAttempt)
+	return err
+}
+
+func (s *Store) RetryWorkflowRun(ctx context.Context, workspaceID, id, userID uuid.UUID) error {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE workflow_runs SET status = 'queued', next_run_at = NULL, finished_at = NULL
+		UPDATE workflow_runs
+		SET status = 'queued', next_run_at = NULL, finished_at = NULL,
+		    attempt = 0, started_at = NULL,
+		    created_by = COALESCE(created_by, $3)
 		WHERE workspace_id = $1 AND id = $2 AND status = 'failed'`,
-		workspaceID, id)
+		workspaceID, id, userID)
 	if err != nil {
 		return err
 	}

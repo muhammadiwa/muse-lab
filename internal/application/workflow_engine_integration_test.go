@@ -20,6 +20,7 @@ import (
 type workflowEngineHarness struct {
 	svc   *RuntimeUseCase
 	store *postgres.Store
+	pool  *pgxpool.Pool
 	ws    uuid.UUID
 	user  uuid.UUID
 }
@@ -51,7 +52,7 @@ func setupWorkflowEngine(t *testing.T) *workflowEngineHarness {
 	svc.SetWorkflowRepository(store)
 
 	suffix := uuid.NewString()[:8]
-	h := &workflowEngineHarness{svc: svc, store: store}
+	h := &workflowEngineHarness{svc: svc, store: store, pool: pool}
 	if err := pool.QueryRow(ctx, `INSERT INTO users (email, display_name) VALUES ($1,$2) RETURNING id`,
 		"wfe-"+suffix+"@test.local", "WFE").Scan(&h.user); err != nil {
 		t.Fatalf("seed user: %v", err)
@@ -208,7 +209,185 @@ func TestWorkflowEngineAgentTaskFailureAndRetry(t *testing.T) {
 	final2 := h.driveUntil(t, run.ID, func(s domain.WorkflowRunStatus) bool {
 		return s == domain.WorkflowRunFailed || s == domain.WorkflowRunSucceeded
 	})
-	if final2.Status != domain.WorkflowRunFailed || final2.Attempt < 2 {
+	// Retry resets attempt, so the second execution claims attempt 1
+	// again and re-executes the node (fails the same way here).
+	if final2.Status != domain.WorkflowRunFailed || final2.Attempt != 1 {
 		t.Fatalf("second failure: status=%s attempt=%d", final2.Status, final2.Attempt)
+	}
+	if res := resultByKey(final2.NodeResults, "agent_1"); res == nil || res.Error != "agent_submit_failed" {
+		t.Fatalf("second agent node result: %+v", res)
+	}
+}
+
+func TestWorkflowEngineConsecutiveDelays(t *testing.T) {
+	h := setupWorkflowEngine(t)
+	run := h.publishRun(t, "two delays", []domain.WorkflowNodeDef{
+		{Key: "delay_1", Type: "delay", Config: map[string]any{"seconds": float64(1)}},
+		{Key: "delay_2", Type: "delay", Config: map[string]any{"seconds": float64(1)}},
+	})
+	start := time.Now()
+	final := h.driveUntil(t, run.ID, func(s domain.WorkflowRunStatus) bool {
+		return s == domain.WorkflowRunSucceeded || s == domain.WorkflowRunFailed
+	})
+	if final.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("want succeeded, got %s results=%v", final.Status, final.NodeResults)
+	}
+	if elapsed := time.Since(start); elapsed < 1900*time.Millisecond {
+		t.Fatalf("two 1s delays must both wait, elapsed=%v", elapsed)
+	}
+}
+
+func TestWorkflowEngineLongDelayNotStolen(t *testing.T) {
+	h := setupWorkflowEngine(t)
+	ctx := context.Background()
+	run := h.publishRun(t, "long delay", []domain.WorkflowNodeDef{
+		{Key: "delay_1", Type: "delay", Config: map[string]any{"seconds": float64(3600)}},
+	})
+	if _, err := h.svc.ProcessNextWorkflowRun(ctx, "test-engine"); err != nil {
+		t.Fatalf("process: %v", err)
+	}
+	parked, err := h.svc.GetWorkflowRun(ctx, h.ws, run.ID)
+	if err != nil || parked.Status != domain.WorkflowRunRunning || parked.NextRunAt == nil {
+		t.Fatalf("want parked running with wake, got %+v err=%v", parked, err)
+	}
+	// Backdate started_at beyond the stale window: a future delay
+	// wake must still protect the run from reclaim.
+	if _, err := h.pool.Exec(ctx, `UPDATE workflow_runs SET started_at = now() - interval '11 minutes' WHERE id = $1`, run.ID); err != nil {
+		t.Fatalf("backdate: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		_, _ = h.svc.ProcessNextWorkflowRun(ctx, "test-engine")
+	}
+	after, err := h.svc.GetWorkflowRun(ctx, h.ws, run.ID)
+	if err != nil {
+		t.Fatalf("get after: %v", err)
+	}
+	if after.Status != domain.WorkflowRunRunning || after.Attempt != parked.Attempt {
+		t.Fatalf("delayed run stolen: status=%s attempt=%d want running attempt=%d", after.Status, after.Attempt, parked.Attempt)
+	}
+}
+
+func (h *workflowEngineHarness) publishRunGraph(t *testing.T, name string, def domain.WorkflowDefinition) *domain.WorkflowRun {
+	t.Helper()
+	ctx := context.Background()
+	wf, _, err := h.svc.CreateWorkflow(ctx, h.ws, h.user, name, "")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := h.svc.SaveWorkflowDefinition(ctx, h.ws, h.user, wf.ID, def); err != nil {
+		t.Fatalf("save graph: %v", err)
+	}
+	if _, verrs, err := h.svc.PublishWorkflow(ctx, h.ws, h.user, wf.ID); err != nil || len(verrs) > 0 {
+		t.Fatalf("publish graph: verrs=%v err=%v", verrs, err)
+	}
+	run, err := h.svc.RunWorkflow(ctx, h.ws, h.user, wf.ID)
+	if err != nil {
+		t.Fatalf("run graph: %v", err)
+	}
+	return run
+}
+
+func TestWorkflowEngineFanOut(t *testing.T) {
+	h := setupWorkflowEngine(t)
+	def := domain.WorkflowDefinition{
+		Nodes: []domain.WorkflowNodeDef{
+			{Key: "start", Type: "start", Config: map[string]any{}},
+			{Key: "a", Type: "notify", Config: map[string]any{"message": "A"}},
+			{Key: "b", Type: "notify", Config: map[string]any{"message": "B"}},
+			{Key: "end", Type: "end", Config: map[string]any{}},
+		},
+		Edges: []domain.WorkflowEdgeDef{
+			{Source: "start", Target: "a"},
+			{Source: "start", Target: "b"},
+			{Source: "a", Target: "end"},
+			{Source: "b", Target: "end"},
+		},
+	}
+	run := h.publishRunGraph(t, "fanout", def)
+	final := h.driveUntil(t, run.ID, func(s domain.WorkflowRunStatus) bool {
+		return s == domain.WorkflowRunSucceeded || s == domain.WorkflowRunFailed
+	})
+	if final.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("want succeeded, got %s results=%v", final.Status, final.NodeResults)
+	}
+	for _, key := range []string{"a", "b", "end"} {
+		if res := resultByKey(final.NodeResults, key); res == nil || res.Status != "succeeded" {
+			t.Fatalf("fanout node %s: %+v", key, res)
+		}
+	}
+}
+
+func TestWorkflowEngineConditionBranch(t *testing.T) {
+	h := setupWorkflowEngine(t)
+	def := domain.WorkflowDefinition{
+		Nodes: []domain.WorkflowNodeDef{
+			{Key: "start", Type: "start", Config: map[string]any{}},
+			{Key: "notify_1", Type: "notify", Config: map[string]any{"message": "yes"}},
+			{Key: "cond", Type: "condition", Config: map[string]any{}},
+			{Key: "yes_branch", Type: "notify", Config: map[string]any{"message": "Y"}},
+			{Key: "no_branch", Type: "notify", Config: map[string]any{"message": "N"}},
+			{Key: "end", Type: "end", Config: map[string]any{}},
+		},
+		Edges: []domain.WorkflowEdgeDef{
+			{Source: "start", Target: "notify_1"},
+			{Source: "notify_1", Target: "cond"},
+			{Source: "cond", Target: "yes_branch", Condition: "message == yes"},
+			{Source: "cond", Target: "no_branch", Condition: "default"},
+			{Source: "yes_branch", Target: "end"},
+			{Source: "no_branch", Target: "end"},
+		},
+	}
+	run := h.publishRunGraph(t, "condition", def)
+	final := h.driveUntil(t, run.ID, func(s domain.WorkflowRunStatus) bool {
+		return s == domain.WorkflowRunSucceeded || s == domain.WorkflowRunFailed
+	})
+	if final.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("want succeeded, got %s results=%v", final.Status, final.NodeResults)
+	}
+	if res := resultByKey(final.NodeResults, "yes_branch"); res == nil || res.Status != "succeeded" {
+		t.Fatalf("yes_branch: %+v", res)
+	}
+	if res := resultByKey(final.NodeResults, "no_branch"); res == nil || res.Status != "skipped" {
+		t.Fatalf("no_branch want skipped, got %+v", res)
+	}
+}
+
+func TestWorkflowEngineMCPToolNode(t *testing.T) {
+	h := setupWorkflowEngine(t)
+	ctx := context.Background()
+	fake := &fakeMCPClient{callOut: map[string]any{"echo": "hi"}}
+	h.svc.SetMCPClient(fake)
+	suffix := uuid.NewString()[:8]
+	srv, err := h.svc.CreateMCPServer(ctx, CreateMCPServerInput{
+		WorkspaceID: h.ws, UserID: h.user, Name: "wf-mcp-" + suffix,
+		Transport: "streamable_http", Endpoint: "https://example.invalid/mcp", TimeoutMs: 5000,
+	})
+	if err != nil {
+		t.Fatalf("create mcp server: %v", err)
+	}
+	tool, err := h.svc.CreateMCPTool(ctx, CreateMCPToolInput{
+		WorkspaceID: h.ws, UserID: h.user, ServerID: srv.ID, ToolName: "echo_text",
+		RiskLevel: "low", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}},
+	})
+	if err != nil {
+		t.Fatalf("create mcp tool: %v", err)
+	}
+	if _, err := h.svc.UpdateMCPTool(ctx, UpdateMCPToolInput{
+		WorkspaceID: h.ws, UserID: h.user, ToolID: tool.ID, Enabled: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("enable tool: %v", err)
+	}
+	run := h.publishRun(t, "mcp node", []domain.WorkflowNodeDef{
+		{Key: "tool_1", Type: "mcp_tool", Config: map[string]any{"tool_id": tool.ID.String(), "arguments": map[string]any{"text": "hi"}}},
+	})
+	final := h.driveUntil(t, run.ID, func(s domain.WorkflowRunStatus) bool {
+		return s == domain.WorkflowRunSucceeded || s == domain.WorkflowRunFailed
+	})
+	if final.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("want succeeded, got %s results=%v", final.Status, final.NodeResults)
+	}
+	res := resultByKey(final.NodeResults, "tool_1")
+	if res == nil || res.Status != "succeeded" || res.Output["invocation_id"] == nil {
+		t.Fatalf("tool node result: %+v", res)
 	}
 }

@@ -518,7 +518,9 @@ func (u *RuntimeUseCase) approvalEffects(ctx context.Context, appr *domain.Appro
 		// the approval node; rejection/expired cancels it.
 		repo, werr := u.wfRepo()
 		if werr != nil {
-			return nil
+			// Never report a successful decision while the workflow
+			// run stays parked: surface the wiring failure.
+			return werr
 		}
 		if approved {
 			if rerr := repo.ResumeWorkflowRunAfterApproval(ctx, ws, appr.ResourceID); rerr != nil && !errors.Is(rerr, domain.ErrConflict) {

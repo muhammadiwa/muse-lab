@@ -18,7 +18,7 @@ func TestValidateWorkflowDefinition(t *testing.T) {
 	linear := domain.WorkflowDefinition{
 		Nodes: []domain.WorkflowNodeDef{
 			node("start", "start", nil),
-			node("step1", "agent_task", map[string]any{"agent_id": "agent-1"}),
+			node("step1", "agent_task", map[string]any{"agent_id": "3f6d8a1e-5b2c-4d7e-9a10-1b2c3d4e5f60", "prompt": "kerjakan"}),
 			node("end", "end", nil),
 		},
 		Edges: []domain.WorkflowEdgeDef{

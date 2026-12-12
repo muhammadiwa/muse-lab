@@ -55,8 +55,9 @@ func normalizeWorkflowDefinition(def domain.WorkflowDefinition) domain.WorkflowD
 	}
 	for _, e := range def.Edges {
 		out.Edges = append(out.Edges, domain.WorkflowEdgeDef{
-			Source: strings.TrimSpace(e.Source),
-			Target: strings.TrimSpace(e.Target),
+			Source:    strings.TrimSpace(e.Source),
+			Target:    strings.TrimSpace(e.Target),
+			Condition: strings.TrimSpace(e.Condition),
 		})
 	}
 	return out
@@ -86,15 +87,12 @@ func (u *RuntimeUseCase) CreateWorkflow(ctx context.Context, ws, userID uuid.UUI
 		Description: nilIfEmpty(strings.TrimSpace(description)),
 		Status: domain.WorkflowDraft, CreatedBy: &userID,
 	}
-	if err := repo.CreateWorkflow(ctx, w); err != nil {
-		return nil, nil, err
-	}
 	def := domain.DefaultWorkflowDefinition()
 	v := &domain.WorkflowVersion{
 		ID: uuid.New(), WorkspaceID: ws, WorkflowID: w.ID, VersionNo: 1,
 		Definition: def, DefinitionHash: workflowDefinitionHash(def), CreatedBy: &userID,
 	}
-	if err := repo.CreateWorkflowVersion(ctx, v); err != nil {
+	if err := repo.CreateWorkflowWithVersion(ctx, w, v); err != nil {
 		return nil, nil, err
 	}
 	u.auditWorkflow(ctx, ws, userID, "workflow.created", w.ID)
@@ -115,6 +113,10 @@ func (u *RuntimeUseCase) GetWorkflowDetail(ctx context.Context, ws, id uuid.UUID
 		return nil, err
 	}
 	w, err := repo.GetWorkflow(ctx, ws, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		// Archived workflows stay inspectable with their runs.
+		w, err = repo.GetWorkflowAny(ctx, ws, id)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -163,13 +165,30 @@ func (u *RuntimeUseCase) UpdateWorkflow(ctx context.Context, ws, userID, id uuid
 		st := domain.WorkflowStatus(strings.TrimSpace(*status))
 		switch st {
 		case domain.WorkflowDraft, domain.WorkflowPaused, domain.WorkflowArchived:
+		case domain.WorkflowPublished:
+			// Restoring the published mirror is allowed only when a
+			// published version actually exists.
+			if _, perr := repo.GetPublishedWorkflowVersion(ctx, ws, id); perr != nil {
+				return nil, domain.ErrConflict
+			}
 		default:
-			// Published is owned by the publish action.
 			return nil, domain.ErrInvalidInput
+		}
+		if st == domain.WorkflowDraft {
+			if _, perr := repo.GetPublishedWorkflowVersion(ctx, ws, id); perr == nil {
+				// Demoting a published workflow to draft would leave
+				// a runnable published version under a draft status.
+				return nil, domain.ErrConflict
+			}
 		}
 		s := string(st)
 		status = &s
 		if st == domain.WorkflowArchived {
+			if name != nil || description != nil {
+				if err := repo.UpdateWorkflow(ctx, ws, id, name, description, nil); err != nil {
+					return nil, err
+				}
+			}
 			if err := repo.ArchiveWorkflow(ctx, ws, id); err != nil {
 				return nil, err
 			}
@@ -204,13 +223,16 @@ func (u *RuntimeUseCase) SaveWorkflowDefinition(ctx context.Context, ws, userID,
 	if len(def.Nodes) == 0 {
 		return nil, domain.ErrInvalidInput
 	}
+	if shapeErrs := ValidateWorkflowShape(def); len(shapeErrs) > 0 {
+		return nil, domain.ErrInvalidInput
+	}
 	hash := workflowDefinitionHash(def)
 	latest, lerr := repo.GetLatestWorkflowVersion(ctx, ws, workflowID)
 	if lerr != nil && !errors.Is(lerr, domain.ErrNotFound) {
 		return nil, lerr
 	}
 	if latest != nil && latest.PublishedAt == nil {
-		if err := repo.UpdateWorkflowVersionDefinition(ctx, ws, latest.ID, def, hash); err != nil {
+		if err := repo.UpdateWorkflowVersionDefinition(ctx, ws, latest.ID, def, hash, latest.DefinitionHash); err != nil {
 			return nil, err
 		}
 		latest.Definition = def
@@ -236,15 +258,15 @@ func (u *RuntimeUseCase) SaveWorkflowDefinition(ctx context.Context, ws, userID,
 // ValidateWorkflowDefinition checks a definition when one is supplied,
 // otherwise the latest version's definition.
 func (u *RuntimeUseCase) ValidateWorkflowDefinition(ctx context.Context, ws, workflowID uuid.UUID, def *domain.WorkflowDefinition) ([]WorkflowValidationError, error) {
-	if def != nil {
-		return ValidateWorkflowDefinition(normalizeWorkflowDefinition(*def)), nil
-	}
 	repo, err := u.wfRepo()
 	if err != nil {
 		return nil, err
 	}
 	if _, err := repo.GetWorkflow(ctx, ws, workflowID); err != nil {
 		return nil, err
+	}
+	if def != nil {
+		return ValidateWorkflowDefinition(normalizeWorkflowDefinition(*def)), nil
 	}
 	latest, lerr := repo.GetLatestWorkflowVersion(ctx, ws, workflowID)
 	if lerr != nil {
@@ -260,8 +282,12 @@ func (u *RuntimeUseCase) PublishWorkflow(ctx context.Context, ws, userID, workfl
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := repo.GetWorkflow(ctx, ws, workflowID); err != nil {
+	wf, err := repo.GetWorkflow(ctx, ws, workflowID)
+	if err != nil {
 		return nil, nil, err
+	}
+	if wf.Status == domain.WorkflowPaused {
+		return nil, nil, domain.ErrConflict
 	}
 	latest, lerr := repo.GetLatestWorkflowVersion(ctx, ws, workflowID)
 	if lerr != nil {
@@ -273,10 +299,7 @@ func (u *RuntimeUseCase) PublishWorkflow(ctx context.Context, ws, userID, workfl
 	if errs := ValidateWorkflowDefinition(latest.Definition); len(errs) > 0 {
 		return nil, errs, nil
 	}
-	if err := repo.PublishWorkflowVersion(ctx, ws, latest.ID); err != nil {
-		return nil, nil, err
-	}
-	if err := repo.SetWorkflowStatus(ctx, ws, workflowID, domain.WorkflowPublished); err != nil {
+	if err := repo.PublishWorkflowAtomic(ctx, ws, latest.ID, workflowID, latest.DefinitionHash); err != nil {
 		return nil, nil, err
 	}
 	u.auditWorkflow(ctx, ws, userID, "workflow.published", workflowID)
@@ -335,7 +358,7 @@ func (u *RuntimeUseCase) RetryWorkflowRun(ctx context.Context, ws, userID, id uu
 	if run.Status != domain.WorkflowRunFailed {
 		return nil, domain.ErrConflict
 	}
-	if err := repo.RetryWorkflowRun(ctx, ws, id); err != nil {
+	if err := repo.RetryWorkflowRun(ctx, ws, id, userID); err != nil {
 		return nil, err
 	}
 	u.auditWorkflow(ctx, ws, userID, "workflow.run_retried", run.WorkflowID)
@@ -347,7 +370,7 @@ func (u *RuntimeUseCase) ListWorkflowRunsPaged(ctx context.Context, ws, workflow
 	if err != nil {
 		return domain.PageResult[domain.WorkflowRun]{}, err
 	}
-	if _, err := repo.GetWorkflow(ctx, ws, workflowID); err != nil {
+	if _, err := repo.GetWorkflowAny(ctx, ws, workflowID); err != nil {
 		return domain.PageResult[domain.WorkflowRun]{}, err
 	}
 	return repo.ListWorkflowRunsPaged(ctx, ws, workflowID, page)
@@ -372,6 +395,14 @@ func (u *RuntimeUseCase) CancelWorkflowRun(ctx context.Context, ws, userID, id u
 	}
 	if err := repo.CancelWorkflowRun(ctx, ws, id); err != nil {
 		return nil, err
+	}
+	// A run cancelled while parked on approval must not leave a
+	// decidable zombie approval behind.
+	if run.Status == domain.WorkflowRunWaitingApproval && u.approvals != nil {
+		if appr, aerr := u.approvals.GetApprovalByResource(ctx, ws, domain.ApprovalResourceWorkflowRun, id); aerr == nil && appr.Status == domain.ApprovalPending {
+			note := "workflow run dibatalkan operator"
+			_, _ = u.DecideApproval(ctx, ws, userID, appr.ID, "rejected", &note)
+		}
 	}
 	u.auditWorkflow(ctx, ws, userID, "workflow.run_cancelled", run.WorkflowID)
 	return repo.GetWorkflowRun(ctx, ws, id)

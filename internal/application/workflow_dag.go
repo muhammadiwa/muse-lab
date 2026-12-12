@@ -4,8 +4,65 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
 )
+
+const (
+	maxWorkflowNodes = 500
+	maxWorkflowEdges = 2000
+)
+
+// ValidateWorkflowShape checks the minimum structure a draft must have
+// to be storable at all: non-empty unique keys, known types, and edges
+// referencing real nodes without self-loops or duplicates. Full DAG
+// rules run at validate/publish time.
+func ValidateWorkflowShape(def domain.WorkflowDefinition) []WorkflowValidationError {
+	var errs []WorkflowValidationError
+	if len(def.Nodes) > maxWorkflowNodes {
+		errs = append(errs, WorkflowValidationError{Message: "jumlah node melebihi batas 500"})
+	}
+	if len(def.Edges) > maxWorkflowEdges {
+		errs = append(errs, WorkflowValidationError{Message: "jumlah edge melebihi batas 2000"})
+	}
+	keys := make(map[string]bool, len(def.Nodes))
+	for _, n := range def.Nodes {
+		if n.Key == "" {
+			errs = append(errs, WorkflowValidationError{Message: "node tanpa key"})
+			continue
+		}
+		if keys[n.Key] {
+			errs = append(errs, WorkflowValidationError{NodeKey: n.Key, Message: "key node duplikat"})
+			continue
+		}
+		keys[n.Key] = true
+		if !domain.WorkflowNodeType(n.Type).IsValid() {
+			errs = append(errs, WorkflowValidationError{NodeKey: n.Key, Message: "tipe node tidak dikenal: " + n.Type})
+		}
+	}
+	seenEdge := make(map[string]bool, len(def.Edges))
+	for _, e := range def.Edges {
+		if !keys[e.Source] {
+			errs = append(errs, WorkflowValidationError{NodeKey: e.Source, Message: "edge sumber tidak ada"})
+			continue
+		}
+		if !keys[e.Target] {
+			errs = append(errs, WorkflowValidationError{NodeKey: e.Target, Message: "edge tujuan tidak ada"})
+			continue
+		}
+		if e.Source == e.Target {
+			errs = append(errs, WorkflowValidationError{NodeKey: e.Source, Message: "edge tidak boleh menunjuk ke node yang sama"})
+			continue
+		}
+		k := e.Source + "->" + e.Target
+		if seenEdge[k] {
+			errs = append(errs, WorkflowValidationError{NodeKey: e.Source, Message: "edge duplikat"})
+		}
+		seenEdge[k] = true
+	}
+	return errs
+}
 
 // WorkflowValidationError is one DAG rule violation. NodeKey is empty
 // for graph-level problems.
@@ -51,8 +108,14 @@ func ValidateWorkflowDefinition(def domain.WorkflowDefinition) []WorkflowValidat
 		case domain.WorkflowNodeEnd:
 			ends++
 		case domain.WorkflowNodeAgentTask:
-			if agentID, _ := n.Config["agent_id"].(string); strings.TrimSpace(agentID) == "" {
+			agentID, _ := n.Config["agent_id"].(string)
+			if strings.TrimSpace(agentID) == "" {
 				add(n.Key, "agent_task wajib memiliki agent_id")
+			} else if _, perr := uuid.Parse(strings.TrimSpace(agentID)); perr != nil {
+				add(n.Key, "agent_task agent_id harus UUID yang valid")
+			}
+			if prompt, _ := n.Config["prompt"].(string); strings.TrimSpace(prompt) == "" {
+				add(n.Key, "agent_task wajib memiliki prompt")
 			}
 		case domain.WorkflowNodeMCPTool:
 			if toolID, _ := n.Config["tool_id"].(string); strings.TrimSpace(toolID) == "" {

@@ -100,6 +100,17 @@ type saveWorkflowDefinitionRequest struct {
 	Definition domain.WorkflowDefinition `json:"definition"`
 }
 
+// workflowUserID resolves the caller identity; a missing identity is
+// a request error, never a silent Nil creator.
+func (s *Server) workflowUserID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	uid, hasUser := UserID(r.Context())
+	if !hasUser || uid == uuid.Nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return uuid.Nil, false
+	}
+	return uid, true
+}
+
 type workflowFromURLResult struct {
 	ws uuid.UUID
 	id uuid.UUID
@@ -128,8 +139,9 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	uid, _ := UserID(r.Context())
+	uid, ok := s.workflowUserID(w, r); if !ok { return }
 	var req createWorkflowRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
 		return
@@ -198,8 +210,9 @@ func (s *Server) handleUpdateWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !ref.ok {
 		return
 	}
-	uid, _ := UserID(r.Context())
+	uid, ok := s.workflowUserID(w, r); if !ok { return }
 	var req updateWorkflowRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
 		return
@@ -217,8 +230,9 @@ func (s *Server) handleSaveWorkflowDefinition(w http.ResponseWriter, r *http.Req
 	if !ref.ok {
 		return
 	}
-	uid, _ := UserID(r.Context())
+	uid, ok := s.workflowUserID(w, r); if !ok { return }
 	var req saveWorkflowDefinitionRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
 		return
@@ -239,6 +253,7 @@ func (s *Server) handleValidateWorkflow(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Definition *domain.WorkflowDefinition `json:"definition"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, r, domain.ErrInvalidInput)
 		return
@@ -259,7 +274,7 @@ func (s *Server) handlePublishWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !ref.ok {
 		return
 	}
-	uid, _ := UserID(r.Context())
+	uid, ok := s.workflowUserID(w, r); if !ok { return }
 	v, validationErrs, err := s.runtime.PublishWorkflow(r.Context(), ref.ws, uid, ref.id)
 	if err != nil {
 		writeError(w, r, err)
@@ -289,7 +304,7 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !ref.ok {
 		return
 	}
-	uid, _ := UserID(r.Context())
+	uid, ok := s.workflowUserID(w, r); if !ok { return }
 	run, err := s.runtime.RunWorkflow(r.Context(), ref.ws, uid, ref.id)
 	if err != nil {
 		writeError(w, r, err)
@@ -345,7 +360,7 @@ func (s *Server) handleCancelWorkflowRun(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, err)
 		return
 	}
-	uid, _ := UserID(r.Context())
+	uid, ok := s.workflowUserID(w, r); if !ok { return }
 	id, err := uuid.Parse(chi.URLParam(r, "runId"))
 	if err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
@@ -365,7 +380,7 @@ func (s *Server) handleRetryWorkflowRun(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	uid, _ := UserID(r.Context())
+	uid, ok := s.workflowUserID(w, r); if !ok { return }
 	id, err := uuid.Parse(chi.URLParam(r, "runId"))
 	if err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
