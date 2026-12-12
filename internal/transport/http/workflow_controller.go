@@ -56,24 +56,32 @@ func toWorkflowVersionResponse(v *domain.WorkflowVersion) workflowVersionRespons
 }
 
 type workflowRunResponse struct {
-	ID          uuid.UUID  `json:"id"`
-	WorkspaceID uuid.UUID  `json:"workspace_id"`
-	WorkflowID  uuid.UUID  `json:"workflow_id"`
-	VersionID   uuid.UUID  `json:"workflow_version_id"`
-	Status      string     `json:"status"`
-	TriggerType string     `json:"trigger_type"`
-	StartedAt   *time.Time `json:"started_at,omitempty"`
-	FinishedAt  *time.Time `json:"finished_at,omitempty"`
-	TraceID     uuid.UUID  `json:"trace_id"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID             uuid.UUID                  `json:"id"`
+	WorkspaceID    uuid.UUID                  `json:"workspace_id"`
+	WorkflowID     uuid.UUID                  `json:"workflow_id"`
+	VersionID      uuid.UUID                  `json:"workflow_version_id"`
+	Status         string                     `json:"status"`
+	TriggerType    string                     `json:"trigger_type"`
+	StartedAt      *time.Time                 `json:"started_at,omitempty"`
+	FinishedAt     *time.Time                 `json:"finished_at,omitempty"`
+	TraceID        uuid.UUID                  `json:"trace_id"`
+	CreatedAt      time.Time                  `json:"created_at"`
+	CurrentNodeKey *string                    `json:"current_node_key,omitempty"`
+	NodeResults    []domain.WorkflowNodeResult `json:"node_results"`
+	Attempt        int                        `json:"attempt"`
 }
 
 func toWorkflowRunResponse(r *domain.WorkflowRun) workflowRunResponse {
+	results := r.NodeResults
+	if results == nil {
+		results = []domain.WorkflowNodeResult{}
+	}
 	return workflowRunResponse{
 		ID: r.ID, WorkspaceID: r.WorkspaceID, WorkflowID: r.WorkflowID,
 		VersionID: r.VersionID, Status: string(r.Status),
 		TriggerType: r.TriggerType, StartedAt: r.StartedAt,
 		FinishedAt: r.FinishedAt, TraceID: r.TraceID, CreatedAt: r.CreatedAt,
+		CurrentNodeKey: r.CurrentNodeKey, NodeResults: results, Attempt: r.Attempt,
 	}
 }
 
@@ -344,6 +352,26 @@ func (s *Server) handleCancelWorkflowRun(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	run, err := s.runtime.CancelWorkflowRun(r.Context(), ws, uid, id)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowRunResponse(run))
+}
+
+func (s *Server) handleRetryWorkflowRun(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.workspaceFromRequest(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	uid, _ := UserID(r.Context())
+	id, err := uuid.Parse(chi.URLParam(r, "runId"))
+	if err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	run, err := s.runtime.RetryWorkflowRun(r.Context(), ws, uid, id)
 	if err != nil {
 		writeError(w, r, err)
 		return

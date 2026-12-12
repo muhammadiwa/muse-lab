@@ -512,9 +512,25 @@ func (u *RuntimeUseCase) approvalEffects(ctx context.Context, appr *domain.Appro
 			return err
 		}
 		return nil
+	case domain.ApprovalResourceWorkflowRun:
+		// The workflow engine (M6-03) parks workflow runs at approval
+		// nodes. Approval requeues the run so the engine resumes at
+		// the approval node; rejection/expired cancels it.
+		repo, werr := u.wfRepo()
+		if werr != nil {
+			return nil
+		}
+		if approved {
+			if rerr := repo.ResumeWorkflowRunAfterApproval(ctx, ws, appr.ResourceID); rerr != nil && !errors.Is(rerr, domain.ErrConflict) {
+				return rerr
+			}
+			return nil
+		}
+		if cerr := repo.CancelWorkflowRun(ctx, ws, appr.ResourceID); cerr != nil && !errors.Is(cerr, domain.ErrConflict) {
+			return cerr
+		}
+		return nil
 	default:
-		// workflow_run approvals have no executor until EP-06; the
-		// decision record alone is the durable outcome for now.
 		return nil
 	}
 }

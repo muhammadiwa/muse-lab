@@ -108,20 +108,38 @@ type WorkflowVersion struct {
 	CreatedAt  time.Time
 }
 
-// WorkflowRun is one queued/executed run of a published version. Node
-// execution is performed by the workflow engine; until it claims a run,
-// the run stays queued, which the API reports honestly.
+// WorkflowNodeResult is the durable per-node outcome recorded by the
+// workflow engine as a run advances.
+type WorkflowNodeResult struct {
+	NodeKey    string         `json:"node_key"`
+	NodeType   string         `json:"node_type"`
+	Status     string         `json:"status"` // running, waiting, succeeded, failed
+	Output     map[string]any `json:"output,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	TaskRunID  string         `json:"task_run_id,omitempty"`
+	ApprovalID string         `json:"approval_id,omitempty"`
+}
+
+// WorkflowRun is one queued/executed run of a published version. The
+// workflow engine claims queued runs and records per-node progress in
+// NodeResults; CurrentNodeKey names the node being executed (or the
+// node a park/delay is waiting on).
 type WorkflowRun struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-	WorkflowID  uuid.UUID
-	VersionID   uuid.UUID
-	Status      WorkflowRunStatus
-	TriggerType string
-	StartedAt   *time.Time
-	FinishedAt  *time.Time
-	TraceID     uuid.UUID
-	CreatedAt   time.Time
+	ID             uuid.UUID
+	WorkspaceID    uuid.UUID
+	WorkflowID     uuid.UUID
+	VersionID      uuid.UUID
+	Status         WorkflowRunStatus
+	TriggerType    string
+	StartedAt      *time.Time
+	FinishedAt     *time.Time
+	TraceID        uuid.UUID
+	CreatedAt      time.Time
+	CreatedBy      *uuid.UUID
+	CurrentNodeKey *string
+	NodeResults    []WorkflowNodeResult
+	NextRunAt      *time.Time
+	Attempt        int
 }
 
 // DefaultWorkflowDefinition is the start -> end skeleton every new

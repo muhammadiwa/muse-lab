@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -29,4 +30,14 @@ type WorkflowRepository interface {
 	GetWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) (*domain.WorkflowRun, error)
 	ListWorkflowRunsPaged(ctx context.Context, workspaceID, workflowID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.WorkflowRun], error)
 	CancelWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) error
+	// ClaimNextWorkflowRun atomically claims the oldest claimable run
+	// (queued, delay-due, or stale-running) for the engine worker.
+	ClaimNextWorkflowRun(ctx context.Context) (*domain.WorkflowRun, error)
+	// UpdateWorkflowRunState persists engine progress: status, current
+	// node, per-node results, and next-run wake time.
+	UpdateWorkflowRunState(ctx context.Context, workspaceID, id uuid.UUID, status domain.WorkflowRunStatus, currentNodeKey *string, results []domain.WorkflowNodeResult, nextRunAt *time.Time) error
+	// RetryWorkflowRun requeues a failed run from its failed node.
+	RetryWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) error
+	// ResumeWorkflowRunAfterApproval requeues a run parked on approval.
+	ResumeWorkflowRunAfterApproval(ctx context.Context, workspaceID, id uuid.UUID) error
 }

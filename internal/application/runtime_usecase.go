@@ -138,6 +138,9 @@ type SubmitTaskInput struct {
 	ExecutionMode  string
 	Priority       int
 	IdempotencyKey string
+	// WorkflowRunID links the created run back to its workflow run
+	// when a workflow engine agent_task step submits it.
+	WorkflowRunID *uuid.UUID
 }
 
 // SubmitTask creates a task plus its first queued run with the agent's
@@ -210,6 +213,7 @@ func (u *RuntimeUseCase) SubmitTask(ctx context.Context, in SubmitTaskInput) (*d
 		Status:         domain.RunQueued,
 		TraceID:        traceUUIDFrom(ctx),
 		IdempotencyKey: key,
+		WorkflowRunID:  in.WorkflowRunID,
 	}
 	if err := u.runtime.CreateTaskWithRun(ctx, task, run); err != nil {
 		if errors.Is(err, domain.ErrConflict) && key != nil {

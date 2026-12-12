@@ -263,12 +263,13 @@ func (s *Store) PublishWorkflowVersion(ctx context.Context, workspaceID, version
 
 // --- Workflow runs ---
 
-const workflowRunSelect = `SELECT id, workspace_id, workflow_id, workflow_version_id, status, trigger_type, started_at, finished_at, trace_id, created_at FROM workflow_runs`
+const workflowRunSelect = `SELECT id, workspace_id, workflow_id, workflow_version_id, status, trigger_type, started_at, finished_at, trace_id, created_at, created_by, current_node_key, node_results, next_run_at, attempt FROM workflow_runs`
 
 func scanWorkflowRun(row rowScanner) (*domain.WorkflowRun, error) {
 	var r domain.WorkflowRun
 	var status string
-	err := row.Scan(&r.ID, &r.WorkspaceID, &r.WorkflowID, &r.VersionID, &status, &r.TriggerType, &r.StartedAt, &r.FinishedAt, &r.TraceID, &r.CreatedAt)
+	var rawResults []byte
+	err := row.Scan(&r.ID, &r.WorkspaceID, &r.WorkflowID, &r.VersionID, &status, &r.TriggerType, &r.StartedAt, &r.FinishedAt, &r.TraceID, &r.CreatedAt, &r.CreatedBy, &r.CurrentNodeKey, &rawResults, &r.NextRunAt, &r.Attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -276,6 +277,12 @@ func scanWorkflowRun(row rowScanner) (*domain.WorkflowRun, error) {
 		return nil, err
 	}
 	r.Status = domain.WorkflowRunStatus(status)
+	if len(rawResults) > 0 {
+		_ = json.Unmarshal(rawResults, &r.NodeResults)
+	}
+	if r.NodeResults == nil {
+		r.NodeResults = []domain.WorkflowNodeResult{}
+	}
 	return &r, nil
 }
 
@@ -288,9 +295,9 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, r *domain.WorkflowRun) er
 		r.TriggerType = "manual"
 	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO workflow_runs (id, workspace_id, workflow_id, workflow_version_id, status, trigger_type, trace_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		r.ID, r.WorkspaceID, r.WorkflowID, r.VersionID, string(r.Status), r.TriggerType, r.TraceID)
+		INSERT INTO workflow_runs (id, workspace_id, workflow_id, workflow_version_id, status, trigger_type, trace_id, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		r.ID, r.WorkspaceID, r.WorkflowID, r.VersionID, string(r.Status), r.TriggerType, r.TraceID, r.CreatedBy)
 	return err
 }
 
@@ -328,10 +335,81 @@ func (s *Store) ListWorkflowRunsPaged(ctx context.Context, workspaceID, workflow
 	return domain.NewPageResult(out, page, total), nil
 }
 
+// ClaimNextWorkflowRun atomically claims the oldest claimable run:
+// queued runs, running runs whose delay has elapsed, and running runs
+// abandoned by a dead worker (started_at older than the stale window).
+// The claim bumps attempt and stamps started_at on first claim.
+func (s *Store) ClaimNextWorkflowRun(ctx context.Context) (*domain.WorkflowRun, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE workflow_runs
+		SET status = 'running',
+		    attempt = attempt + 1,
+		    started_at = COALESCE(started_at, now())
+		WHERE id = (
+			SELECT id FROM workflow_runs
+			WHERE status = 'queued'
+			   OR (status = 'running' AND next_run_at IS NOT NULL AND next_run_at <= now())
+			   OR (status = 'running' AND started_at < now() - interval '10 minutes')
+			ORDER BY created_at ASC
+			LIMIT 1
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, workspace_id, workflow_id, workflow_version_id, status, trigger_type, started_at, finished_at, trace_id, created_at, created_by, current_node_key, node_results, next_run_at, attempt`)
+	return scanWorkflowRun(row)
+}
+
+func (s *Store) UpdateWorkflowRunState(ctx context.Context, workspaceID, id uuid.UUID, status domain.WorkflowRunStatus, currentNodeKey *string, results []domain.WorkflowNodeResult, nextRunAt *time.Time) error {
+	raw, _ := json.Marshal(results)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs
+		SET status = $3,
+		    current_node_key = $4,
+		    node_results = $5,
+		    next_run_at = $6,
+		    finished_at = CASE WHEN $3 IN ('succeeded', 'failed', 'cancelled') THEN now() ELSE finished_at END
+		WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, id, string(status), currentNodeKey, raw, nextRunAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) RetryWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs SET status = 'queued', next_run_at = NULL, finished_at = NULL
+		WHERE workspace_id = $1 AND id = $2 AND status = 'failed'`,
+		workspaceID, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrConflict
+	}
+	return nil
+}
+
+func (s *Store) ResumeWorkflowRunAfterApproval(ctx context.Context, workspaceID, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs SET status = 'queued', next_run_at = NULL
+		WHERE workspace_id = $1 AND id = $2 AND status = 'waiting_approval'`,
+		workspaceID, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrConflict
+	}
+	return nil
+}
+
 func (s *Store) CancelWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) error {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE workflow_runs SET status = 'cancelled', finished_at = now()
-		WHERE workspace_id = $1 AND id = $2 AND status IN ('queued', 'running')`,
+		UPDATE workflow_runs SET status = 'cancelled', finished_at = now(), next_run_at = NULL
+		WHERE workspace_id = $1 AND id = $2 AND status IN ('queued', 'running', 'waiting_approval')`,
 		workspaceID, id)
 	if err != nil {
 		return err

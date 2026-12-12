@@ -99,6 +99,7 @@ func run() error {
 	// Durable in-process worker: claims runs under lease, recovers after
 	// restart via lease expiry (EP-03). Stops with the signal context.
 	go runtimeSvc.RunWorker(ctx, fmt.Sprintf("api-%d", os.Getpid()), 500*time.Millisecond)
+	go runtimeSvc.RunWorkflowWorker(ctx, fmt.Sprintf("api-%d-wf", os.Getpid()), 500*time.Millisecond)
 
 	server := httpapi.NewServer(
 		authSvc,

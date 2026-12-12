@@ -312,12 +312,34 @@ func (u *RuntimeUseCase) RunWorkflow(ctx context.Context, ws, userID, workflowID
 	run := &domain.WorkflowRun{
 		ID: uuid.New(), WorkspaceID: ws, WorkflowID: workflowID, VersionID: published.ID,
 		Status: domain.WorkflowRunQueued, TriggerType: "manual", TraceID: uuid.New(),
+		CreatedBy: &userID, NodeResults: []domain.WorkflowNodeResult{},
 	}
 	if err := repo.CreateWorkflowRun(ctx, run); err != nil {
 		return nil, err
 	}
 	u.auditWorkflow(ctx, ws, userID, "workflow.run_created", workflowID)
 	return run, nil
+}
+
+// RetryWorkflowRun requeues a failed run; the engine resumes at the
+// failed node and discards its failed result entry.
+func (u *RuntimeUseCase) RetryWorkflowRun(ctx context.Context, ws, userID, id uuid.UUID) (*domain.WorkflowRun, error) {
+	repo, err := u.wfRepo()
+	if err != nil {
+		return nil, err
+	}
+	run, err := repo.GetWorkflowRun(ctx, ws, id)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status != domain.WorkflowRunFailed {
+		return nil, domain.ErrConflict
+	}
+	if err := repo.RetryWorkflowRun(ctx, ws, id); err != nil {
+		return nil, err
+	}
+	u.auditWorkflow(ctx, ws, userID, "workflow.run_retried", run.WorkflowID)
+	return repo.GetWorkflowRun(ctx, ws, id)
 }
 
 func (u *RuntimeUseCase) ListWorkflowRunsPaged(ctx context.Context, ws, workflowID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.WorkflowRun], error) {
