@@ -33,10 +33,10 @@ test("workflow create, builder step, validate, publish, and run queue", async ({
   await expect(page.getByText("Builder Langkah")).toBeVisible();
   await shot(page, "workflow-detail-empty.png");
 
-  // Add a delay step between Mulai and Selesai.
-  await page.getByLabel("Tipe langkah baru").selectOption("delay");
+  // Add a notify step between Mulai and Selesai.
+  await page.getByLabel("Tipe langkah baru").selectOption("notify");
   await page.getByRole("button", { name: "Tambah Langkah" }).click();
-  await expect(page.getByText("delay_1").first()).toBeVisible();
+  await expect(page.getByText("notify_1").first()).toBeVisible();
   await shot(page, "workflow-detail-step.png");
 
   await page.getByRole("button", { name: "Validasi" }).click();
@@ -48,8 +48,11 @@ test("workflow create, builder step, validate, publish, and run queue", async ({
 
   await page.getByRole("button", { name: /Jalankan/ }).click();
   await expect(page.getByText(/masuk antrean/)).toBeVisible({ timeout: 15000 });
-  await expect(page.getByText("Queued").first()).toBeVisible({ timeout: 15000 });
-  await shot(page, "workflow-run-queued.png");
+  // The workflow engine claims the run and executes it to completion.
+  await expect(page.getByText("Succeeded").first()).toBeVisible({ timeout: 30000 });
+  await page.getByRole("button", { name: "Detail" }).first().click();
+  await expect(page.getByText("notify_1").last()).toBeVisible();
+  await shot(page, "workflow-run-succeeded.png");
 
   await page.goto("/workflows");
   await expect(page.getByRole("heading", { name: "Workflow & Automation" })).toBeVisible();

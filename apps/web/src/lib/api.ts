@@ -490,6 +490,16 @@ export interface WorkflowValidationError {
   message: string;
 }
 
+export interface WorkflowNodeResult {
+  node_key: string;
+  node_type: string;
+  status: string;
+  output?: Record<string, unknown>;
+  error?: string;
+  task_run_id?: string;
+  approval_id?: string;
+}
+
 export interface WorkflowRun {
   id: string;
   workspace_id: string;
@@ -501,6 +511,9 @@ export interface WorkflowRun {
   finished_at?: string;
   trace_id: string;
   created_at: string;
+  current_node_key?: string;
+  node_results: WorkflowNodeResult[];
+  attempt: number;
 }
 
 export interface Approval {

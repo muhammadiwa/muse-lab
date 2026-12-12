@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -67,6 +67,8 @@ function statusPill(status: string): { label: string; cls: string } {
       return { label: "Paused", cls: "bg-warning/15 text-warning" };
     case "queued":
       return { label: "Queued", cls: "bg-warning/15 text-warning" };
+    case "waiting_approval":
+      return { label: "Menunggu Approval", cls: "bg-warning/15 text-warning" };
     case "running":
       return { label: "Running", cls: "bg-info/10 text-info" };
     case "succeeded":
@@ -132,6 +134,7 @@ export function WorkflowDetail() {
   const [selectedKey, setSelectedKey] = useState<string>("");
   const [validation, setValidation] = useState<WorkflowValidationError[] | null>(null);
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
+  const [expandedRunId, setExpandedRunId] = useState<string>("");
   const [runsTotal, setRunsTotal] = useState(0);
   const [runPage, setRunPage] = useState(1);
   const runPageSize = 10;
@@ -195,6 +198,16 @@ export function WorkflowDetail() {
     void loadRuns();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflowId, runPage]);
+
+  // While any run is active, refresh the runs table so node progress
+  // and terminal states appear without a manual reload.
+  const hasActiveRun = runs.some((r) => r.status === "queued" || r.status === "running" || r.status === "waiting_approval");
+  useEffect(() => {
+    if (!hasActiveRun) return;
+    const t = setInterval(() => void loadRuns(), 3000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasActiveRun, workflowId, runPage]);
 
   function nextKey(type: string): string {
     const prefix = type === "agent_task" ? "agent" : type;
@@ -310,6 +323,21 @@ export function WorkflowDetail() {
       setDetail((prev) => (prev ? { ...prev, workflow: d.workflow, published_version: d.published_version } : d));
     } catch {
       // Header stats are best-effort after a run; the runs table is authoritative.
+    }
+  }
+
+  async function retryRun(run: WorkflowRun) {
+    setBusy(run.id);
+    setNotice("");
+    try {
+      await api.post(`/workflow-runs/${run.id}/retry`, {});
+      setNotice("Run gagal diulang dari node yang gagal.");
+      setRunPage(1);
+      void loadRuns();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Gagal mengulang run.");
+    } finally {
+      setBusy("");
     }
   }
 
@@ -609,7 +637,7 @@ export function WorkflowDetail() {
       <Card className="mt-4 p-0">
         <div className="border-b border-border px-5 py-3.5">
           <h2 className="text-[15px] font-bold text-text">Riwayat Run</h2>
-          <p className="mt-0.5 text-[12px] text-text-muted">Run dibuat pada versi published dan berstatus queued sampai workflow engine mengklaimnya.</p>
+          <p className="mt-0.5 text-[12px] text-text-muted">Engine menjalankan langkah berurutan pada versi published. Run yang gagal dapat diulang dari node yang gagal.</p>
         </div>
         {runs.length === 0 ? (
           <p className="px-5 py-8 text-center text-sm text-text-muted">Belum ada run. Publish workflow lalu klik Jalankan untuk membuat run pertama.</p>
@@ -629,30 +657,80 @@ export function WorkflowDetail() {
                 <tbody>
                   {runs.map((run) => {
                     const rp = statusPill(run.status);
-                    const cancellable = run.status === "queued" || run.status === "running";
+                    const cancellable = run.status === "queued" || run.status === "running" || run.status === "waiting_approval";
+                    const expanded = expandedRunId === run.id;
                     return (
-                      <tr key={run.id} className="border-b border-border/60 last:border-0">
-                        <td className="whitespace-nowrap py-2.5 pr-3 tabular-nums text-text-muted">{fmtDateTime(run.created_at)}</td>
-                        <td className="py-2.5 pr-3">
-                          <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${rp.cls}`}>{rp.label}</span>
-                        </td>
-                        <td className="py-2.5 pr-3 text-text-muted">{run.trigger_type}</td>
-                        <td className="py-2.5 pr-3 font-mono text-[12px] text-text-muted">{run.trace_id.slice(0, 8)}</td>
-                        <td className="py-2.5">
-                          {cancellable ? (
-                            <button
-                              type="button"
-                              disabled={busy === run.id}
-                              onClick={() => void cancelRun(run)}
-                              className="cursor-pointer rounded-md px-2 py-1 text-[12px] font-semibold text-danger transition-colors hover:bg-danger/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              Batalkan
-                            </button>
-                          ) : (
-                            <span className="text-text-muted">—</span>
-                          )}
-                        </td>
-                      </tr>
+                      <Fragment key={run.id}>
+                        <tr className="border-b border-border/60 last:border-0">
+                          <td className="whitespace-nowrap py-2.5 pr-3 tabular-nums text-text-muted">{fmtDateTime(run.created_at)}</td>
+                          <td className="py-2.5 pr-3">
+                            <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${rp.cls}`}>{rp.label}</span>
+                          </td>
+                          <td className="py-2.5 pr-3 text-text-muted">{run.trigger_type}</td>
+                          <td className="py-2.5 pr-3 font-mono text-[12px] text-text-muted">{run.trace_id.slice(0, 8)}</td>
+                          <td className="py-2.5">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                aria-expanded={expanded}
+                                onClick={() => setExpandedRunId(expanded ? "" : run.id)}
+                                className="cursor-pointer rounded-md px-2 py-1 text-[12px] font-semibold text-brand-800 transition-colors hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                              >
+                                {expanded ? "Tutup" : "Detail"}
+                              </button>
+                              {run.status === "failed" && (
+                                <button
+                                  type="button"
+                                  disabled={busy === run.id}
+                                  onClick={() => void retryRun(run)}
+                                  className="cursor-pointer rounded-md px-2 py-1 text-[12px] font-semibold text-brand-800 transition-colors hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  Ulangi
+                                </button>
+                              )}
+                              {cancellable && (
+                                <button
+                                  type="button"
+                                  disabled={busy === run.id}
+                                  onClick={() => void cancelRun(run)}
+                                  className="cursor-pointer rounded-md px-2 py-1 text-[12px] font-semibold text-danger transition-colors hover:bg-danger/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  Batalkan
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr key={`${run.id}-detail`} className="border-b border-border/60 bg-surface-low/60 last:border-0">
+                            <td colSpan={5} className="px-3 py-3">
+                              <p className="text-[12px] text-text-muted">
+                                Langkah saat ini: <span className="font-mono font-semibold text-text">{run.current_node_key ?? "—"}</span>
+                                {" · "}Percobaan klaim: {run.attempt}
+                              </p>
+                              {run.node_results.length === 0 ? (
+                                <p className="mt-1.5 text-[12px] text-text-muted">Belum ada hasil langkah.</p>
+                              ) : (
+                                <ul className="mt-2 space-y-1">
+                                  {run.node_results.map((r) => (
+                                    <li key={r.node_key} className="flex flex-wrap items-center gap-2 text-[12px]">
+                                      <span className="font-mono font-semibold text-text">{r.node_key}</span>
+                                      <span className="text-text-muted">{r.node_type}</span>
+                                      <span className={r.status === "failed" ? "font-semibold text-danger" : r.status === "succeeded" ? "font-semibold text-brand-800" : "text-warning"}>{r.status}</span>
+                                      {r.error && <span className="text-danger">{r.error}</span>}
+                                      {r.task_run_id && <span className="font-mono text-text-muted">task {r.task_run_id.slice(0, 8)}</span>}
+                                      {r.approval_id && <span className="font-mono text-text-muted">approval {r.approval_id.slice(0, 8)}</span>}
+                                      {typeof r.output?.summary === "string" && r.output.summary ? (
+                                        <span className="max-w-xl truncate text-text-muted">{r.output.summary as string}</span>
+                                      ) : null}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>
