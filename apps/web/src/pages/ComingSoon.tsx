@@ -5,7 +5,6 @@ import { Card } from "../components/ui";
 const MODULES: Record<string, { title: string; milestone: string }> = {
   "/gateway": { title: "Muse Gateway", milestone: "M3/M6" },
   "/workflows": { title: "Workflows & Automation", milestone: "M6" },
-  "/mcp": { title: "MCP Tools", milestone: "M4" },
   "/knowledge": { title: "Knowledge Base", milestone: "P2" },
   "/analytics": { title: "Analytics & Monitoring", milestone: "M6" },
   "/audit": { title: "Logs & Audit", milestone: "M6" },
