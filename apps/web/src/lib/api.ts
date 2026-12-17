@@ -702,3 +702,35 @@ export interface WorkflowRun {
   created_at: string;
   updated_at: string;
 }
+
+export interface AnalyticsSummary {
+  days: number;
+  since: string;
+  generated_at: string;
+  accounts: {
+    total: number;
+    by_status: Record<string, number>;
+    avg_quota_percent: number | null;
+    near_limit: number;
+    rows: {
+      account_id: string; label: string; provider_key: string; status: string;
+      quota_percent: number | null; health_checked_at?: string; bound_agents: number;
+    }[];
+  };
+  agents: { total: number; by_status: Record<string, number> };
+  runs: {
+    tasks_total: number; total: number; by_status: Record<string, number>;
+    success_rate_percent: number | null; avg_duration_seconds: number | null;
+    daily: { day: string; succeeded: number; failed: number; other: number }[];
+    by_agent: { agent_id: string; agent_name: string; total: number; succeeded: number; failed: number }[];
+  };
+  workflows: { total: number; published: number; runs_by_status: Record<string, number> };
+  mcp: {
+    servers_total: number; servers_by_status: Record<string, number>;
+    invocations_total: number; invocations_by_status: Record<string, number>;
+    violations: number;
+    top_tools: { tool_name: string; total: number; succeeded: number; failed: number; denied: number }[];
+  };
+  approvals: { pending: number; by_status: Record<string, number> };
+  rooms: { total: number; messages: number };
+}

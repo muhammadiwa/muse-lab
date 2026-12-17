@@ -175,6 +175,7 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Post("/workflow-runs/{runId}/cancel", s.handleCancelWorkflowRun)
 			protected.Post("/workflow-runs/{runId}/retry", s.handleRetryWorkflowRun)
 
+			protected.Get("/analytics/summary", s.handleAnalyticsSummary)
 			protected.Get("/dashboard/summary", s.handleDashboardSummary)
 			protected.Get("/activity", s.handleActivity)
 			protected.Get("/audit", s.handleAudit)

@@ -319,3 +319,51 @@ func TestWorkflowCancelAndRetryIntegration(t *testing.T) {
 		t.Fatalf("cancel terminal err = %v, want ErrConflict", err)
 	}
 }
+
+func TestAnalyticsSummaryIntegration(t *testing.T) {
+	h := setupOps(t)
+	agent := h.makeMockAgent(t, "an-a-"+h.suffix)
+	if _, _, _, err := h.runtime.SubmitTask(h.ctx, SubmitTaskInput{
+		WorkspaceID: h.wsID, UserID: h.userID, AgentID: agent.ID,
+		Input: map[string]any{"prompt": "analytics uji"},
+	}); err != nil {
+		t.Fatalf("submit task: %v", err)
+	}
+	// Drain the queued run so it lands in succeeded.
+	for i := 0; i < 20; i++ {
+		processed, err := h.runtime.ProcessNext(h.ctx, "m6-analytics-worker")
+		if err != nil {
+			t.Fatalf("process: %v", err)
+		}
+		if !processed {
+			break
+		}
+	}
+	sum, err := h.ops.AnalyticsSummary(h.ctx, h.wsID, 7)
+	if err != nil {
+		t.Fatalf("analytics: %v", err)
+	}
+	if sum.AgentsTotal != 1 || sum.AccountsTotal != 1 {
+		t.Fatalf("agents=%d accounts=%d, want 1/1", sum.AgentsTotal, sum.AccountsTotal)
+	}
+	if sum.RunsTotal < 1 || sum.RunsByStatus["succeeded"] < 1 {
+		t.Fatalf("runs total=%d by_status=%v", sum.RunsTotal, sum.RunsByStatus)
+	}
+	if len(sum.DailyRuns) != 7 {
+		t.Fatalf("daily series len = %d, want 7", len(sum.DailyRuns))
+	}
+	if len(sum.AgentRuns) != 1 || sum.AgentRuns[0].Succeeded < 1 {
+		t.Fatalf("agent runs = %+v", sum.AgentRuns)
+	}
+	if len(sum.AccountRows) != 1 || sum.AccountRows[0].BoundAgentCnt != 1 {
+		t.Fatalf("account rows = %+v", sum.AccountRows)
+	}
+	// Other workspace sees zeros.
+	other, err := h.ops.AnalyticsSummary(h.ctx, uuid.New(), 7)
+	if err != nil {
+		t.Fatalf("analytics other: %v", err)
+	}
+	if other.AgentsTotal != 0 || other.RunsTotal != 0 {
+		t.Fatalf("cross-workspace leak: %+v", other)
+	}
+}

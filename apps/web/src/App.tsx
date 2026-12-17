@@ -20,6 +20,7 @@ import { Approvals } from "./pages/Approvals";
 import { Audit } from "./pages/Audit";
 import { Workflows } from "./pages/Workflows";
 import { WorkflowDetail } from "./pages/WorkflowDetail";
+import { Analytics } from "./pages/Analytics";
 import { ComingSoon } from "./pages/ComingSoon";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
 
@@ -55,7 +56,7 @@ function ProtectedArea() {
         <Route path="/tasks" element={<Tasks />} />
         <Route path="/approvals" element={<Approvals />} />
         <Route path="/knowledge" element={<ComingSoon />} />
-        <Route path="/analytics" element={<ComingSoon />} />
+        <Route path="/analytics" element={<Analytics />} />
         <Route path="/audit" element={<Audit />} />
         <Route path="/settings" element={<ComingSoon />} />
         <Route path="*" element={<Navigate to="/" replace />} />

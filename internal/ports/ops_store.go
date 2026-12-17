@@ -5,6 +5,7 @@ package ports
 // each M6 slice (workflows, analytics, notifications, backup).
 type OpsStore interface {
 	WorkflowRepository
+	AnalyticsRepository
 	AgentRepository
 	AccountRepository
 	ToolPolicyRepository
