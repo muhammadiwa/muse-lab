@@ -3,7 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Bot, Users, MessagesSquare, Plug, Network, Workflow,
   BookOpen, BarChart3, ShieldCheck, Settings, LogOut, Bell, Search, ChevronDown, ChevronRight, User,
-  Sparkles, ListTodo, Stamp,
+  Sparkles, ListTodo, Stamp, DatabaseBackup,
 } from "lucide-react";
 import { useSession } from "../lib/session";
 import { clearTokens } from "../lib/auth";
@@ -41,7 +41,10 @@ const NAV_SECTIONS = [
   },
   {
     label: "System",
-    items: [{ to: "/settings", label: "Pengaturan", icon: Settings }],
+    items: [
+      { to: "/backup", label: "Backup & Restore", icon: DatabaseBackup },
+      { to: "/settings", label: "Pengaturan", icon: Settings },
+    ],
   },
 ];
 

@@ -477,3 +477,135 @@ func TestNotificationsFromRealEventsIntegration(t *testing.T) {
 		t.Fatalf("unsubscribe push: %v", err)
 	}
 }
+
+func TestBackupRoundTripIntegration(t *testing.T) {
+	h := setupOps(t)
+	agent := h.makeMockAgent(t, "bk-a-"+h.suffix)
+
+	skill, err := h.agents.CreateSkill(h.ctx, CreateSkillInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Name: "Skill Backup " + h.suffix,
+		Slug: "bk-skill-" + h.suffix, Description: "skill uji", ContentRef: "skills/bk.md",
+	})
+	if err != nil {
+		t.Fatalf("create skill: %v", err)
+	}
+	active := "active"
+	if _, err := h.agents.UpdateSkill(h.ctx, UpdateSkillInput{
+		WorkspaceID: h.wsID, UserID: h.userID, SkillID: skill.ID, Status: &active,
+	}); err != nil {
+		t.Fatalf("activate skill: %v", err)
+	}
+
+	srv, err := h.runtime.CreateMCPServer(h.ctx, CreateMCPServerInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Name: "bk-mcp-" + h.suffix,
+		Transport: "streamable_http", Endpoint: "https://example.invalid/mcp", TimeoutMs: 5000,
+		Secret: "mcp-secret-uji-" + h.suffix,
+	})
+	if err != nil {
+		t.Fatalf("create mcp server: %v", err)
+	}
+	if _, err := h.runtime.CreateMCPTool(h.ctx, CreateMCPToolInput{
+		WorkspaceID: h.wsID, UserID: h.userID, ServerID: srv.ID, ToolName: "bk_tool",
+		Description: "tool uji", RiskLevel: "low",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+	}); err != nil {
+		t.Fatalf("create mcp tool: %v", err)
+	}
+
+	wf, err := h.ops.CreateWorkflow(h.ctx, WorkflowInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: "bk-wf-" + h.suffix, Name: "WF Backup",
+		Steps: []WorkflowStepInput{
+			{StepKey: "satu", Name: "Satu", AgentID: agent.ID, PromptTemplate: "halo {{input}}"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create workflow: %v", err)
+	}
+	if _, err := h.ops.SetWorkflowStatus(h.ctx, h.wsID, h.userID, wf.ID, domain.WorkflowPublished); err != nil {
+		t.Fatalf("publish workflow: %v", err)
+	}
+
+	envelope, filename, exportReport, err := h.ops.ExportWorkspace(h.ctx, h.wsID, h.userID, "password-backup-uji")
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if filename == "" || exportReport.SecretsSkipped < 2 {
+		t.Fatalf("export filename=%q report=%+v", filename, exportReport)
+	}
+	if strings.Contains(string(envelope), "mcp-secret-uji") {
+		t.Fatalf("envelope leaks MCP secret")
+	}
+
+	// Fresh empty workspace B.
+	suffixB := uuid.NewString()[:8]
+	var userB, wsB uuid.UUID
+	if err := h.pool.QueryRow(h.ctx, `INSERT INTO users (email, display_name) VALUES ($1,$2) RETURNING id`,
+		"m6b-"+suffixB+"@test.local", "M6 B").Scan(&userB); err != nil {
+		t.Fatalf("seed user B: %v", err)
+	}
+	if err := h.pool.QueryRow(h.ctx, `INSERT INTO workspaces (name, slug, created_by) VALUES ($1,$2,$3) RETURNING id`,
+		"M6 WS B", "m6b-"+suffixB, userB).Scan(&wsB); err != nil {
+		t.Fatalf("seed workspace B: %v", err)
+	}
+	if _, err := h.pool.Exec(h.ctx, `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,'owner')`,
+		wsB, userB); err != nil {
+		t.Fatalf("seed membership B: %v", err)
+	}
+
+	if _, err := h.ops.ImportWorkspace(h.ctx, wsB, userB, envelope, "password-salah-uji"); !errors.Is(err, domain.ErrUnauthenticated) {
+		t.Fatalf("import wrong password err = %v", err)
+	}
+	report, err := h.ops.ImportWorkspace(h.ctx, wsB, userB, envelope, "password-backup-uji")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if report.AgentsCreated != 1 || report.SkillsCreated != 1 ||
+		report.WorkflowsCreated != 1 || report.MCPServersUpsert != 1 || report.MCPToolsUpsert != 1 {
+		t.Fatalf("import report = %+v", report)
+	}
+	if len(report.Warnings) > 0 {
+		t.Fatalf("import warnings = %v", report.Warnings)
+	}
+
+	agentsB, err := h.store.ListAgents(h.ctx, wsB)
+	if err != nil || len(agentsB) != 1 || agentsB[0].ActiveVersionID == nil {
+		t.Fatalf("agents B = %+v err=%v", agentsB, err)
+	}
+	skillsB, _ := h.store.ListSkills(h.ctx, wsB)
+	if len(skillsB) != 1 || skillsB[0].Status != domain.SkillActive {
+		t.Fatalf("skills B = %+v", skillsB)
+	}
+	serversB, _ := h.store.ListMCPServers(h.ctx, wsB)
+	if len(serversB) != 1 || serversB[0].SecretRefID != nil || serversB[0].Status != domain.MCPServerDraft {
+		t.Fatalf("servers B = %+v (secret must not restore, status draft)", serversB)
+	}
+	toolsB, _ := h.store.ListMCPTools(h.ctx, wsB, serversB[0].ID)
+	if len(toolsB) != 1 || toolsB[0].ToolName != "bk_tool" {
+		t.Fatalf("tools B = %+v", toolsB)
+	}
+	wfB, err := h.store.GetWorkflowBySlug(h.ctx, wsB, "bk-wf-"+h.suffix)
+	if err != nil || wfB.Status != domain.WorkflowPublished || len(wfB.Steps) != 1 {
+		t.Fatalf("workflow B = %+v err=%v", wfB, err)
+	}
+	accountsB, _ := h.store.ListAccounts(h.ctx, wsB)
+	if len(accountsB) != 1 || accountsB[0].ConnectionStatus != domain.ConnDisconnected || accountsB[0].SecretRefID != nil {
+		t.Fatalf("accounts B = %+v (must restore disconnected, no secret)", accountsB)
+	}
+
+	// Re-import merges without duplicates or deletion.
+	report2, err := h.ops.ImportWorkspace(h.ctx, wsB, userB, envelope, "password-backup-uji")
+	if err != nil {
+		t.Fatalf("re-import: %v", err)
+	}
+	if report2.AgentsCreated != 0 || report2.WorkflowsCreated != 0 || report2.SkillsCreated != 0 {
+		t.Fatalf("re-import created duplicates: %+v", report2)
+	}
+	agentsB2, _ := h.store.ListAgents(h.ctx, wsB)
+	if len(agentsB2) != 1 {
+		t.Fatalf("agents B after re-import = %d", len(agentsB2))
+	}
+	history, err := h.ops.BackupHistory(h.ctx, wsB, domain.PageRequest{Page: 1, PerPage: 10})
+	if err != nil || len(history.Items) != 2 {
+		t.Fatalf("backup history B = %d err=%v", len(history.Items), err)
+	}
+}

@@ -115,6 +115,18 @@ export const api = {
     if (!res.ok) throw await toApiError(res);
     return res.blob();
   },
+  // Authenticated POST returning a file download (backup export).
+  postBlob: async (path: string, body: unknown): Promise<{ blob: Blob; filename: string }> => {
+    const res = await authedFetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    });
+    if (!res.ok) throw await toApiError(res);
+    const disposition = res.headers.get("Content-Disposition") ?? "";
+    const match = disposition.match(/filename="([^"]+)"/);
+    return { blob: await res.blob(), filename: match?.[1] ?? "muse-lab-backup.json" };
+  },
   // Multipart single-file upload; the browser sets the boundary header.
   upload: async <T>(path: string, file: File): Promise<T> => {
     const form = new FormData();
@@ -752,4 +764,28 @@ export interface PushStatus {
   configured: boolean;
   vapid_public_key: string;
   subscription_count: number;
+}
+
+export interface BackupReport {
+  skills_created: number;
+  skills_updated: number;
+  accounts_created: number;
+  accounts_existing: number;
+  agents_created: number;
+  agents_updated: number;
+  agents_unchanged: number;
+  mcp_servers_upserted: number;
+  mcp_tools_upserted: number;
+  workflows_created: number;
+  workflows_updated: number;
+  secrets_skipped: number;
+  warnings: string[];
+}
+
+export interface BackupHistoryItem {
+  id: string;
+  kind: string;
+  status: string;
+  counts: Record<string, unknown>;
+  created_at: string;
 }

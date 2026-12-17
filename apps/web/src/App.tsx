@@ -22,6 +22,7 @@ import { Workflows } from "./pages/Workflows";
 import { WorkflowDetail } from "./pages/WorkflowDetail";
 import { Analytics } from "./pages/Analytics";
 import { Notifications } from "./pages/Notifications";
+import { Backup } from "./pages/Backup";
 import { ComingSoon } from "./pages/ComingSoon";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
 
@@ -60,6 +61,7 @@ function ProtectedArea() {
         <Route path="/analytics" element={<Analytics />} />
         <Route path="/audit" element={<Audit />} />
         <Route path="/notifications" element={<Notifications />} />
+        <Route path="/backup" element={<Backup />} />
         <Route path="/settings" element={<ComingSoon />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

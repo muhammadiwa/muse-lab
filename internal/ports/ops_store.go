@@ -7,6 +7,7 @@ type OpsStore interface {
 	WorkflowRepository
 	AnalyticsRepository
 	NotificationRepository
+	BackupRepository
 	AgentRepository
 	AccountRepository
 	ToolPolicyRepository
