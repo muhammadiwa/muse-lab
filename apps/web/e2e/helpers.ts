@@ -11,6 +11,21 @@ export async function ensureUser(page: Page): Promise<void> {
   });
 }
 
+// The Tambah Akun form is cookie-only: it posts just { credential } and the
+// backend defaults to the real "muse" provider, which validates against
+// muse.ai. E2E must never send a fake cookie there, so rewrite the
+// connect request to the deterministic mock provider; the rest of the flow
+// (UI, API, DB, lifecycle) runs for real. Account name/email then come from
+// the provider ("Akun mock"), not from a form field.
+export async function routeConnectToMockProvider(page: Page): Promise<void> {
+  await page.route("**/api/v1/accounts/connect", async (route) => {
+    const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+    await route.continue({
+      postData: JSON.stringify({ ...body, provider_key: "mock" }),
+    });
+  });
+}
+
 export async function login(page: Page): Promise<void> {
   await ensureUser(page);
   await page.goto("/login");
