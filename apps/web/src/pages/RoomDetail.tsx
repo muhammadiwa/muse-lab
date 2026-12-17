@@ -290,7 +290,7 @@ export function RoomDetail({
 
   const names = agentNameMap(catalog);
   const archived = room?.status === "archived";
-  const members = room?.members ?? [];
+  const members = useMemo(() => room?.members ?? [], [room?.members]);
   const activeMembers = members.filter((m) => m.is_active);
   const inactiveMembers = members.filter((m) => !m.is_active);
 

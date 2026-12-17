@@ -704,7 +704,6 @@ function InvocationDetailModal({
     setNote("");
     if (!inv?.approval_id) return;
     void loadApproval(inv.approval_id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inv?.approval_id]);
 
   async function decide(decision: "approved" | "rejected") {
