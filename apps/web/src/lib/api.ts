@@ -646,3 +646,59 @@ export interface DashboardSummary {
   presence: DashboardPresence[];
   accounts: Account[];
 }
+export interface WorkflowStep {
+  id: string;
+  step_key: string;
+  position: number;
+  name: string;
+  agent_id: string;
+  agent_name?: string;
+  prompt_template: string;
+  depends_on: string[];
+}
+
+export interface Workflow {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  status: string; // draft | published | archived
+  steps: WorkflowStep[];
+  run_count: number;
+  last_run_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowRunStep {
+  id: string;
+  step_key: string;
+  position: number;
+  name: string;
+  agent_id: string;
+  agent_name?: string;
+  prompt_template: string;
+  depends_on: string[];
+  status: string; // pending | running | succeeded | failed | skipped | cancelled
+  task_id?: string;
+  task_run_id?: string;
+  result_summary?: string;
+  error_code?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflow_id: string;
+  workflow_name?: string;
+  status: string; // queued | running | succeeded | failed | cancelled
+  input: Record<string, unknown>;
+  error_code?: string;
+  retry_of_id?: string;
+  steps: WorkflowRunStep[];
+  started_at?: string;
+  finished_at?: string;
+  created_at: string;
+  updated_at: string;
+}

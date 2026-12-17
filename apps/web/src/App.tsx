@@ -18,6 +18,8 @@ import { Skills } from "./pages/Skills";
 import { Tasks } from "./pages/Tasks";
 import { Approvals } from "./pages/Approvals";
 import { Audit } from "./pages/Audit";
+import { Workflows } from "./pages/Workflows";
+import { WorkflowDetail } from "./pages/WorkflowDetail";
 import { ComingSoon } from "./pages/ComingSoon";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
 
@@ -44,7 +46,8 @@ function ProtectedArea() {
         <Route path="/rooms" element={<RoomsWorkspace />} />
         <Route path="/rooms/new" element={<RoomsNew />} />
         <Route path="/rooms/:roomId" element={<RoomDetail />} />
-        <Route path="/workflows" element={<ComingSoon />} />
+        <Route path="/workflows" element={<Workflows />} />
+        <Route path="/workflows/:workflowId" element={<WorkflowDetail />} />
         <Route path="/mcp" element={<McpManagement />} />
         <Route path="/mcp/new" element={<McpServerForm />} />
         <Route path="/mcp/:serverId" element={<McpDetail />} />

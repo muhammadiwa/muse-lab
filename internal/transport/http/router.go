@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/muse-lab/muse-creative-lab/internal/application"
+	"github.com/muse-lab/muse-creative-lab/internal/domain"
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
@@ -19,6 +20,7 @@ type Server struct {
 	agents    *application.AgentUseCase
 	runtime   *application.RuntimeUseCase
 	dashboard *application.DashboardUseCase
+	ops       *application.OpsUseCase
 	tokens    ports.TokenManager
 	ready     func(ctx context.Context) error
 	log       *slog.Logger
@@ -42,6 +44,11 @@ func NewServer(
 		agents: agents, runtime: runtime, dashboard: dashboard, tokens: tokens, log: log, ready: ready,
 	}
 }
+
+// SetOps wires the M6 operations use case (workflows, analytics,
+// notifications, backup). Optional so existing constructions keep working;
+// M6 handlers answer 500 until it is set.
+func (s *Server) SetOps(ops *application.OpsUseCase) { s.ops = ops }
 
 // Handler returns the fully wired router with middleware.
 func (s *Server) Handler(corsOrigins []string) http.Handler {
@@ -154,6 +161,19 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Get("/skills/{skillId}", s.handleGetSkill)
 			protected.Patch("/skills/{skillId}", s.handleUpdateSkill)
 			protected.Delete("/skills/{skillId}", s.handleDeleteSkill)
+
+			protected.Post("/workflows", s.handleCreateWorkflow)
+			protected.Get("/workflows", s.handleListWorkflows)
+			protected.Get("/workflows/{workflowId}", s.handleGetWorkflow)
+			protected.Patch("/workflows/{workflowId}", s.handleUpdateWorkflow)
+			protected.Delete("/workflows/{workflowId}", s.workflowStatusHandler(domain.WorkflowArchived))
+			protected.Post("/workflows/{workflowId}/publish", s.workflowStatusHandler(domain.WorkflowPublished))
+			protected.Post("/workflows/{workflowId}/unpublish", s.workflowStatusHandler(domain.WorkflowDraft))
+			protected.Post("/workflows/{workflowId}/runs", s.handleStartWorkflowRun)
+			protected.Get("/workflows/{workflowId}/runs", s.handleListWorkflowRuns)
+			protected.Get("/workflow-runs/{runId}", s.handleGetWorkflowRun)
+			protected.Post("/workflow-runs/{runId}/cancel", s.handleCancelWorkflowRun)
+			protected.Post("/workflow-runs/{runId}/retry", s.handleRetryWorkflowRun)
 
 			protected.Get("/dashboard/summary", s.handleDashboardSummary)
 			protected.Get("/activity", s.handleActivity)

@@ -94,10 +94,28 @@ func run() error {
 	runtimeSvc.SetSecretVault(vaultAdapter, store)
 	runtimeSvc.SetMCPClient(mcpclient.New())
 	dashSvc := application.NewDashboardUseCase(store, store, store)
+	opsSvc := application.NewOpsUseCase(store, agentsSvc, accountsSvc, runtimeSvc, audit, log)
+	opsSvc.SetVAPIDKeys(os.Getenv("VAPID_PUBLIC_KEY"), os.Getenv("VAPID_PRIVATE_KEY"))
 
 	// Durable in-process worker: claims runs under lease, recovers after
 	// restart via lease expiry (EP-03). Stops with the signal context.
 	go runtimeSvc.RunWorker(ctx, fmt.Sprintf("api-%d", os.Getpid()), 500*time.Millisecond)
+
+	// M6 workflow reconciler: advances workflow runs as their step tasks
+	// reach terminal states. All state is in PostgreSQL, so a restart
+	// simply resumes from the persisted step states.
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				opsSvc.ReconcileWorkflows(ctx)
+			}
+		}
+	}()
 
 	server := httpapi.NewServer(
 		authSvc,
@@ -112,6 +130,7 @@ func run() error {
 			return pool.Ping(ctx)
 		},
 	)
+	server.SetOps(opsSvc)
 
 	srv := &http.Server{
 		Addr:    cfg.HTTPAddr,

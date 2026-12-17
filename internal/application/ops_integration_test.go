@@ -1,0 +1,321 @@
+package application
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/postgres"
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/providers/mock"
+	"github.com/muse-lab/muse-creative-lab/internal/adapters/vault"
+	"github.com/muse-lab/muse-creative-lab/internal/domain"
+)
+
+// opsHarness is the shared M6 integration fixture: isolated user/workspace
+// per test on the test database, mock provider agents that really execute.
+type opsHarness struct {
+	ctx      context.Context
+	pool     *pgxpool.Pool
+	store    *postgres.Store
+	ops      *OpsUseCase
+	runtime  *RuntimeUseCase
+	agents   *AgentUseCase
+	accounts *AccountUseCase
+	wsID     uuid.UUID
+	userID   uuid.UUID
+	suffix   string
+}
+
+func setupOps(t *testing.T) *opsHarness {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := postgres.RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	store := postgres.NewStore(pool)
+	v, err := vault.NewEnvelope(bytes.Repeat([]byte{0x6d}, 32))
+	if err != nil {
+		t.Fatalf("vault: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
+	audit := NewAuditService(store, log)
+	accountsSvc := NewAccountUseCase(store, store, store, v, mock.New(), audit)
+	agentsSvc := NewAgentUseCase(store, store, store, v, audit, mock.New())
+	runtimeSvc := NewRuntimeUseCase(store, agentsSvc, store, store, store, audit, log)
+	runtimeSvc.SetSecretVault(v, store)
+	ops := NewOpsUseCase(store, agentsSvc, accountsSvc, runtimeSvc, audit, log)
+
+	suffix := uuid.NewString()[:8]
+	var userID, wsID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO users (email, display_name) VALUES ($1,$2) RETURNING id`,
+		"m6-"+suffix+"@test.local", "M6 Test").Scan(&userID); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO workspaces (name, slug, created_by) VALUES ($1,$2,$3) RETURNING id`,
+		"M6 WS "+suffix, "m6-"+suffix, userID).Scan(&wsID); err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,'owner')`,
+		wsID, userID); err != nil {
+		t.Fatalf("seed membership: %v", err)
+	}
+	return &opsHarness{
+		ctx: ctx, pool: pool, store: store, ops: ops, runtime: runtimeSvc,
+		agents: agentsSvc, accounts: accountsSvc, wsID: wsID, userID: userID, suffix: suffix,
+	}
+}
+
+// makeMockAgent creates a published agent bound to a connected mock account.
+func (h *opsHarness) makeMockAgent(t *testing.T, slug string) *domain.Agent {
+	t.Helper()
+	acc, err := h.accounts.Connect(h.ctx, ConnectAccountInput{
+		WorkspaceID: h.wsID, UserID: h.userID, ProviderKey: "mock",
+		Credential: "m6-credential-" + uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("connect mock account: %v", err)
+	}
+	agent, err := h.agents.Create(h.ctx, CreateAgentInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: slug, DisplayName: "Agent " + slug,
+	})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	ver, err := h.agents.CreateVersion(h.ctx, CreateVersionInput{
+		WorkspaceID: h.wsID, UserID: h.userID, AgentID: agent.ID,
+		PersonaName: "Persona " + slug, SystemInstruction: "Kamu agent uji.",
+		ProviderKey: "mock",
+	})
+	if err != nil {
+		t.Fatalf("create version: %v", err)
+	}
+	if err := h.agents.SetBindings(h.ctx, h.wsID, h.userID, agent.ID, []BindingInput{
+		{AccountID: acc.ID, Role: domain.BindingPrimary},
+	}); err != nil {
+		t.Fatalf("bind account: %v", err)
+	}
+	if err := h.agents.Publish(h.ctx, h.wsID, h.userID, agent.ID, ver.ID); err != nil {
+		t.Fatalf("publish agent: %v", err)
+	}
+	fresh, err := h.agents.Get(h.ctx, h.wsID, agent.ID)
+	if err != nil {
+		t.Fatalf("reload agent: %v", err)
+	}
+	return fresh
+}
+
+// driveWorkflow processes queued runs and reconciles until the workflow
+// run is terminal or the deadline passes.
+func (h *opsHarness) driveWorkflow(t *testing.T, runID uuid.UUID) *domain.WorkflowRun {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		processed, err := h.runtime.ProcessNext(h.ctx, "m6-test-worker")
+		if err != nil {
+			t.Fatalf("process next: %v", err)
+		}
+		h.ops.ReconcileWorkflows(h.ctx)
+		run, err := h.ops.GetWorkflowRun(h.ctx, h.wsID, runID)
+		if err != nil {
+			t.Fatalf("get workflow run: %v", err)
+		}
+		if run.Status.IsTerminal() {
+			return run
+		}
+		if !processed {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	run, _ := h.ops.GetWorkflowRun(h.ctx, h.wsID, runID)
+	t.Fatalf("workflow run %s not terminal in time, status=%s steps=%+v", runID, run.Status, run.Steps)
+	return nil
+}
+
+func TestWorkflowLifecycleIntegration(t *testing.T) {
+	h := setupOps(t)
+	a1 := h.makeMockAgent(t, "wf-a-"+h.suffix)
+	a2 := h.makeMockAgent(t, "wf-b-"+h.suffix)
+
+	// Invalid DAG is rejected.
+	_, err := h.ops.CreateWorkflow(h.ctx, WorkflowInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: "wf-cycle-" + h.suffix, Name: "Cycle",
+		Steps: []WorkflowStepInput{
+			{StepKey: "satu", Name: "Satu", AgentID: a1.ID, PromptTemplate: "x", DependsOn: []string{"dua"}},
+			{StepKey: "dua", Name: "Dua", AgentID: a2.ID, PromptTemplate: "y", DependsOn: []string{"satu"}},
+		},
+	})
+	if !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("cycle workflow err = %v, want ErrInvalidInput", err)
+	}
+
+	wf, err := h.ops.CreateWorkflow(h.ctx, WorkflowInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: "wf-main-" + h.suffix, Name: "Workflow Utama",
+		Description: "Dua langkah berurutan",
+		Steps: []WorkflowStepInput{
+			{StepKey: "riset", Name: "Riset", AgentID: a1.ID, PromptTemplate: "Riset topik: {{input}}"},
+			{StepKey: "ringkas", Name: "Ringkas", AgentID: a2.ID,
+				PromptTemplate: "Ringkas hasil berikut: {{previous_result}}", DependsOn: []string{"riset"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create workflow: %v", err)
+	}
+	if wf.Status != domain.WorkflowDraft || len(wf.Steps) != 2 {
+		t.Fatalf("workflow = %+v", wf)
+	}
+
+	// Draft cannot run.
+	if _, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, nil); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("run draft err = %v, want ErrConflict", err)
+	}
+	if _, err := h.ops.SetWorkflowStatus(h.ctx, h.wsID, h.userID, wf.ID, domain.WorkflowPublished); err != nil {
+		t.Fatalf("publish workflow: %v", err)
+	}
+
+	run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID,
+		map[string]any{"prompt": "kopi tubruk"})
+	if err != nil {
+		t.Fatalf("start workflow run: %v", err)
+	}
+	final := h.driveWorkflow(t, run.ID)
+	if final.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("workflow run status = %s, steps=%+v", final.Status, final.Steps)
+	}
+	for _, st := range final.Steps {
+		if st.Status != domain.WorkflowStepSucceeded || st.TaskRunID == nil {
+			t.Fatalf("step %+v not succeeded with task run", st)
+		}
+	}
+	// Second step prompt must carry the first step result (mock echoes prompt).
+	if final.Steps[1].ResultSummary == nil ||
+		!strings.Contains(*final.Steps[1].ResultSummary, "kopi tubruk") {
+		t.Fatalf("step2 result does not contain propagated input: %v", final.Steps[1].ResultSummary)
+	}
+	// task_runs.workflow_run_id linked.
+	var linked int
+	if err := h.pool.QueryRow(h.ctx,
+		`SELECT count(*) FROM task_runs WHERE workflow_run_id = $1`, run.ID).Scan(&linked); err != nil {
+		t.Fatalf("count linked runs: %v", err)
+	}
+	if linked != 2 {
+		t.Fatalf("linked task runs = %d, want 2", linked)
+	}
+
+	// Cross-workspace isolation.
+	if _, err := h.ops.GetWorkflow(h.ctx, uuid.New(), wf.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("cross-workspace get err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestWorkflowCancelAndRetryIntegration(t *testing.T) {
+	h := setupOps(t)
+	// Agent without account binding: its step task fails at validation
+	// (no_binding), which fails the workflow; retry re-runs from failure.
+	agent, err := h.agents.Create(h.ctx, CreateAgentInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: "wf-nobind-" + h.suffix, DisplayName: "NoBind",
+	})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	ver, err := h.agents.CreateVersion(h.ctx, CreateVersionInput{
+		WorkspaceID: h.wsID, UserID: h.userID, AgentID: agent.ID,
+		PersonaName: "NoBind", SystemInstruction: "sys", ProviderKey: "mock",
+	})
+	if err != nil {
+		t.Fatalf("create version: %v", err)
+	}
+	if err := h.agents.Publish(h.ctx, h.wsID, h.userID, agent.ID, ver.ID); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	okAgent := h.makeMockAgent(t, "wf-ok-"+h.suffix)
+
+	wf, err := h.ops.CreateWorkflow(h.ctx, WorkflowInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: "wf-fail-" + h.suffix, Name: "Workflow Gagal",
+		Steps: []WorkflowStepInput{
+			{StepKey: "awal", Name: "Awal", AgentID: okAgent.ID, PromptTemplate: "mulai {{input}}"},
+			{StepKey: "gagal", Name: "Gagal", AgentID: agent.ID, PromptTemplate: "lanjut", DependsOn: []string{"awal"}},
+			{StepKey: "akhir", Name: "Akhir", AgentID: okAgent.ID, PromptTemplate: "selesai", DependsOn: []string{"gagal"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create workflow: %v", err)
+	}
+	if _, err := h.ops.SetWorkflowStatus(h.ctx, h.wsID, h.userID, wf.ID, domain.WorkflowPublished); err != nil {
+		t.Fatalf("publish workflow: %v", err)
+	}
+	run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, map[string]any{"prompt": "uji"})
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	final := h.driveWorkflow(t, run.ID)
+	if final.Status != domain.WorkflowRunFailed {
+		t.Fatalf("status = %s, want failed (%+v)", final.Status, final.Steps)
+	}
+	if final.Steps[0].Status != domain.WorkflowStepSucceeded ||
+		final.Steps[1].Status != domain.WorkflowStepFailed ||
+		final.Steps[2].Status != domain.WorkflowStepSkipped {
+		t.Fatalf("step states = %s/%s/%s", final.Steps[0].Status, final.Steps[1].Status, final.Steps[2].Status)
+	}
+
+	// Fix the binding, then retry: succeeded step carried, rest re-run.
+	acc, err := h.accounts.Connect(h.ctx, ConnectAccountInput{
+		WorkspaceID: h.wsID, UserID: h.userID, ProviderKey: "mock",
+		Credential: "m6-fix-" + uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("connect fix account: %v", err)
+	}
+	if err := h.agents.SetBindings(h.ctx, h.wsID, h.userID, agent.ID, []BindingInput{
+		{AccountID: acc.ID, Role: domain.BindingPrimary},
+	}); err != nil {
+		t.Fatalf("bind fix account: %v", err)
+	}
+	retry, err := h.ops.RetryWorkflowRun(h.ctx, h.wsID, h.userID, run.ID)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if retry.RetryOfID == nil || *retry.RetryOfID != run.ID {
+		t.Fatalf("retry_of = %v", retry.RetryOfID)
+	}
+	finalRetry := h.driveWorkflow(t, retry.ID)
+	if finalRetry.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("retry status = %s (%+v)", finalRetry.Status, finalRetry.Steps)
+	}
+	if finalRetry.Steps[0].TaskRunID == nil || final.Steps[0].TaskRunID == nil ||
+		*finalRetry.Steps[0].TaskRunID != *final.Steps[0].TaskRunID {
+		t.Fatalf("succeeded step not carried over on retry")
+	}
+
+	// Cancel a fresh run before driving it.
+	run2, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, map[string]any{"prompt": "batal"})
+	if err != nil {
+		t.Fatalf("start run2: %v", err)
+	}
+	cancelled, err := h.ops.CancelWorkflowRun(h.ctx, h.wsID, h.userID, run2.ID)
+	if err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if cancelled.Status != domain.WorkflowRunCancelled {
+		t.Fatalf("cancelled status = %s", cancelled.Status)
+	}
+	if _, err := h.ops.CancelWorkflowRun(h.ctx, h.wsID, h.userID, run2.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("cancel terminal err = %v, want ErrConflict", err)
+	}
+}

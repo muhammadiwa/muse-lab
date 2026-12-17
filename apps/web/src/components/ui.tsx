@@ -302,17 +302,20 @@ export function Pagination({
 }
 
 export function StatusPill({ status }: { status: string }) {
-  const ok = ["connected", "ready", "idle", "online", "active"].includes(status);
-  const warn = ["degraded", "reconnect_required", "busy"].includes(status);
+  const ok = ["connected", "ready", "idle", "online", "active", "succeeded", "published"].includes(status);
+  const warn = ["degraded", "reconnect_required", "busy", "running", "queued", "pending", "waiting_approval"].includes(status);
+  const bad = ["failed", "cancelled", "error", "denied"].includes(status);
   const cls = ok
     ? "bg-brand-100 text-brand-800"
-    : warn
-      ? "bg-warning/10 text-warning"
-      : "bg-surface-muted text-text-muted";
+    : bad
+      ? "bg-danger/10 text-danger"
+      : warn
+        ? "bg-warning/10 text-warning"
+        : "bg-surface-muted text-text-muted";
   const label = status.replace(/_/g, " ");
   return (
     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize ${cls}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-brand-700" : warn ? "bg-warning" : "bg-text-muted"}`} />
+      <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-brand-700" : bad ? "bg-danger" : warn ? "bg-warning" : "bg-text-muted"}`} />
       {label}
     </span>
   );
