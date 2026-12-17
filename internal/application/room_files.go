@@ -8,7 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"path/filepath"
+	"path"
 	"strings"
 
 	"github.com/google/uuid"
@@ -56,7 +56,11 @@ func classifyRoomFile(data []byte) (mime string, ext string, err error) {
 }
 
 func sanitizeRoomFileName(name string) string {
-	name = filepath.Base(strings.TrimSpace(name))
+	// filepath.Base only treats "\" as a separator on Windows, so a
+	// Windows-style path ("..\..\evil.txt") would survive intact on
+	// Linux. Normalize both separators, then take the base element.
+	name = strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
+	name = path.Base(name)
 	name = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
 			return -1
@@ -64,7 +68,7 @@ func sanitizeRoomFileName(name string) string {
 		return r
 	}, name)
 	name = strings.TrimSpace(name)
-	if name == "" || name == "." {
+	if name == "" || name == "." || name == ".." || name == "/" {
 		return "file"
 	}
 	r := []rune(name)

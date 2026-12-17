@@ -51,9 +51,13 @@ func TestSanitizeRoomFileName(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"../../etc/passwd", "passwd"},
 		{"..\\..\\evil.txt", "evil.txt"},
+		{"C:\\fakepath\\report.pdf", "report.pdf"},
+		{"mixed/seps\\name.txt", "name.txt"},
 		{"", "file"},
 		{"   ", "file"},
 		{".", "file"},
+		{"..", "file"},
+		{"\\", "file"},
 		{"a\x00b\x1fc.txt", "abc.txt"},
 		{"normal name.md", "normal name.md"},
 	}
