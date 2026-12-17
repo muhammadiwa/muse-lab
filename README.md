@@ -99,3 +99,9 @@ Test integrasi database memerlukan `TEST_DATABASE_URL`; test live Muse memerluka
 - Mutasi sensitif menghasilkan audit event.
 - MCP tools deny-by-default; tool hanya dapat dipanggil bila terikat eksplisit ke versi agent dan lolos policy/approval.
 - Kemampuan provider dilaporkan apa adanya; keterbatasan integrasi Muse tidak dipalsukan sebagai fitur selesai.
+
+## Lisensi
+
+Muse Creative Lab dilisensikan di bawah [Apache License 2.0](LICENSE).
+Atribusi dan catatan mengenai proyek referensi yang dipelajari selama
+pengembangan tersedia di [`NOTICE`](NOTICE).
