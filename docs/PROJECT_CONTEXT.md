@@ -32,8 +32,9 @@ Batasan produk yang wajib dipertahankan:
 
 ## 2. Status pengembangan saat ini
 
-Progres keseluruhan sekitar **64%** dari 150 item fitur terdokumentasi pada audit 17 Desember 2026
-(96,5/150; selesai = 1, sebagian = 0,5). Fase **M0–M5 pada dasarnya selesai**; **M6 dan M7 belum**.
+Audit 17 Desember 2026 mencatat progres sekitar **64%** (96,5/150) sebelum M6. Setelah M6
+(workflow, analytics, notifikasi, backup/restore) selesai pada hari yang sama, fase
+**M0–M6 pada dasarnya selesai**; **M7 belum**. Persentase baru belum diaudit ulang.
 
 | Area | Status nyata |
 |---|---|
@@ -43,11 +44,11 @@ Progres keseluruhan sekitar **64%** dari 150 item fitur terdokumentasi pada audi
 | M3 Orchestration | **Selesai pada dasarnya**: mention/`@team`, parallel + aggregator, sequential review, relay A2A durable, approval. Approval center terpusat belum ada. |
 | M4 MCP Gateway | **Selesai untuk jalur streamable_http/http**: registry, probe, discovery, binding, policy gateway, approval, secret per server, invocation logs, dan UI `/mcp`, `/mcp/new`, `/mcp/:serverId`. Transport `sse`/`stdio` serta discovery resources/prompts tidak dijalankan klien. |
 | M5 Muse integration | **Selesai pada dasarnya untuk jalur yang dibangun**: lifecycle akun, health/kuota best-effort, eksekusi chat non-CVM melalui adapter Muse, deteksi CVM, failover, batas konkurensi. Integrasi memakai cookie dan protokol internal yang dapat berubah; akun CVM diarahkan ke web resmi. |
-| M6 Workflow & operations | **Belum**: workflow engine/builder, analytics/monitoring khusus, notifikasi, backup/restore, retention, settings, knowledge base. |
+| M6 Workflow & operations | **Selesai pada dasarnya**: workflow engine (step berurutan + DAG `depends_on`, publish, run/cancel/retry, riwayat per step), analytics dari data nyata, notifikasi in-app dari event nyata + fondasi Web Push (pengiriman menunggu VAPID), backup terenkripsi + restore merge, retensi notifikasi. Settings/knowledge base tetap belum (di luar exit M6). |
 | M7 Hardening | **Belum**: RBAC/MFA, rate limit endpoint, security/load test, backup drill, deployment produksi lengkap, accessibility/visual regression menyeluruh. |
 
-Route placeholder `ComingSoon` yang masih ada: `/gateway`, `/workflows`, `/knowledge`,
-`/analytics`, `/audit`, dan `/settings`. Route `/mcp` bukan lagi placeholder.
+Route placeholder `ComingSoon` yang masih ada: `/gateway`, `/knowledge`, dan `/settings`.
+Route nyata baru M6: `/workflows`, `/workflows/:id`, `/analytics`, `/notifications`, `/backup`.
 
 ## 3. Stack dan arsitektur
 
@@ -55,10 +56,10 @@ Route placeholder `ComingSoon` yang masih ada: `/gateway`, `/workflows`, `/knowl
 |---|---|
 | Frontend | React 18 + TypeScript + Vite 5 + Tailwind CSS 3 + React Router 7 + lucide-react |
 | Komponen UI | Komponen kustom `apps/web/src/components/ui.tsx`; tidak ada dependensi shadcn/ui |
-| E2E frontend | Playwright, 5 spec: auth, accounts, m1, mcp, rooms |
+| E2E frontend | Playwright, 7 spec: auth, accounts, m1, mcp, rooms, ops-pages, m6 |
 | Backend | Go 1.23 modular monolith, `go-chi/chi/v5`, REST `/api/v1` + WebSocket |
 | Runtime | Worker durable **in-process** di `services/api`; tidak ada `services/worker` terpisah |
-| Database | PostgreSQL via pgx; 24 migrasi SQL embedded, 26 tabel, migrasi otomatis saat API boot |
+| Database | PostgreSQL via pgx; 27 migrasi SQL embedded, migrasi otomatis saat API boot |
 | Auth | Argon2id, HMAC access token 15 menit, refresh token 168 jam dengan rotasi |
 | Secret vault | Envelope encryption AES-256-GCM; ciphertext + wrapped key di PostgreSQL, KEK dari env/file di luar DB |
 | Lampiran room | Filesystem lokal default atau Cloudflare R2 privat melalui `FILE_STORAGE_BACKEND` |
@@ -83,7 +84,7 @@ internal/transport/http   controller + DTO + middleware
       -> internal/adapters/filestore
 internal/domain           entitas dan aturan domain
 services/api/main.go      composition root + worker in-process
-services/migrations       0001-0024 SQL embedded
+services/migrations       0001-0027 SQL embedded
 ```
 
 Prinsip arsitektur:
@@ -102,13 +103,15 @@ Prinsip arsitektur:
 apps/web/
   src/pages/        Dashboard, Agents, AgentWizard, AgentDetail, Accounts,
                     RoomsNew, RoomDetail, Mcp, McpDetail, McpServerForm,
+                    Skills, Tasks, Approvals, Audit, Workflows, WorkflowDetail,
+                    Analytics, Notifications, Backup,
                     Login, Register, StaticPages, ComingSoon
   src/components/   AppShell, AuthLayout, BrandLogo, ui.tsx
   src/lib/          api.ts, auth.ts, session.tsx, ws.ts
-  e2e/              auth, accounts, m1, mcp, rooms + fixture fake MCP
+  e2e/              auth, accounts, m1, mcp, rooms, ops-pages, m6 + fixture fake MCP
 services/
   api/main.go       entrypoint API dan worker in-process
-  migrations/       0001-0024 SQL + embed.go
+  migrations/       0001-0027 SQL + embed.go
 internal/
   domain/           entitas akun, agent, room, runtime, approval/MCP
   ports/            interface repository dan layanan
@@ -139,14 +142,16 @@ muse-creative-lab-technical-docs/
 | Vault | **SEBAGIAN** | Envelope vault internal selesai; permukaan mandiri `/vault/secrets` tidak ada. |
 | Audit | **SEBAGIAN** | Penulisan audit dan `GET /activity` ada; halaman `/audit`, filter/ekspor/retensi belum ada. |
 | Gateway UI | **STUB** | `/gateway` masih `ComingSoon`; jalur gateway internal Muse bukan modul UI ini. |
-| Workflows | **STUB** | `/workflows` masih `ComingSoon`; workflow engine belum ada. |
-| Knowledge/analytics/settings | **STUB** | Route masih `ComingSoon`; backend modul khusus belum ada. |
-| Notifications/backup | **BELUM ADA** | Direncanakan pada M6. |
+| Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, run berurutan di atas task/run, cancel, retry dari step gagal, UI list + detail. Editor form step, bukan canvas visual. |
+| Analytics | **TERIMPLEMENTASI** | `GET /analytics/summary?days=` agregat live (akun/kuota, agent, run + seri harian, workflow, MCP, approvals) + halaman `/analytics` (kartu, grafik SVG, tabel). |
+| Knowledge/settings | **STUB** | Route masih `ComingSoon`; backend modul khusus belum ada. |
+| Notifications | **TERIMPLEMENTASI (in-app)** | Tabel + API + halaman + badge unread; event approval/run/workflow/akun/backup; dedupe per user; retensi purge notifikasi terbaca. Web Push: subscription tersimpan, pengiriman belum aktif tanpa kunci VAPID. |
+| Backup/restore | **TERIMPLEMENTASI** | Ekspor AES-256-GCM + Argon2id dari password; impor merge-upsert natural key, tidak pernah menghapus; secret vault tidak diekspor (akun/MCP dipulihkan tanpa kredensial); riwayat + halaman `/backup`. |
 | RBAC/MFA/rate limit | **BELUM ADA** | Direncanakan pada hardening M7. |
 
 ## 6. Data model
 
-Migrasi aktual adalah **0001–0024** dengan 26 tabel:
+Migrasi aktual adalah **0001–0027**:
 
 - Identitas/workspace: `users`, `workspaces`, `workspace_members`.
 - Secret/audit: `secret_references`, `audit_logs`.
@@ -156,12 +161,14 @@ Migrasi aktual adalah **0001–0024** dengan 26 tabel:
 - Approval/MCP: `approvals`, `mcp_servers`, `mcp_tools`, `agent_tool_bindings`, `tool_invocations`.
 - Rooms: `rooms`, `room_members`, `messages`, `room_relays`, `room_files`, `room_thread_bindings`.
 
-Tidak ada tabel workflow, knowledge, analytics, settings pengguna, atau media library.
+M6 menambah `workflows`, `workflow_steps`, `workflow_runs`, `workflow_run_steps` (0025),
+`notifications`, `push_subscriptions` (0026), dan `backup_runs` (0027); analytics adalah
+read model agregat tanpa tabel. Tidak ada tabel knowledge, settings pengguna, atau media library.
 Ikuti berkas migrasi sebagai kebenaran bila dokumen desain lama menyebut nomor berbeda.
 
 ## 7. API dan integrasi provider
 
-Backend mendaftarkan **89 route HTTP** termasuk health check. Kelompok utamanya:
+Backend mendaftarkan route HTTP termasuk health check. Kelompok utamanya:
 
 - Health: `GET /healthz`, `GET /readyz`.
 - Auth: register, login, refresh, `GET /me`.
@@ -174,10 +181,14 @@ Backend mendaftarkan **89 route HTTP** termasuk health check. Kelompok utamanya:
 - Rooms: 13 route room/members/messages/reply/files/activity/relay.
 - Skills: CRUD katalog.
 - Dashboard/activity: summary dan feed audit.
+- Workflows (M6): CRUD, publish/unpublish, start/list run, get/cancel/retry workflow run.
+- Analytics (M6): `GET /analytics/summary?days=`.
+- Notifications (M6): list/unread-count/mark-read/read-all/retention purge, status + subscribe/unsubscribe Web Push.
+- Backup (M6): export (file terenkripsi), import merge, history.
 
 Endpoint yang **tidak ada** walaupun pernah dijanjikan dokumen lama: `GET /personas`,
-vault generik `/vault/secrets/*`, logout/reset/OAuth, workflow, analytics, settings,
-knowledge, dan audit penuh. Persona adalah field pada `agent_versions`.
+vault generik `/vault/secrets/*`, logout/reset/OAuth, settings, knowledge, dan audit penuh.
+Persona adalah field pada `agent_versions`.
 
 Provider mock tetap tersedia untuk test/dev. Adapter Muse menangani connect/health/kuota
 dan eksekusi chat non-CVM melalui jalur cookie + gateway internal. Jalur ini bergantung pada
@@ -195,7 +206,15 @@ web resmi. Batas konkurensi dan kill switch eksekusi tersedia di konfigurasi run
 7. **MCP:** tool harus terikat ke versi agent dan lolos policy gateway. Tool berisiko dapat berhenti pada approval; keputusan approve melanjutkan eksekusi tepat sekali, reject/expired membatalkan.
 8. **Lampiran room:** byte disimpan lokal atau R2 privat dan hanya disajikan melalui endpoint terautentikasi dengan scope workspace+room.
 
-Flow workflow DAG, notification center, backup/restore, dan settings workspace belum terimplementasi.
+9. **Workflow (M6):** definisi step divalidasi DAG, publish menjadi gate, run men-snapshot step dan
+   mengeksekusi berurutan sebagai task/run biasa (template `{{input}}`/`{{previous_result}}`);
+   reconciler in-process memajukan run dari state persisten; retry membawa step sukses.
+10. **Notifikasi (M6):** event approval/run/workflow/akun/backup menulis notifikasi per member
+    dengan dedupe key; badge unread di shell; retensi memurge notifikasi terbaca lama.
+11. **Backup (M6):** ekspor mengenkripsi definisi workspace (tanpa secret vault) dengan kunci
+    Argon2id dari password; impor merge-upsert dan tidak pernah menghapus.
+
+Settings workspace dan knowledge base belum terimplementasi.
 
 ## 9. Keamanan dan prinsip yang tidak boleh dilanggar
 
@@ -212,7 +231,7 @@ Flow workflow DAG, notification center, backup/restore, dan settings workspace b
 ## 10. Testing dan CI
 
 - Backend mempunyai 35 berkas test Go dengan 110 fungsi test. Test integrasi DB di-skip bila `TEST_DATABASE_URL` tidak diset; test live Muse di-skip tanpa environment dan akun khusus.
-- Frontend mempunyai 5 spec Playwright: auth, accounts, m1, mcp, rooms. Spec MCP menavigasi `/mcp`, `/mcp/new`, dan `/mcp/:serverId`, selaras dengan routing frontend saat ini.
+- Frontend mempunyai 7 spec Playwright: auth, accounts, m1, mcp, rooms, ops-pages, m6. Spec M6 menjalankan workflow create/publish/run/inspect, analytics, notifikasi, dan backup export/import di stack terisolasi.
 - CI menjalankan gofmt, `go vet`, `go test`, `npm ci`, dan build frontend.
 - CI belum menjalankan test integrasi PostgreSQL, e2e Playwright, atau lint. Script `npm run lint` belum berfungsi dari instalasi bersih karena eslint dan konfigurasinya belum terpasang.
 - Tidak ada unit test frontend terpisah di luar e2e.
@@ -276,7 +295,7 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 ## 14. Gap dan risiko saat ini
 
 1. **Permukaan UI belum utuh:** CRUD skills, tasks/runs, approvals terpusat, audit penuh, dan WS streaming belum mempunyai UI lengkap.
-2. **Modul M6 belum ada:** workflow, analytics, notifikasi, backup/restore, retention, settings, knowledge.
+2. **Sisa di luar M6:** settings, knowledge base, canvas workflow visual, pengiriman Web Push (butuh VAPID).
 3. **Hardening M7 belum ada:** RBAC, MFA, rate limit, security/load test, backup drill, deployment produksi.
 4. **CI belum membuktikan integrasi:** test DB dan e2e tidak berjalan di CI; lint frontend belum berfungsi.
 5. **Deploy belum lengkap:** belum ada service frontend/proxy/TLS/volume file dalam compose; Redis masih komponen rencana.
@@ -290,9 +309,9 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 - Repository menerima workspace; mutasi sensitif menulis audit; secret hanya melalui vault.
 - Provider baru wajib melalui adapter boundary dengan Capabilities jujur.
 - Halaman nyata harus memanggil API nyata melalui `lib/api.ts`; modul belum tersedia memakai `ComingSoon`, bukan kontrol mati.
-- Migrasi baru memakai nomor berikutnya setelah 0024 dan harus diverifikasi pada database kosong.
+- Migrasi baru memakai nomor berikutnya setelah 0027 dan harus diverifikasi pada database kosong.
 - Setiap milestone selesai wajib mempunyai test sesuai risiko, tanpa secret di log, dan dokumentasi status diperbarui.
-- Urutan pekerjaan berikutnya yang masuk akal: lengkapi permukaan UI untuk API yang sudah ada, perkuat CI/deploy/lisensi, lalu M6 dan M7.
+- Urutan pekerjaan berikutnya yang masuk akal: M7 hardening (RBAC, rate limit, security/load test, backup drill), settings/knowledge, dan pengiriman Web Push bila VAPID disediakan.
 
 ---
 

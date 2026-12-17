@@ -6,9 +6,9 @@ Build vertical slices: tiap milestone menghasilkan alur end-to-end yang dapat di
 
 ## 2. Milestones
 
-> **Status per 17 Desember 2026:** M0–M5 pada dasarnya selesai untuk cakupan yang benar-benar
-> dibangun; M6 dan M7 belum dikerjakan. Progres keseluruhan sekitar 64% dari item fitur
-> terdokumentasi. Detail batasan dan permukaan yang belum utuh ada di `docs/PROJECT_CONTEXT.md`.
+> **Status per 17 Desember 2026:** M0–M6 pada dasarnya selesai untuk cakupan yang benar-benar
+> dibangun; M7 belum dikerjakan. Detail batasan dan permukaan yang belum utuh ada di
+> `docs/PROJECT_CONTEXT.md`.
 
 ### M0 — Foundation ✅ (pada dasarnya selesai)
 - Monorepo, lint/format/test CI.
@@ -54,11 +54,18 @@ Build vertical slices: tiap milestone menghasilkan alur end-to-end yang dapat di
 - Account binding, failover, safe concurrency, deteksi CVM. ✅
 **Exit:** connection path works with documented limitations. ✅ Terpenuhi untuk akun non-CVM; protokol internal dapat berubah dan akun CVM diarahkan ke web resmi.
 
-### M6 — Workflow & operations ⏳ (belum dikerjakan)
-- Workflow editor/list, DAG validation, run history.
-- Logs/monitor, usage, notifications.
-- Backup/restore, retention.
-**Exit:** operator can create, publish, run, inspect, cancel, and retry workflow. ⏳ Belum terpenuhi; workflow engine dan UI operations khusus belum dibangun.
+### M6 — Workflow & operations ✅ (pada dasarnya selesai)
+- Workflow editor/list, DAG validation, run history. ✅ Step berurutan dengan `depends_on`
+  tervalidasi DAG (topological order), publish gate, eksekusi sebagai task/run yang ada,
+  status per step, cancel, retry dari step gagal (step sukses dibawa). Editor berupa form
+  step, bukan canvas visual (P2).
+- Logs/monitor, usage, notifications. ✅ Analytics dari data DB nyata; notifikasi in-app dari
+  event nyata (approval, run/workflow terminal, sesi akun, backup) + badge unread; fondasi
+  Web Push (subscription) — pengiriman menunggu kunci VAPID.
+- Backup/restore, retention. ✅ Ekspor terenkripsi AES-256-GCM + Argon2id, impor merge-upsert
+  tanpa menghapus; secret vault tidak diekspor. Retensi notifikasi terbaca dapat dipurge.
+**Exit:** operator can create, publish, run, inspect, cancel, and retry workflow. ✅ Terpenuhi
+dan terverifikasi (test integrasi + e2e).
 
 ### M7 — Hardening & scale ⏳ (belum dikerjakan)
 - Security review, penetration test, load test.

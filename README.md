@@ -2,7 +2,7 @@
 
 Multi-Agent Management & Orchestration Platform — control plane untuk mengelola akun Muse, agent/persona, room kolaborasi, task/run durable, MCP tools, approval, dan observability dasar.
 
-> **Status per 17 Desember 2026:** implementasi inti M0–M5 pada dasarnya selesai; progres keseluruhan sekitar **64%** dari item fitur terdokumentasi. M6 (workflow, analytics, notifikasi, backup) dan M7 (hardening/production readiness) belum dikerjakan. Status rinci dan batasannya ada di [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md).
+> **Status per 17 Desember 2026:** implementasi M0–M6 pada dasarnya selesai (M6: workflow, analytics, notifikasi in-app, backup/restore terenkripsi). M7 (hardening/production readiness) belum dikerjakan. Status rinci dan batasannya ada di [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md).
 
 ## Yang sudah terhubung
 
@@ -14,17 +14,21 @@ Multi-Agent Management & Orchestration Platform — control plane untuk mengelol
 - MCP client/gateway: registry server/tool, probe, discovery preview→apply, binding per versi agent, policy deny-by-default, approval, secret per server, invocation logs. UI tersedia di `/mcp`, `/mcp/new`, dan `/mcp/:serverId`.
 - Vault secret envelope encryption dan audit append-only.
 - UI katalog skills (`/skills`), tasks/runs (`/tasks`), approvals terpusat (`/approvals`), dan audit log (`/audit`).
+- Workflow multi-langkah (M6): definisi step berurutan dengan validasi DAG `depends_on`, publish gate, eksekusi sebagai task/run biasa dengan template `{{input}}`/`{{previous_result}}`, riwayat run + status per step, cancel, dan retry dari step gagal. UI di `/workflows` dan `/workflows/:id`.
+- Analytics (M6): ringkasan pemakaian dari data DB nyata (akun/kuota, agent, run sukses-gagal + seri harian, workflow, invokasi MCP, approvals) di `/analytics`.
+- Notifikasi in-app (M6): dihasilkan dari event nyata (approval pending, run/workflow terminal, sesi akun perlu perhatian, backup), badge unread, tandai dibaca, retensi notifikasi terbaca. Fondasi Web Push (subscription tersimpan) tersedia; pengiriman push baru aktif bila `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` dikonfigurasi.
+- Backup/restore (M6): ekspor workspace terenkripsi AES-256-GCM dengan kunci Argon2id dari password; impor merge-upsert tanpa menghapus. Secret vault tidak pernah diekspor — akun/server MCP dipulihkan tanpa kredensial dan harus di-reconnect. UI di `/backup`.
 
 ## Yang belum tersedia
 
-- Gateway, workflows, knowledge base, analytics, dan settings masih placeholder `ComingSoon` (`/gateway`, `/workflows`, `/knowledge`, `/analytics`, `/settings`).
-- Logout, reset password, OAuth, RBAC per endpoint, MFA, backup/restore terenkripsi, dan deployment produksi lengkap belum dikerjakan.
+- Gateway, knowledge base, dan settings masih placeholder `ComingSoon` (`/gateway`, `/knowledge`, `/settings`).
+- Logout, reset password, OAuth, RBAC per endpoint, MFA, pengiriman Web Push (butuh kunci VAPID), canvas workflow visual, dan deployment produksi lengkap belum dikerjakan (M7).
 
 ## Stack
 
 - **Frontend:** React 18 + TypeScript + Vite + Tailwind CSS + React Router + lucide-react; komponen UI kustom di `apps/web/src/components/ui.tsx` (bukan shadcn/ui).
 - **Backend:** Go 1.23 modular monolith, REST API + WebSocket, worker runtime in-process di `services/api`.
-- **Database:** PostgreSQL melalui pgx; 24 migrasi SQL embedded dan dijalankan otomatis saat API boot.
+- **Database:** PostgreSQL melalui pgx; 27 migrasi SQL embedded dan dijalankan otomatis saat API boot.
 - **Keamanan:** Argon2id, JWT access/refresh rotation, envelope encryption AES-256-GCM, redaksi secret, MCP deny-by-default dan egress guard.
 - **Penyimpanan lampiran room:** filesystem lokal secara default atau Cloudflare R2 privat bila dikonfigurasi.
 
@@ -42,7 +46,7 @@ Dokumen baseline dan audit Stage 1 adalah catatan desain/sejarah. Jika statusnya
 ```text
 apps/web              # React SPA + Playwright e2e
 services/api          # Go API + worker runtime in-process
-services/migrations   # 24 migrasi SQL embedded
+services/migrations   # 27 migrasi SQL embedded
 internal/             # domain / application / ports / adapters / transport
 deploy/docker         # Dockerfile API/web, nginx, Docker Compose lokal
 docs/                 # konteks proyek, QA, audit, dan perencanaan
