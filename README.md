@@ -13,13 +13,12 @@ Multi-Agent Management & Orchestration Platform — control plane untuk mengelol
 - Runtime task/run durable dengan outbox PostgreSQL dan worker in-process.
 - MCP client/gateway: registry server/tool, probe, discovery preview→apply, binding per versi agent, policy deny-by-default, approval, secret per server, invocation logs. UI tersedia di `/mcp`, `/mcp/new`, dan `/mcp/:serverId`.
 - Vault secret envelope encryption dan audit append-only.
+- UI katalog skills (`/skills`), tasks/runs (`/tasks`), approvals terpusat (`/approvals`), dan audit log (`/audit`).
 
 ## Yang belum tersedia
 
-- Workflow engine/builder, analytics/monitoring khusus, knowledge base, settings workspace, halaman audit khusus, dan gateway UI masih placeholder `ComingSoon`.
-- CRUD katalog skills, tasks/runs, approvals terpusat, dan audit penuh belum mempunyai permukaan UI lengkap, walaupun sebagian API backend sudah ada.
+- Gateway, workflows, knowledge base, analytics, dan settings masih placeholder `ComingSoon` (`/gateway`, `/workflows`, `/knowledge`, `/analytics`, `/settings`).
 - Logout, reset password, OAuth, RBAC per endpoint, MFA, backup/restore terenkripsi, dan deployment produksi lengkap belum dikerjakan.
-- Redis tercantum di Docker Compose dan `.env.example`, tetapi belum dipakai kode; durable queue saat ini memakai PostgreSQL outbox.
 
 ## Stack
 
@@ -45,7 +44,7 @@ apps/web              # React SPA + Playwright e2e
 services/api          # Go API + worker runtime in-process
 services/migrations   # 24 migrasi SQL embedded
 internal/             # domain / application / ports / adapters / transport
-deploy/docker         # Dockerfile API + Docker Compose lokal
+deploy/docker         # Dockerfile API/web, nginx, Docker Compose lokal
 docs/                 # konteks proyek, QA, audit, dan perencanaan
 ```
 
@@ -80,7 +79,15 @@ Prasyarat: Go 1.23, Node.js 22, dan PostgreSQL 16 (atau Docker).
 
    Frontend berjalan di `http://localhost:5173` dan mem-proxy `/api/v1` ke API lokal.
 
-Catatan: `.env.example` masih memuat beberapa variabel lama/rencana yang belum dibaca kode, termasuk `REDIS_URL` dan `MUSE_ADAPTER_MODE`. Variabel penyimpanan lampiran yang dibaca kode adalah `FILE_STORAGE_BACKEND`, `FILE_STORAGE_DIR`, dan `R2_*` bila backend R2 dipilih.
+Catatan: `.env.example` masih memuat variabel rencana yang belum dibaca kode, yaitu `MUSE_ADAPTER_MODE`. Redis tidak dipakai (durable queue memakai PostgreSQL outbox) dan sudah dikeluarkan dari Compose serta `.env.example`. Font Poppins/Source Code Pro di-self-host lewat `@fontsource`, tanpa request ke Google Fonts. Variabel penyimpanan lampiran yang dibaca kode adalah `FILE_STORAGE_BACKEND`, `FILE_STORAGE_DIR`, dan `R2_*` bila backend R2 dipilih.
+
+## Menjalankan full stack via Docker Compose
+
+```bash
+docker compose -f deploy/docker/compose.yaml up --build
+```
+
+Menjalankan PostgreSQL, API (`:8080`), dan frontend nginx (`http://localhost:5173`). Frontend dibangun dengan `VITE_API_BASE_URL=/api/v1` (relatif, same-origin); nginx melayani SPA dan mem-proxy `/api/` ke service `api:8080`, termasuk upgrade WebSocket untuk `/api/v1/ws`. Kredensial di Compose hanya untuk lokal — ganti untuk deployment nyata. Nginx saat ini HTTP saja: untuk produksi taruh di belakang reverse proxy TLS atau tambahkan sertifikat sendiri.
 
 ## Verifikasi pengembangan
 

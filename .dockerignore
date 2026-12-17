@@ -1,0 +1,29 @@
+# Konteks build Docker (root repo dipakai Dockerfile.api & Dockerfile.web)
+.git
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Node / frontend
+**/node_modules
+**/dist
+**/test-results
+**/playwright-report
+
+# Go / artefak lokal
+bin/
+.gotmp/
+*.log
+tmp/
+
+# File lokal VM (tidak untuk image)
+apps/web/playwright.vm.config.ts
+apps/web/*.vm.mjs
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
