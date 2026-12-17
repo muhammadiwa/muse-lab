@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Bot, Users, MessagesSquare, Plug, Network, Workflow,
   BookOpen, BarChart3, ShieldCheck, Settings, LogOut, Bell, Search, ChevronDown, ChevronRight, User,
+  Sparkles, ListTodo, Stamp,
 } from "lucide-react";
 import { useSession } from "../lib/session";
 import { clearTokens } from "../lib/auth";
@@ -16,11 +17,14 @@ const NAV_SECTIONS = [
       { to: "/agents", label: "Agent", icon: Bot },
       { to: "/accounts", label: "Multi Account", icon: Users },
       { to: "/rooms", label: "Agent Room", icon: MessagesSquare },
+      { to: "/skills", label: "Skills", icon: Sparkles },
     ],
   },
   {
     label: "Orchestration",
     items: [
+      { to: "/tasks", label: "Tasks & Runs", icon: ListTodo },
+      { to: "/approvals", label: "Persetujuan", icon: Stamp },
       { to: "/mcp", label: "MCP Tools", icon: Plug },
       { to: "/gateway", label: "Gateway", icon: Network },
       { to: "/workflows", label: "Workflow", icon: Workflow },

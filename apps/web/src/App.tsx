@@ -14,6 +14,10 @@ import { Accounts } from "./pages/Accounts";
 import { McpManagement } from "./pages/Mcp";
 import { McpDetail } from "./pages/McpDetail";
 import { McpServerForm } from "./pages/McpServerForm";
+import { Skills } from "./pages/Skills";
+import { Tasks } from "./pages/Tasks";
+import { Approvals } from "./pages/Approvals";
+import { Audit } from "./pages/Audit";
 import { ComingSoon } from "./pages/ComingSoon";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
 
@@ -44,9 +48,12 @@ function ProtectedArea() {
         <Route path="/mcp" element={<McpManagement />} />
         <Route path="/mcp/new" element={<McpServerForm />} />
         <Route path="/mcp/:serverId" element={<McpDetail />} />
+        <Route path="/skills" element={<Skills />} />
+        <Route path="/tasks" element={<Tasks />} />
+        <Route path="/approvals" element={<Approvals />} />
         <Route path="/knowledge" element={<ComingSoon />} />
         <Route path="/analytics" element={<ComingSoon />} />
-        <Route path="/audit" element={<ComingSoon />} />
+        <Route path="/audit" element={<Audit />} />
         <Route path="/settings" element={<ComingSoon />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

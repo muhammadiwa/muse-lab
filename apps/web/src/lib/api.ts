@@ -302,7 +302,9 @@ export interface Skill {
   description?: string;
   content_ref: string;
   version: number;
-  status: string;
+  status: string; // draft | active | archived
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface AgentTaskEntry {
@@ -445,13 +447,56 @@ export interface McpInvocation {
 
 export interface Approval {
   id: string;
-  resource_type: string;
+  resource_type: string; // run | tool_invocation | workflow_run
   resource_id: string;
   requested_by_agent_id?: string;
   action_summary: string;
-  risk_level: string;
-  status: string;
+  risk_level: string; // low | medium | high | critical
+  status: string; // pending | approved | rejected | expired | cancelled
+  decided_by?: string;
+  decision_note?: string;
   expires_at?: string;
+  created_at: string;
+  decided_at?: string;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  description?: string;
+  status: string;
+  execution_mode: string;
+  assigned_agent_id?: string;
+  priority: number;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string;
+}
+
+export interface TaskRun {
+  id: string;
+  task_id: string;
+  agent_id: string;
+  agent_version_id: string;
+  run_no: number;
+  status: string;
+  attempt: number;
+  result_summary?: string;
+  error_code?: string;
+  usage?: Record<string, unknown>;
+  started_at?: string;
+  finished_at?: string;
+  created_at: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  actor_type: string;
+  actor_id: string;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  result: string; // success | failed | denied
   created_at: string;
 }
 
