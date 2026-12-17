@@ -103,5 +103,3 @@ Test integrasi database memerlukan `TEST_DATABASE_URL`; test live Muse memerluka
 ## Lisensi
 
 Muse Creative Lab dilisensikan di bawah [Apache License 2.0](LICENSE).
-Atribusi dan catatan mengenai proyek referensi yang dipelajari selama
-pengembangan tersedia di [`NOTICE`](NOTICE).
