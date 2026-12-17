@@ -6,35 +6,39 @@ Build vertical slices: tiap milestone menghasilkan alur end-to-end yang dapat di
 
 ## 2. Milestones
 
-### M0 — Foundation
+> **Status per 17 Desember 2026:** M0–M5 pada dasarnya selesai untuk cakupan yang benar-benar
+> dibangun; M6 dan M7 belum dikerjakan. Progres keseluruhan sekitar 64% dari item fitur
+> terdokumentasi. Detail batasan dan permukaan yang belum utuh ada di `docs/PROJECT_CONTEXT.md`.
+
+### M0 — Foundation ✅ (pada dasarnya selesai)
 - Monorepo, lint/format/test CI.
 - React app shell + Go API.
 - PostgreSQL migrations + Redis.
-- Auth, workspace, RBAC, audit foundation.
+- Auth, workspace, audit foundation. (RBAC per endpoint belum ditegakkan; masuk hardening.)
 - Docker Compose local.
-**Exit:** user dapat login, membuat workspace, dan melihat shell dashboard.
+**Exit:** user dapat login, membuat workspace, dan melihat shell dashboard. ✅ Terpenuhi untuk scope single-user/single-workspace UX saat ini.
 
-### M1 — Core registry
+### M1 — Core registry ✅ (pada dasarnya selesai)
 - Account registry + mock provider adapter.
 - Agent CRUD + immutable versions.
 - Secret vault abstraction.
 - Dashboard KPI + status.
-**Exit:** agent dapat dibuat dan di-bind ke mock account tanpa secret leakage.
+**Exit:** agent dapat dibuat dan di-bind ke account tanpa secret leakage. ✅ Terpenuhi.
 
-### M2 — Rooms & tasks
+### M2 — Rooms & tasks ✅ (pada dasarnya selesai)
 - Room CRUD/membership.
 - Messages and chat UI.
 - Task/run state machine.
 - Durable outbox/worker lease.
 - WebSocket event streaming.
-**Exit:** user submit task; mock agent stream result; restart worker tidak menghilangkan run.
+**Exit:** user submit task; agent menghasilkan result; restart worker tidak menghilangkan run. ✅ Terpenuhi pada backend durable; UI tasks/runs khusus dan pemakaian WS streaming di halaman belum lengkap. Worker berjalan in-process, bukan proses terpisah.
 
-### M3 — Multi-agent orchestration
+### M3 — Multi-agent orchestration ✅ (pada dasarnya selesai)
 - Parallel, sequential review, A2A relay.
 - Mention routing, hop/TTL, dedupe.
 - Context builder and shared room summary.
 - Approval center.
-**Exit:** empat agent mock berkolaborasi dalam satu room dengan traceable child runs.
+**Exit:** agent berkolaborasi dalam satu room dengan traceable child runs. ✅ Terpenuhi untuk mention/`@team`, parallel, sequential review, relay A2A, dan approval di room; approval center terpusat belum ada.
 
 ### M4 — MCP Gateway ✅ (jalur streamable_http)
 - MCP server registry/discovery. ✅
@@ -43,30 +47,30 @@ Build vertical slices: tiap milestone menghasilkan alur end-to-end yang dapat di
 - Human approval for sensitive tools. ✅
 **Exit:** agent hanya dapat memanggil tool yang secara eksplisit diizinkan. ✅ Terpenuhi untuk transport streamable_http/http; transport `sse`/`stdio` dan discovery resources/prompts tidak dijalankan klien.
 
-### M5 — Muse integration
-- Confirm supported integration/auth method and provider terms.
-- Implement provider adapter behind interface.
-- Health check, reconnect, usage where available.
-- Account binding and safe concurrency.
-**Exit:** supported connection path works with test account and documented limitations.
+### M5 — Muse integration ✅ (jalur non-CVM yang dibangun)
+- Integration/auth method yang dipilih: cookie login web + jalur gateway internal (OD-01). ✅
+- Provider adapter behind interface. ✅
+- Health check, reconnect, usage/quota best-effort. ✅
+- Account binding, failover, safe concurrency, deteksi CVM. ✅
+**Exit:** connection path works with documented limitations. ✅ Terpenuhi untuk akun non-CVM; protokol internal dapat berubah dan akun CVM diarahkan ke web resmi.
 
-### M6 — Workflow & operations
+### M6 — Workflow & operations ⏳ (belum dikerjakan)
 - Workflow editor/list, DAG validation, run history.
 - Logs/monitor, usage, notifications.
 - Backup/restore, retention.
-**Exit:** operator can create, publish, run, inspect, cancel, and retry workflow.
+**Exit:** operator can create, publish, run, inspect, cancel, and retry workflow. ⏳ Belum terpenuhi; workflow engine dan UI operations khusus belum dibangun.
 
-### M7 — Hardening & scale
+### M7 — Hardening & scale ⏳ (belum dikerjakan)
 - Security review, penetration test, load test.
 - Worker horizontal scale, queue tuning.
 - Backup recovery drill, deployment automation.
 - Accessibility and visual regression.
-**Exit:** production readiness checklist complete.
+**Exit:** production readiness checklist complete. ⏳ Belum terpenuhi.
 
 ## 3. Prioritized backlog
 
 ### P0 — Must have
-- Workspace isolation/RBAC.
+- Workspace isolation. (RBAC per endpoint masih pekerjaan hardening.)
 - Agent CRUD/versioning.
 - Account registry and secret abstraction.
 - Room/chat/task/run.

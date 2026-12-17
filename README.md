@@ -1,44 +1,101 @@
 # Muse Creative Lab
 
-Multi-Agent Management & Orchestration Platform — control plane untuk mengelola akun Muse, agent/persona, room kolaborasi, task, MCP tools, workflow, routing, dan observability.
+Multi-Agent Management & Orchestration Platform — control plane untuk mengelola akun Muse, agent/persona, room kolaborasi, task/run durable, MCP tools, approval, dan observability dasar.
 
-> **Status:** Stage 2 — M0 (Foundation) dalam pengembangan.
+> **Status per 17 Desember 2026:** implementasi inti M0–M5 pada dasarnya selesai; progres keseluruhan sekitar **64%** dari item fitur terdokumentasi. M6 (workflow, analytics, notifikasi, backup) dan M7 (hardening/production readiness) belum dikerjakan. Status rinci dan batasannya ada di [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md).
+
+## Yang sudah terhubung
+
+- Auth lokal, workspace, dashboard, dan activity feed.
+- Akun Muse: connect, health-check, reconnect, disconnect, delete, usage, bindings, dan kuota best-effort.
+- Agent/persona berversi, skills, binding akun/tool, test agent, heartbeat/presence.
+- Rooms kolaborasi: mention, `@team`, mode parallel, sequential review, relay A2A durable, lampiran, approval di dalam room.
+- Runtime task/run durable dengan outbox PostgreSQL dan worker in-process.
+- MCP client/gateway: registry server/tool, probe, discovery preview→apply, binding per versi agent, policy deny-by-default, approval, secret per server, invocation logs. UI tersedia di `/mcp`, `/mcp/new`, dan `/mcp/:serverId`.
+- Vault secret envelope encryption dan audit append-only.
+
+## Yang belum tersedia
+
+- Workflow engine/builder, analytics/monitoring khusus, knowledge base, settings workspace, halaman audit khusus, dan gateway UI masih placeholder `ComingSoon`.
+- CRUD katalog skills, tasks/runs, approvals terpusat, dan audit penuh belum mempunyai permukaan UI lengkap, walaupun sebagian API backend sudah ada.
+- Logout, reset password, OAuth, RBAC per endpoint, MFA, backup/restore terenkripsi, dan deployment produksi lengkap belum dikerjakan.
+- Redis tercantum di Docker Compose dan `.env.example`, tetapi belum dipakai kode; durable queue saat ini memakai PostgreSQL outbox.
 
 ## Stack
 
-- **Frontend:** React + TypeScript + Vite + Tailwind CSS + shadcn/ui
-- **Backend:** Go (modular monolith) — REST API + WebSocket
-- **Database:** PostgreSQL (+ Redis untuk coordination)
-- **Pattern:** Durable queue (outbox), provider adapter boundary, secret vault (envelope encryption)
+- **Frontend:** React 18 + TypeScript + Vite + Tailwind CSS + React Router + lucide-react; komponen UI kustom di `apps/web/src/components/ui.tsx` (bukan shadcn/ui).
+- **Backend:** Go 1.23 modular monolith, REST API + WebSocket, worker runtime in-process di `services/api`.
+- **Database:** PostgreSQL melalui pgx; 24 migrasi SQL embedded dan dijalankan otomatis saat API boot.
+- **Keamanan:** Argon2id, JWT access/refresh rotation, envelope encryption AES-256-GCM, redaksi secret, MCP deny-by-default dan egress guard.
+- **Penyimpanan lampiran room:** filesystem lokal secara default atau Cloudflare R2 privat bila dikonfigurasi.
 
 ## Dokumentasi
 
-- Sumber kebenaran: [`muse-creative-lab-technical-docs/`](muse-creative-lab-technical-docs/)
-- Hasil audit & perencanaan: [`docs/review-and-implementation/`](docs/review-and-implementation/)
+- Status implementasi terkini: [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md)
+- Roadmap milestone: [`muse-creative-lab-technical-docs/10_IMPLEMENTATION_ROADMAP.md`](muse-creative-lab-technical-docs/10_IMPLEMENTATION_ROADMAP.md)
+- Baseline teknis: [`muse-creative-lab-technical-docs/`](muse-creative-lab-technical-docs/)
+- Audit dan perencanaan: [`docs/review-and-implementation/`](docs/review-and-implementation/)
+
+Dokumen baseline dan audit Stage 1 adalah catatan desain/sejarah. Jika statusnya berbeda dari `docs/PROJECT_CONTEXT.md`, gunakan `PROJECT_CONTEXT.md` dan kode sebagai acuan kondisi saat ini.
 
 ## Struktur
 
-```
-apps/web              # React SPA
-services/api          # Go API entrypoint
-services/worker       # Go worker (M2+)
-services/migrations   # SQL migrations (embedded)
+```text
+apps/web              # React SPA + Playwright e2e
+services/api          # Go API + worker runtime in-process
+services/migrations   # 24 migrasi SQL embedded
 internal/             # domain / application / ports / adapters / transport
-deploy/docker         # docker compose
+deploy/docker         # Dockerfile API + Docker Compose lokal
+docs/                 # konteks proyek, QA, audit, dan perencanaan
 ```
 
-## Menjalankan (local)
+Tidak ada `services/worker` terpisah pada implementasi saat ini.
 
-1. Salin `.env.example` → `.env` dan sesuaikan.
-2. Jalankan PostgreSQL + Redis (opsional: `docker compose up postgres redis`).
-3. Backend: `go run ./services/api`
-4. Frontend: `npm --prefix apps/web run dev`
+## Menjalankan secara lokal
 
-Migrasi dijalankan otomatis saat API boot.
+Prasyarat: Go 1.23, Node.js 22, dan PostgreSQL 16 (atau Docker).
+
+1. Jalankan PostgreSQL lokal, misalnya:
+
+   ```bash
+   docker compose -f deploy/docker/compose.yaml up -d postgres
+   ```
+
+2. Salin `.env.example` menjadi `.env`, lalu sesuaikan minimal `DATABASE_URL`. Untuk lingkungan non-lokal, `AUTH_SECRET` minimal 32 karakter serta `SECRET_MASTER_KEY` atau `SECRET_MASTER_KEY_FILE` wajib diisi dengan nilai kuat milik sendiri. Jangan memakai kredensial contoh untuk deployment nyata.
+
+3. Jalankan backend dari root repo:
+
+   ```bash
+   go run ./services/api
+   ```
+
+   API berjalan di `http://localhost:8080`; migrasi dijalankan otomatis saat boot.
+
+4. Di terminal lain, pasang dependensi dan jalankan frontend:
+
+   ```bash
+   npm --prefix apps/web ci
+   npm --prefix apps/web run dev
+   ```
+
+   Frontend berjalan di `http://localhost:5173` dan mem-proxy `/api/v1` ke API lokal.
+
+Catatan: `.env.example` masih memuat beberapa variabel lama/rencana yang belum dibaca kode, termasuk `REDIS_URL` dan `MUSE_ADAPTER_MODE`. Variabel penyimpanan lampiran yang dibaca kode adalah `FILE_STORAGE_BACKEND`, `FILE_STORAGE_DIR`, dan `R2_*` bila backend R2 dipilih.
+
+## Verifikasi pengembangan
+
+```bash
+go test ./...
+npm --prefix apps/web run build
+npm --prefix apps/web run test:e2e
+```
+
+Test integrasi database memerlukan `TEST_DATABASE_URL`; test live Muse memerlukan akun dan environment khusus. E2E memerlukan stack API, PostgreSQL test, dan frontend yang terisolasi sesuai `apps/web/playwright.config.ts`.
 
 ## Kontrak
 
-- Semua resource tenant-scoped (`workspace_id`).
-- Semua secret/cookie disimpan ciphertext (envelope encryption) di DB, tidak pernah plaintext.
-- Semua mutasi sensitif menghasilkan audit event.
-- MCP tools deny-by-default; provider integration hanya jalur resmi.
+- Resource utama tenant-scoped dengan `workspace_id`; UX saat ini masih single-workspace.
+- Secret/cookie disimpan sebagai ciphertext envelope encryption, tidak pernah plaintext dan tidak dikembalikan ke frontend.
+- Mutasi sensitif menghasilkan audit event.
+- MCP tools deny-by-default; tool hanya dapat dipanggil bila terikat eksplisit ke versi agent dan lolos policy/approval.
+- Kemampuan provider dilaporkan apa adanya; keterbatasan integrasi Muse tidak dipalsukan sebagai fitur selesai.
