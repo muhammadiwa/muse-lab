@@ -6,6 +6,7 @@ package ports
 type OpsStore interface {
 	WorkflowRepository
 	AnalyticsRepository
+	NotificationRepository
 	AgentRepository
 	AccountRepository
 	ToolPolicyRepository

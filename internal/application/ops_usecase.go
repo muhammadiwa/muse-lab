@@ -1,11 +1,9 @@
 package application
 
 import (
-	"context"
 	"log/slog"
 	"sync"
 
-	"github.com/muse-lab/muse-creative-lab/internal/domain"
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
@@ -44,9 +42,4 @@ func NewOpsUseCase(
 func (u *OpsUseCase) SetVAPIDKeys(publicKey, privateKey string) {
 	u.vapidPub = publicKey
 	u.vapidPriv = privateKey
-}
-
-// notifyWorkflowRun is replaced by the notifications slice; kept as a
-// no-op seam so workflow terminal handling has one call site.
-func (u *OpsUseCase) notifyWorkflowRun(ctx context.Context, run *domain.WorkflowRun, status domain.WorkflowRunStatus, code string) {
 }

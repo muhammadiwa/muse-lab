@@ -175,6 +175,15 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Post("/workflow-runs/{runId}/cancel", s.handleCancelWorkflowRun)
 			protected.Post("/workflow-runs/{runId}/retry", s.handleRetryWorkflowRun)
 
+			protected.Get("/notifications", s.handleListNotifications)
+			protected.Get("/notifications/unread-count", s.handleUnreadNotifications)
+			protected.Patch("/notifications/{notificationId}/read", s.handleMarkNotificationRead)
+			protected.Post("/notifications/read-all", s.handleMarkAllNotificationsRead)
+			protected.Post("/notifications/retention/purge", s.handlePurgeNotifications)
+			protected.Get("/notifications/push", s.handlePushStatus)
+			protected.Post("/notifications/push-subscriptions", s.handleSubscribePush)
+			protected.Delete("/notifications/push-subscriptions", s.handleUnsubscribePush)
+
 			protected.Get("/analytics/summary", s.handleAnalyticsSummary)
 			protected.Get("/dashboard/summary", s.handleDashboardSummary)
 			protected.Get("/activity", s.handleActivity)

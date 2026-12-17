@@ -21,6 +21,7 @@ type AccountUseCase struct {
 	vault     ports.Vault
 	providers map[string]ports.ProviderAdapter
 	audit     *AuditService
+	notifier  EventNotifier
 }
 
 func NewAccountUseCase(
@@ -46,6 +47,9 @@ func NewAccountUseCase(
 		vault: vault, providers: reg, audit: audit,
 	}
 }
+
+// SetNotifier wires M6 account-attention notifications. Nil disables.
+func (u *AccountUseCase) SetNotifier(n EventNotifier) { u.notifier = n }
 
 func (u *AccountUseCase) providerFor(key string) (ports.ProviderAdapter, error) {
 	if p, ok := u.providers[key]; ok {
@@ -191,6 +195,7 @@ func (u *AccountUseCase) HealthCheck(ctx context.Context, workspaceID, id uuid.U
 		}
 	}
 
+	previousStatus := acc.ConnectionStatus
 	status, errCode, quota, health := u.runHealthCheck(ctx, provider, acc, plain)
 	if !acc.ConnectionStatus.CanTransition(status) {
 		status = acc.ConnectionStatus
@@ -212,6 +217,10 @@ func (u *AccountUseCase) HealthCheck(ctx context.Context, workspaceID, id uuid.U
 		auditResult = "failed"
 	}
 	acc.HealthCheckedAt = nowPtr()
+	if u.notifier != nil && status != previousStatus &&
+		(status == domain.ConnReconnectReq || status == domain.ConnDegraded || status == domain.ConnDisconnected) {
+		u.notifier.NotifyAccountAttention(ctx, acc, status)
+	}
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &workspaceID,
 		ActorType:   "user", ActorID: workspaceID.String(), Action: "account.health_checked",
@@ -248,6 +257,9 @@ func (u *AccountUseCase) Reconnect(ctx context.Context, workspaceID, userID, id 
 		if derr != nil {
 			// Credential unusable (e.g. KEK rotated): require re-auth.
 			_ = u.accounts.UpdateAccountStatus(ctx, workspaceID, id, domain.ConnReconnectReq, strPtr("credential_unreadable"), nil)
+			if u.notifier != nil {
+				u.notifier.NotifyAccountAttention(ctx, acc, domain.ConnReconnectReq)
+			}
 			return nil, domain.ErrUnauthenticated
 		}
 		cred = string(dec)

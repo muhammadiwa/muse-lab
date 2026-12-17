@@ -35,6 +35,7 @@ type RuntimeUseCase struct {
 	mcpClient ports.MCPClient
 
 	threadBindingOff bool
+	notifier         EventNotifier
 
 	toolMu       sync.RWMutex
 	toolHandlers map[string]ports.ToolHandler
@@ -71,6 +72,10 @@ func (u *RuntimeUseCase) SetSecretVault(vault ports.Vault, secrets ports.SecretR
 // discovery, test calls, and gateway execution (nil keeps execution
 // honest handler_unavailable).
 func (u *RuntimeUseCase) SetMCPClient(c ports.MCPClient) { u.mcpClient = c }
+
+// SetNotifier wires M6 event notifications (approval pending, run
+// terminal). Nil disables notifications.
+func (u *RuntimeUseCase) SetNotifier(n EventNotifier) { u.notifier = n }
 
 // SetThreadBindingDisabled turns off provider node-lane reuse
 // (kill switch MUSE_THREAD_BINDING=0); every run then gets a fresh node.
@@ -416,6 +421,9 @@ func (u *RuntimeUseCase) CancelRun(ctx context.Context, workspaceID, userID, run
 				ResourceType: "task_run", ResourceID: runID.String(), Result: "success",
 				TraceID: TraceIDFrom(ctx), Metadata: map[string]any{"via": "queued"},
 			})
+			if u.notifier != nil {
+				u.notifier.NotifyRunTerminal(ctx, fresh, domain.RunCancelled, "")
+			}
 			return &CancelRunResult{Run: fresh, ProviderSupportsCancel: false}, nil
 		} else if !errors.Is(cerr, domain.ErrConflict) {
 			return nil, cerr

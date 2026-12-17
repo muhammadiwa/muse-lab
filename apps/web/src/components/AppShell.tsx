@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useSession } from "../lib/session";
 import { clearTokens } from "../lib/auth";
-import { api, type ActivityItem } from "../lib/api";
+import { api, type AppNotification } from "../lib/api";
 
 const NAV_SECTIONS = [
   {
@@ -35,6 +35,7 @@ const NAV_SECTIONS = [
     label: "Monitoring",
     items: [
       { to: "/analytics", label: "Analytics", icon: BarChart3 },
+      { to: "/notifications", label: "Notifikasi", icon: Bell },
       { to: "/audit", label: "Logs & Audit", icon: ShieldCheck },
     ],
   },
@@ -44,10 +45,6 @@ const NAV_SECTIONS = [
   },
 ];
 
-function activityLabel(item: ActivityItem): string {
-  const action = item.action.split(".").slice(-1)[0].replace(/_/g, " ");
-  return `${action} ${item.resource_type}`;
-}
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, workspace } = useSession();
@@ -56,15 +53,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [search, setSearch] = useState("");
   const [bellOpen, setBellOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
-  const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unread, setUnread] = useState(0);
   const bellRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (workspace) {
-      api.get<{ activity: ActivityItem[] }>("/activity?limit=8").then((r) => setActivity(r.activity)).catch(() => {});
-    }
-  }, [workspace]);
+    if (!workspace) return;
+    const loadNotifications = () => {
+      api.get<{ notifications: AppNotification[]; unread_count: number }>("/notifications?per_page=8")
+        .then((r) => { setNotifications(r.notifications); setUnread(r.unread_count); })
+        .catch(() => {});
+    };
+    loadNotifications();
+    const t = setInterval(loadNotifications, 30_000);
+    return () => clearInterval(t);
+  }, [workspace, location.pathname]);
 
   useEffect(() => {
     function onClickOutside(e: MouseEvent) {
@@ -199,22 +203,37 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="relative" ref={bellRef}>
             <button type="button" aria-label="Notifikasi" onClick={() => setBellOpen((v) => !v)} className="relative cursor-pointer rounded-lg border border-border p-2 text-text-muted hover:bg-surface-muted">
               <Bell className="h-4 w-4" />
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-danger" />
+              {unread > 0 && (
+                <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white">
+                  {unread > 99 ? "99+" : unread}
+                </span>
+              )}
             </button>
             {bellOpen && (
               <div className="absolute right-0 top-11 w-80 rounded-xl border border-border bg-surface p-2 shadow-popover">
-                <p className="px-2 py-1 text-[11px] font-bold uppercase text-text-muted">Aktivitas Terbaru</p>
-                {activity.length === 0 ? (
-                  <p className="px-2 py-3 text-sm text-text-muted">Belum ada aktivitas.</p>
+                <div className="flex items-center justify-between px-2 py-1">
+                  <p className="text-[11px] font-bold uppercase text-text-muted">Notifikasi</p>
+                  <button type="button" onClick={() => { setBellOpen(false); navigate("/notifications"); }}
+                    className="cursor-pointer text-[11px] font-semibold text-brand-700 hover:underline">
+                    Lihat semua
+                  </button>
+                </div>
+                {notifications.length === 0 ? (
+                  <p className="px-2 py-3 text-sm text-text-muted">Belum ada notifikasi.</p>
                 ) : (
-                  activity.map((a, i) => (
-                    <div key={i} className="flex gap-2 rounded-lg px-2 py-1.5 text-[13px]">
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand-700" />
-                      <div>
-                        <p className="capitalize text-text">{activityLabel(a)}</p>
-                        <p className="text-[11px] text-text-muted">{a.created_at}</p>
-                      </div>
-                    </div>
+                  notifications.map((n) => (
+                    <button key={n.id} type="button"
+                      onClick={() => { setBellOpen(false); navigate(n.link ?? "/notifications"); }}
+                      className="flex w-full cursor-pointer gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-surface-muted">
+                      <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${n.read_at ? "bg-border" : "bg-brand-700"}`} />
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium text-text">{n.title}</span>
+                        {n.body && <span className="block truncate text-[11px] text-text-muted">{n.body}</span>}
+                        <span className="block text-[11px] text-text-muted">
+                          {new Date(n.created_at).toLocaleString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                      </span>
+                    </button>
                   ))
                 )}
               </div>

@@ -311,6 +311,9 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 		if cerr := u.approvals.CreateApproval(ctx, appr); cerr != nil {
 			return failInternal
 		}
+		if u.notifier != nil {
+			u.notifier.NotifyApprovalPending(ctx, appr)
+		}
 		if uerr := u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationPending, nil, nil, nil, &appr.ID, nil); uerr != nil {
 			u.logInvocationUpdateError(ctx, ws, inv.ID, uerr)
 			return failInternal
@@ -366,6 +369,9 @@ func (u *RuntimeUseCase) handleMuseApprovalCall(ctx context.Context, run *domain
 	}
 	if cerr := u.approvals.CreateApproval(ctx, appr); cerr != nil {
 		return toolResolution{failInternal: true}
+	}
+	if u.notifier != nil {
+		u.notifier.NotifyApprovalPending(ctx, appr)
 	}
 	if uerr := u.tools.UpdateInvocation(ctx, ws, inv.ID, domain.InvocationPending, nil, nil, nil, &appr.ID, nil); uerr != nil {
 		u.logInvocationUpdateError(ctx, ws, inv.ID, uerr)

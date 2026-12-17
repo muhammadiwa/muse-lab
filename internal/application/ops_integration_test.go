@@ -61,6 +61,8 @@ func setupOps(t *testing.T) *opsHarness {
 	runtimeSvc := NewRuntimeUseCase(store, agentsSvc, store, store, store, audit, log)
 	runtimeSvc.SetSecretVault(v, store)
 	ops := NewOpsUseCase(store, agentsSvc, accountsSvc, runtimeSvc, audit, log)
+	runtimeSvc.SetNotifier(ops)
+	accountsSvc.SetNotifier(ops)
 
 	suffix := uuid.NewString()[:8]
 	var userID, wsID uuid.UUID
@@ -365,5 +367,113 @@ func TestAnalyticsSummaryIntegration(t *testing.T) {
 	}
 	if other.AgentsTotal != 0 || other.RunsTotal != 0 {
 		t.Fatalf("cross-workspace leak: %+v", other)
+	}
+}
+
+func TestNotificationsFromRealEventsIntegration(t *testing.T) {
+	h := setupOps(t)
+	agent := h.makeMockAgent(t, "nt-a-"+h.suffix)
+
+	// Run terminal event -> notification.
+	if _, _, _, err := h.runtime.SubmitTask(h.ctx, SubmitTaskInput{
+		WorkspaceID: h.wsID, UserID: h.userID, AgentID: agent.ID,
+		Input: map[string]any{"prompt": "notifikasi uji"},
+	}); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		processed, err := h.runtime.ProcessNext(h.ctx, "m6-notif-worker")
+		if err != nil {
+			t.Fatalf("process: %v", err)
+		}
+		if !processed {
+			break
+		}
+	}
+
+	// Approval pending event -> notification (dedupe on repeat).
+	appr := &domain.Approval{
+		ID: uuid.New(), WorkspaceID: h.wsID, ResourceType: domain.ApprovalResourceRun,
+		ResourceID: uuid.New(), ActionSummary: "Persetujuan uji notifikasi",
+		RiskLevel: domain.RiskMedium, Status: domain.ApprovalPending,
+	}
+	h.ops.NotifyApprovalPending(h.ctx, appr)
+	h.ops.NotifyApprovalPending(h.ctx, appr)
+
+	// Workflow terminal event -> notification.
+	wf, err := h.ops.CreateWorkflow(h.ctx, WorkflowInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: "nt-wf-" + h.suffix, Name: "WF Notif",
+		Steps: []WorkflowStepInput{
+			{StepKey: "satu", Name: "Satu", AgentID: agent.ID, PromptTemplate: "halo {{input}}"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create workflow: %v", err)
+	}
+	if _, err := h.ops.SetWorkflowStatus(h.ctx, h.wsID, h.userID, wf.ID, domain.WorkflowPublished); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	wrun, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, map[string]any{"prompt": "dunia"})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+	if final := h.driveWorkflow(t, wrun.ID); final.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("workflow status = %s", final.Status)
+	}
+
+	page, err := h.ops.ListNotifications(h.ctx, h.wsID, h.userID, false, domain.PageRequest{Page: 1, PerPage: 50})
+	if err != nil {
+		t.Fatalf("list notifications: %v", err)
+	}
+	types := map[string]int{}
+	for _, n := range page.Items {
+		types[n.Type]++
+	}
+	if types[domain.NotifyRunSucceeded] < 1 {
+		t.Fatalf("no run_succeeded notification: %v", types)
+	}
+	if types[domain.NotifyApprovalPending] != 1 {
+		t.Fatalf("approval notifications = %d, want 1 (dedupe)", types[domain.NotifyApprovalPending])
+	}
+	if types[domain.NotifyWorkflowSucceeded] != 1 {
+		t.Fatalf("workflow notifications = %d, want 1", types[domain.NotifyWorkflowSucceeded])
+	}
+
+	unread, err := h.ops.UnreadNotifications(h.ctx, h.wsID, h.userID)
+	if err != nil || unread != len(page.Items) {
+		t.Fatalf("unread = %d err=%v, want %d", unread, err, len(page.Items))
+	}
+	if err := h.ops.MarkNotificationRead(h.ctx, h.wsID, h.userID, page.Items[0].ID); err != nil {
+		t.Fatalf("mark read: %v", err)
+	}
+	if _, err := h.ops.MarkAllNotificationsRead(h.ctx, h.wsID, h.userID); err != nil {
+		t.Fatalf("mark all read: %v", err)
+	}
+	if unread, _ := h.ops.UnreadNotifications(h.ctx, h.wsID, h.userID); unread != 0 {
+		t.Fatalf("unread after mark-all = %d", unread)
+	}
+	// Retention: nothing old enough yet; invalid window rejected.
+	if deleted, err := h.ops.PurgeReadNotifications(h.ctx, h.wsID, h.userID, 90); err != nil || deleted != 0 {
+		t.Fatalf("purge deleted=%d err=%v", deleted, err)
+	}
+	if _, err := h.ops.PurgeReadNotifications(h.ctx, h.wsID, h.userID, 3); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("purge short window err = %v", err)
+	}
+
+	// Push subscription foundation: stored, status honest about VAPID.
+	if err := h.ops.SubscribePush(h.ctx, h.wsID, h.userID,
+		"https://push.example.test/sub/"+h.suffix, "p256dh-test", "auth-test", "go-test"); err != nil {
+		t.Fatalf("subscribe push: %v", err)
+	}
+	status, err := h.ops.PushStatus(h.ctx, h.wsID, h.userID)
+	if err != nil {
+		t.Fatalf("push status: %v", err)
+	}
+	if status.Configured || status.SubscriptionCnt != 1 {
+		t.Fatalf("push status = %+v, want unconfigured with 1 subscription", status)
+	}
+	if err := h.ops.UnsubscribePush(h.ctx, h.wsID, h.userID,
+		"https://push.example.test/sub/"+h.suffix); err != nil {
+		t.Fatalf("unsubscribe push: %v", err)
 	}
 }

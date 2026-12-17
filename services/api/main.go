@@ -96,6 +96,8 @@ func run() error {
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 	opsSvc := application.NewOpsUseCase(store, agentsSvc, accountsSvc, runtimeSvc, audit, log)
 	opsSvc.SetVAPIDKeys(os.Getenv("VAPID_PUBLIC_KEY"), os.Getenv("VAPID_PRIVATE_KEY"))
+	runtimeSvc.SetNotifier(opsSvc)
+	accountsSvc.SetNotifier(opsSvc)
 
 	// Durable in-process worker: claims runs under lease, recovers after
 	// restart via lease expiry (EP-03). Stops with the signal context.

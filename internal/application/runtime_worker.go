@@ -76,6 +76,9 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 			ResourceType: "task_run", ResourceID: run.ID.String(), Result: "failed",
 			TraceID: run.TraceID.String(), Metadata: map[string]any{"error_code": code},
 		})
+		if u.notifier != nil {
+			u.notifier.NotifyRunTerminal(ctx, run, domain.RunFailed, code)
+		}
 		u.afterRunFailed(ctx, run)
 		return nil
 	}
@@ -175,6 +178,9 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 			TraceID:  run.TraceID.String(),
 			Metadata: map[string]any{"provider_supports_cancel": supportsCancel},
 		})
+		if u.notifier != nil {
+			u.notifier.NotifyRunTerminal(ctx, run, domain.RunCancelled, "")
+		}
 		return nil
 	}
 	releaseLease := func() error {
@@ -210,6 +216,9 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 			}
 			if cerr := u.approvals.CreateApproval(ctx, newAppr); cerr != nil {
 				return fail("validation_error", "")
+			}
+			if u.notifier != nil {
+				u.notifier.NotifyApprovalPending(ctx, newAppr)
 			}
 			return u.runtime.ParkRunForApproval(ctx, run.WorkspaceID, run.ID, owner)
 		}
@@ -596,6 +605,9 @@ func (u *RuntimeUseCase) succeedRun(ctx context.Context, owner string, run *doma
 		ResourceType: "task_run", ResourceID: run.ID.String(), Result: "success",
 		TraceID: run.TraceID.String(), Metadata: map[string]any{"events": len(events)},
 	})
+	if u.notifier != nil {
+		u.notifier.NotifyRunTerminal(ctx, run, domain.RunSucceeded, "")
+	}
 	u.afterRunSucceeded(ctx, run)
 	return nil
 }

@@ -106,7 +106,8 @@ export const api = {
     request<T>(path, { method: "PUT", body: JSON.stringify(body ?? {}) }),
   patch: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "PATCH", body: JSON.stringify(body ?? {}) }),
-  del: <T>(path: string) => request<T>(path, { method: "DELETE" }),
+  del: <T>(path: string, body?: unknown) =>
+    request<T>(path, { method: "DELETE", body: body === undefined ? undefined : JSON.stringify(body) }),
   // Authenticated binary fetch (room attachments): bytes never travel
   // through a public URL; the API enforces workspace ACL.
   getBlob: async (path: string): Promise<Blob> => {
@@ -733,4 +734,22 @@ export interface AnalyticsSummary {
   };
   approvals: { pending: number; by_status: Record<string, number> };
   rooms: { total: number; messages: number };
+}
+
+export interface AppNotification {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  resource_type?: string;
+  resource_id?: string;
+  link?: string;
+  read_at?: string;
+  created_at: string;
+}
+
+export interface PushStatus {
+  configured: boolean;
+  vapid_public_key: string;
+  subscription_count: number;
 }
