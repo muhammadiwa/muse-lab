@@ -157,6 +157,7 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 
 			protected.Get("/dashboard/summary", s.handleDashboardSummary)
 			protected.Get("/activity", s.handleActivity)
+			protected.Get("/audit", s.handleAudit)
 		})
 	})
 

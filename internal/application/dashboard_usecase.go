@@ -84,3 +84,8 @@ func (u *DashboardUseCase) Summary(ctx context.Context, workspaceID uuid.UUID) (
 func (u *DashboardUseCase) Activity(ctx context.Context, workspaceID uuid.UUID, limit int) ([]ports.AuditRow, error) {
 	return u.repository.ListRecentAudit(ctx, workspaceID, limit)
 }
+
+// AuditPaged returns one filtered page of the workspace audit log.
+func (u *DashboardUseCase) AuditPaged(ctx context.Context, workspaceID uuid.UUID, filter ports.AuditFilter, page domain.PageRequest) (domain.PageResult[ports.AuditRow], error) {
+	return u.repository.ListAuditPaged(ctx, workspaceID, filter, page)
+}
