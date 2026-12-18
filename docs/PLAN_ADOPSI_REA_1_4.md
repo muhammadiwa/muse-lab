@@ -397,9 +397,11 @@ menolak/menantang sesi browser server (captcha/anti-bot) — spike slice 1
 ada untuk membuktikan ini sebelum investasi penuh.
 
 ### Pertanyaan terbuka untuk pemilik (tidak bisa diputuskan dari kode)
-1. **Host Chromium**: server yang sama dengan muse-lab (VPS/server rumah)
-   atau mesin terpisah? Menentukan compose, RAM (pool 2–3 ≈ 1–1,5 GB),
-   dan disk profil.
+1. ~~**Host Chromium**~~ **Diputuskan pemilik (2026-12-18): di aplikasi
+   yang sama, di muse-lab** — Chromium berjalan sebagai bagian dari
+   deployment muse-lab yang sama (service pendamping di compose yang sama),
+   bukan mesin terpisah. Konsekuensi yang diterima: RAM pool 2–3
+   ≈ 1–1,5 GB dan disk profil ditanggung host muse-lab.
 2. **Jumlah akun awal** yang akan dipindah ke jalur profil: menentukan
    ukuran pool dan disk sejak awal.
 3. Apakah akun cookie lama dimigrasikan paksa sesudah jalur profil
