@@ -195,6 +195,31 @@ export interface QuotaSnapshot {
   topup_total?: number;
 }
 
+export interface AccountEgress {
+  mode: "direct" | "proxy";
+  scheme?: string;
+  host?: string;
+  port?: number;
+  has_credentials: boolean;
+  credential_hint?: string;
+  pinned?: boolean;
+  fail_closed: boolean;
+  expected_country?: string;
+  expected_asn?: string;
+  note?: string;
+}
+
+export interface EgressTestResult {
+  ok: boolean;
+  mode: string;
+  scheme?: string;
+  host?: string;
+  port?: number;
+  exit_ip?: string;
+  latency_ms: number;
+  error?: string;
+}
+
 export interface Account {
   id: string;
   provider_key: string;
@@ -210,6 +235,7 @@ export interface Account {
   quota?: QuotaSnapshot;
   last_error?: string;
   masked_hint?: string;
+  egress: AccountEgress;
   bound_agents: { id: string; name: string }[];
   bound_count: number;
 }

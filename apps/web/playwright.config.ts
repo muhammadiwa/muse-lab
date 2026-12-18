@@ -28,6 +28,8 @@ export default defineConfig({
         CORS_ALLOWED_ORIGINS: "http://localhost:5174",
         FILE_STORAGE_BACKEND: "local",
         FILE_STORAGE_DIR: ".gotmp/e2e-files",
+        // M8-C e2e: local IP echo started by m8-egress.spec.ts.
+        EGRESS_TEST_URL: "http://127.0.0.1:18792/ip",
       },
       url: "http://localhost:8081/readyz",
       reuseExistingServer: false,

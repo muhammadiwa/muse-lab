@@ -126,6 +126,8 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Post("/accounts/{accountId}/disconnect", s.handleAccountDisconnect)
 			protected.Get("/accounts/{accountId}/usage", s.handleAccountUsage)
 			protected.Get("/accounts/{accountId}/bindings", s.handleAccountBindings)
+			protected.Put("/accounts/{accountId}/egress", s.handleUpdateAccountEgress)
+			protected.Post("/accounts/{accountId}/egress/test", s.handleTestAccountEgress)
 
 			protected.Get("/agents", s.handleListAgents)
 			protected.Post("/agents", s.handleCreateAgent)

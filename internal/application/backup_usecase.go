@@ -77,6 +77,22 @@ type backupAccount struct {
 	Email           *string `json:"email,omitempty"`
 	DisplayIdentity *string `json:"display_identity,omitempty"`
 	HasSecret       bool    `json:"has_secret"`
+	// Egress is routing metadata only (M8-C): proxy credentials stay
+	// in the vault and are never exported; HasProxyCredentials marks
+	// that they must be re-entered after restore.
+	Egress              *backupEgress `json:"egress,omitempty"`
+	HasProxyCredentials bool          `json:"has_proxy_credentials,omitempty"`
+}
+
+type backupEgress struct {
+	Mode            string `json:"mode"`
+	Scheme          string `json:"scheme,omitempty"`
+	Host            string `json:"host,omitempty"`
+	Port            int    `json:"port,omitempty"`
+	Pinned          bool   `json:"pinned,omitempty"`
+	ExpectedCountry string `json:"expected_country,omitempty"`
+	ExpectedASN     string `json:"expected_asn,omitempty"`
+	Note            string `json:"note,omitempty"`
 }
 
 type backupAgentVersion struct {
@@ -349,10 +365,25 @@ func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UU
 		if hasSecret {
 			report.SecretsSkipped++
 		}
-		payload.Accounts = append(payload.Accounts, backupAccount{
+		ba := backupAccount{
 			ProviderKey: acc.ProviderKey, Label: acc.Label, Email: acc.Email,
 			DisplayIdentity: acc.DisplayIdentity, HasSecret: hasSecret,
-		})
+		}
+		if acc.Egress.IsProxy() {
+			ba.Egress = &backupEgress{
+				Mode: acc.Egress.Mode, Scheme: acc.Egress.Scheme,
+				Host: acc.Egress.Host, Port: acc.Egress.Port,
+				Pinned:          acc.Egress.Pinned,
+				ExpectedCountry: acc.Egress.ExpectedCountry,
+				ExpectedASN:     acc.Egress.ExpectedASN,
+				Note:            acc.Egress.Note,
+			}
+			if acc.Egress.HasCredentials() {
+				ba.HasProxyCredentials = true
+				report.SecretsSkipped++
+			}
+		}
+		payload.Accounts = append(payload.Accounts, ba)
 	}
 
 	servers, err := u.store.ListMCPServers(ctx, workspaceID)
@@ -799,6 +830,26 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 			ID: uuid.New(), WorkspaceID: workspaceID, ProviderKey: ba.ProviderKey,
 			Label: ba.Label, Email: ba.Email, DisplayIdentity: ba.DisplayIdentity,
 			ConnectionStatus: domain.ConnDisconnected, CreatedBy: &userID,
+			Egress: domain.DirectEgress(),
+		}
+		if ba.Egress != nil && ba.Egress.Mode == domain.EgressModeProxy {
+			// Policy metadata restores; credentials never do (vault).
+			// The account stays disconnected until reconnected, and
+			// the proxy fails closed until credentials are re-entered
+			// if the proxy requires them.
+			acc.Egress = domain.EgressPolicy{
+				Mode: ba.Egress.Mode, Scheme: ba.Egress.Scheme,
+				Host: ba.Egress.Host, Port: ba.Egress.Port,
+				Pinned:          ba.Egress.Pinned,
+				ExpectedCountry: ba.Egress.ExpectedCountry,
+				ExpectedASN:     ba.Egress.ExpectedASN,
+				Note:            ba.Egress.Note,
+			}.Normalized()
+			if ba.HasProxyCredentials {
+				report.SecretsSkipped++
+				report.Warnings = append(report.Warnings,
+					"akun "+ba.Label+": kredensial proxy tidak ikut backup, isi ulang di tab Egress")
+			}
 		}
 		if err := u.store.CreateAccount(ctx, acc); err != nil {
 			report.Warnings = append(report.Warnings, "account "+ba.Label+": "+err.Error())

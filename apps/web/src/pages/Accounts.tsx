@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, Trash2 } from "lucide-react";
-import { api, type Account, type AccountBinding, type AccountListSummary, type AccountUsage, type ActivityItem, type Agent, type AgentBindingRow, type PaginationMeta } from "../lib/api";
+import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, Trash2, Globe, ShieldCheck } from "lucide-react";
+import { api, type Account, type AccountBinding, type AccountListSummary, type AccountUsage, type ActivityItem, type EgressTestResult, type Agent, type AgentBindingRow, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, HeroBand, Modal, Pagination, StatusPill } from "../components/ui";
 import { LoadMore, useIsMobile } from "../components/mobile";
 import { Search } from "lucide-react";
 
 type Filter = "all" | "active" | "limit";
-type Tab = "overview" | "agents" | "quota" | "session" | "log";
+type Tab = "overview" | "agents" | "quota" | "session" | "egress" | "log";
 
 const AVATAR_BG = ["bg-brand-700 text-white", "bg-info/15 text-info", "bg-warning/15 text-warning", "bg-surface-muted text-text-muted"];
 
@@ -58,6 +58,16 @@ function relTimeFuture(iso: string): string {
 
 function authType(provider: string): string {
   return provider === "mock" ? "Mock Credential" : "Session Cookie";
+}
+
+function EgressBadge({ acc }: { acc: Account }) {
+  const proxy = acc.egress?.mode === "proxy";
+  return (
+    <span className={`inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${proxy ? "bg-brand-100 text-brand-800" : "bg-surface-muted text-text-muted"}`}>
+      <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span className="truncate">{proxy ? `Proxy ${acc.egress.scheme} ${acc.egress.host}:${acc.egress.port}` : "Langsung"}</span>
+    </span>
+  );
 }
 
 function AccountInitials({ acc, index }: { acc: Account; index: number }) {
@@ -357,6 +367,7 @@ export function Accounts() {
                 )}
                 {a.last_error && <p className="mt-2 break-words text-[12px] text-danger">{a.last_error}</p>}
                 {healthLine(a) && <p className={`mt-1 text-[12px] font-medium ${healthTone(a)}`}>{healthLine(a)}</p>}
+                <p className="mt-2"><EgressBadge acc={a} /></p>
               </div>
               <div className="mt-3 flex items-center gap-2 border-t border-border pt-3">
                 <p className="min-w-0 flex-1 truncate text-[12px] text-text-muted">
@@ -416,6 +427,7 @@ export function Accounts() {
                   <td className="px-4 py-3">
                     <StatusPill status={a.connection_status} />
                     {healthLine(a) && <p className={`mt-1 text-[11px] font-medium ${healthTone(a)}`}>{healthLine(a)}</p>}
+                    <p className="mt-1"><EgressBadge acc={a} /></p>
                   </td>
                   <td className="px-4 py-3">
                     {a.quota?.plan_label && <p className="font-semibold text-text">{a.quota.plan_label}</p>}
@@ -478,7 +490,7 @@ export function Accounts() {
             <button type="button" onClick={() => setSelectedId(null)} className="-mr-2 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted md:mr-0 md:h-8 md:w-8" aria-label="Tutup detail"><X className="h-5 w-5 md:h-4 md:w-4" /></button>
           </div>
           <div className="flex gap-1 overflow-x-auto border-b border-border px-5">
-            {([["overview", "Overview"], ["agents", "Agent Terhubung"], ["quota", "Kuota & Pemakaian"], ["session", "Sesi & Kredensial"], ["log", "Log Aktivitas"]] as const).map(([key, lbl]) => (
+            {([["overview", "Overview"], ["agents", "Agent Terhubung"], ["quota", "Kuota & Pemakaian"], ["session", "Sesi & Kredensial"], ["egress", "Egress / Proxy"], ["log", "Log Aktivitas"]] as const).map(([key, lbl]) => (
               <button key={key} type="button" onClick={() => setTab(key)} className={`flex min-h-[44px] shrink-0 cursor-pointer items-center whitespace-nowrap border-b-2 px-3 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${tab === key ? "border-brand-700 text-brand-700" : "border-transparent text-text-muted hover:text-text"}`}>{lbl}</button>
             ))}
           </div>
@@ -503,6 +515,7 @@ export function Accounts() {
                   {healthLine(detail) && <p className={`mt-1 text-[12px] font-medium ${healthTone(detail)}`}>{healthLine(detail)}</p>}
                   {detail.last_health_error && <p className="mt-1 break-words text-[12px] text-danger">Error terakhir: {detail.last_health_error}</p>}
                   <p className="mt-1 text-[12px] text-text-muted">Health-check berkala aktif (ringan + penuh, diatur di Pengaturan). Tombol health check membersihkan cooldown bila sukses.</p>
+                  <p className="mt-2 flex items-center gap-2 text-[12px] font-medium text-text"><EgressBadge acc={detail} /><span className="text-text-muted">fail-closed</span></p>
                 </div>
                 <div className="rounded-xl bg-surface-muted p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Agent Terhubung ({bindings.length})</p>
@@ -591,6 +604,12 @@ export function Accounts() {
                 </div>
               </div>
             )}
+            {tab === "egress" && (
+              <EgressTab
+                detail={detail}
+                onSaved={() => { load(); loadDetail(detail.id); }}
+              />
+            )}
             {tab === "log" && (
               activity.length === 0
                 ? <p className="text-sm text-text-muted">Belum ada log untuk akun ini.</p>
@@ -637,6 +656,206 @@ export function Accounts() {
           <Button type="submit" loading={reconnectTarget ? busy === reconnectTarget.id + "reconnect" : false} className="w-full">Sambungkan Ulang</Button>
         </form>
       </Modal>
+    </div>
+  );
+}
+
+// EgressTab is the per-account proxy form (M8-C). Credentials are
+// write-only: blank fields keep the stored vault credential, the
+// clear checkbox removes it. "Uji Egress" dials out for real through
+// the saved policy and reports the observed exit IP or a fail-closed
+// error — it never retries direct.
+function EgressTab({ detail, onSaved }: { detail: Account; onSaved: () => void }) {
+  const eg = detail.egress;
+  const [mode, setMode] = useState<"direct" | "proxy">(eg?.mode === "proxy" ? "proxy" : "direct");
+  const [scheme, setScheme] = useState(eg?.scheme ?? "http");
+  const [host, setHost] = useState(eg?.host ?? "");
+  const [port, setPort] = useState(eg?.port ? String(eg.port) : "");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [clearCreds, setClearCreds] = useState(false);
+  const [expectedCountry, setExpectedCountry] = useState(eg?.expected_country ?? "");
+  const [expectedAsn, setExpectedAsn] = useState(eg?.expected_asn ?? "");
+  const [note, setNote] = useState(eg?.note ?? "");
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [test, setTest] = useState<EgressTestResult | null>(null);
+
+  // Re-seed when switching accounts (detail identity changes).
+  useEffect(() => {
+    const e = detail.egress;
+    setMode(e?.mode === "proxy" ? "proxy" : "direct");
+    setScheme(e?.scheme ?? "http");
+    setHost(e?.host ?? "");
+    setPort(e?.port ? String(e.port) : "");
+    setUsername(""); setPassword(""); setClearCreds(false);
+    setExpectedCountry(e?.expected_country ?? "");
+    setExpectedAsn(e?.expected_asn ?? "");
+    setNote(e?.note ?? "");
+    setTest(null); setMsg(""); setErr("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail.id]);
+
+  const dirty = mode !== (eg?.mode === "proxy" ? "proxy" : "direct")
+    || (mode === "proxy" && (scheme !== (eg?.scheme ?? "http") || host !== (eg?.host ?? "")
+      || port !== (eg?.port ? String(eg.port) : "") || username !== "" || password !== "" || clearCreds));
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setErr(""); setMsg(""); setBusy("save");
+    try {
+      const body: Record<string, unknown> = {
+        mode,
+        scheme: mode === "proxy" ? scheme : "",
+        host: mode === "proxy" ? host.trim() : "",
+        port: mode === "proxy" ? Number(port) : 0,
+        expected_country: expectedCountry.trim(),
+        expected_asn: expectedAsn.trim(),
+        note: note.trim(),
+      };
+      if (mode === "proxy") {
+        if (clearCreds) { body.username = ""; body.password = ""; }
+        else if (username !== "" || password !== "") { body.username = username; body.password = password; }
+      }
+      await api.put(`/accounts/${detail.id}/egress`, body);
+      setUsername(""); setPassword(""); setClearCreds(false);
+      setMsg(mode === "proxy"
+        ? "Egress proxy tersimpan. Semua trafik akun ini kini keluar lewat proxy (fail-closed)."
+        : "Egress langsung tersimpan. Kredensial proxy lama dicabut dari vault.");
+      onSaved();
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : "Gagal menyimpan egress");
+    } finally { setBusy(""); }
+  }
+
+  async function runTest() {
+    setErr(""); setMsg(""); setTest(null); setBusy("test");
+    try {
+      const res = await api.post<EgressTestResult>(`/accounts/${detail.id}/egress/test`);
+      setTest(res);
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : "Uji egress gagal");
+    } finally { setBusy(""); }
+  }
+
+  const inputCls = "h-11 w-full rounded-md border border-border bg-surface px-3.5 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20";
+  const labelCls = "mb-0.5 block text-[13px] font-semibold text-text";
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <EgressBadge acc={detail} />
+        <span className="inline-flex items-center gap-1 text-[12px] font-medium text-text-muted">
+          <ShieldCheck className="h-3.5 w-3.5 text-brand-700" aria-hidden="true" />
+          Fail-closed: proxy mati/salah = run gagal jelas, tidak pernah diam-diam direct.
+        </span>
+      </div>
+      <p className="text-[13px] text-text-muted">
+        Semua trafik akun ini — HTTP muse.ai, WebSocket Noise (termasuk fallback gateway),
+        approval sentinel, health-check, dan profile-fetch — keluar lewat jalur ini.
+        Kredensial proxy tersimpan terenkripsi di vault dan tidak pernah ditampilkan lagi.
+      </p>
+      {err && <p className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</p>}
+      {msg && <p className="rounded-md border border-brand-700/30 bg-brand-50 px-3 py-2 text-sm text-brand-800">{msg}</p>}
+      <form onSubmit={save} className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="eg-mode" className={labelCls}>Mode egress</label>
+            <select id="eg-mode" value={mode} onChange={(e) => setMode(e.target.value as "direct" | "proxy")} className={`${inputCls} cursor-pointer`}>
+              <option value="direct">Langsung (tanpa proxy)</option>
+              <option value="proxy">Lewat proxy per akun</option>
+            </select>
+          </div>
+          {mode === "proxy" && (
+            <div>
+              <label htmlFor="eg-scheme" className={labelCls}>Skema proxy</label>
+              <select id="eg-scheme" value={scheme} onChange={(e) => setScheme(e.target.value)} className={`${inputCls} cursor-pointer`}>
+                <option value="http">HTTP CONNECT</option>
+                <option value="socks5">SOCKS5</option>
+              </select>
+            </div>
+          )}
+        </div>
+        {mode === "proxy" && (
+          <>
+            <div className="grid gap-3 sm:grid-cols-[1fr_140px]">
+              <div>
+                <label htmlFor="eg-host" className={labelCls}>Host proxy</label>
+                <input id="eg-host" value={host} onChange={(e) => setHost(e.target.value)} required
+                  placeholder="proxy.example.com atau 203.0.113.10" autoComplete="off" className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="eg-port" className={labelCls}>Port</label>
+                <input id="eg-port" value={port} onChange={(e) => setPort(e.target.value)} required
+                  inputMode="numeric" placeholder="8080" autoComplete="off" className={inputCls} />
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="eg-username" className={labelCls}>Username proxy (opsional)</label>
+                <input id="eg-username" value={username} onChange={(e) => setUsername(e.target.value)}
+                  placeholder={eg?.has_credentials ? `tersimpan (${eg.credential_hint ?? "••••"}) — kosongkan untuk mempertahankan` : "kosongkan bila proxy tanpa autentikasi"}
+                  autoComplete="off" className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="eg-password" className={labelCls}>Password proxy (write-only)</label>
+                <input id="eg-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+                  placeholder={eg?.has_credentials ? "tersimpan di vault — kosongkan untuk mempertahankan" : "password proxy"}
+                  autoComplete="new-password" className={inputCls} />
+              </div>
+            </div>
+            {eg?.has_credentials && (
+              <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-[13px] font-medium text-text">
+                <input type="checkbox" checked={clearCreds} onChange={(e) => setClearCreds(e.target.checked)}
+                  className="h-4 w-4 accent-brand-700" />
+                Hapus kredensial proxy tersimpan (proxy tanpa autentikasi)
+              </label>
+            )}
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label htmlFor="eg-country" className={labelCls}>Negara diharapkan</label>
+                <input id="eg-country" value={expectedCountry} onChange={(e) => setExpectedCountry(e.target.value)}
+                  placeholder="ID" autoComplete="off" className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="eg-asn" className={labelCls}>ASN diharapkan</label>
+                <input id="eg-asn" value={expectedAsn} onChange={(e) => setExpectedAsn(e.target.value)}
+                  placeholder="AS12345" autoComplete="off" className={inputCls} />
+              </div>
+              <div>
+                <label htmlFor="eg-note" className={labelCls}>Catatan</label>
+                <input id="eg-note" value={note} onChange={(e) => setNote(e.target.value)}
+                  placeholder="mis. proxy Jakarta" autoComplete="off" className={inputCls} />
+              </div>
+            </div>
+          </>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" loading={busy === "save"} className="min-h-[44px]">Simpan Egress</Button>
+          <Button type="button" variant="secondary" loading={busy === "test"} disabled={dirty} onClick={() => void runTest()} className="min-h-[44px]">
+            <Globe className="h-4 w-4" /> Uji Egress
+          </Button>
+          {dirty && <span className="text-[12px] text-text-muted">Simpan dulu sebelum menguji — uji memakai policy tersimpan.</span>}
+        </div>
+      </form>
+      {test && (
+        <div className={`rounded-xl p-4 text-sm ${test.ok ? "bg-brand-50 text-brand-800" : "border border-danger/30 bg-danger/5 text-danger"}`} role="status">
+          {test.ok ? (
+            <p>
+              <span className="font-bold">Egress OK.</span>{" "}
+              IP keluar terdeteksi <code className="font-bold">{test.exit_ip}</code>
+              {" "}lewat {test.mode === "proxy" ? `proxy ${test.scheme} ${test.host}:${test.port}` : "jalur langsung"}
+              {" "}· latensi {test.latency_ms} ms.
+            </p>
+          ) : (
+            <p>
+              <span className="font-bold">Uji egress gagal (fail-closed).</span>{" "}
+              {test.error} Trafik akun tidak dialihkan ke jalur langsung.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

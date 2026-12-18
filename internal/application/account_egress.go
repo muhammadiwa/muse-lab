@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
+	"github.com/muse-lab/muse-creative-lab/internal/egress"
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
@@ -240,4 +241,53 @@ func isProxyFailure(code string, err error) bool {
 	return strings.Contains(text, "proxy_unavailable") ||
 		strings.Contains(text, "proxyconnect") ||
 		strings.Contains(text, "proxy connect")
+}
+
+// TestEgressResult is the Uji egress outcome shown in the UI.
+type TestEgressResult struct {
+	OK        bool   `json:"ok"`
+	Mode      string `json:"mode"`
+	Scheme    string `json:"scheme,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	ExitIP    string `json:"exit_ip,omitempty"`
+	LatencyMs int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
+// TestEgress really dials out through the account's egress to an
+// IP-echo endpoint and reports the observed exit IP + latency, or an
+// honest fail-closed error. It never retries direct.
+func (u *AccountUseCase) TestEgress(ctx context.Context, workspaceID, userID, accountID uuid.UUID) (*TestEgressResult, error) {
+	acc, err := u.accounts.GetAccount(ctx, workspaceID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	policy := acc.Egress.Normalized()
+	out := &TestEgressResult{Mode: policy.Mode}
+	if policy.IsProxy() {
+		out.Scheme, out.Host, out.Port = policy.Scheme, policy.Host, policy.Port
+	}
+	resolved, rerr := resolveEgress(ctx, u.secrets, u.vault, acc)
+	if rerr != nil {
+		out.Error = rerr.Error()
+	} else {
+		res := egress.TestEgress(ctx, resolved, u.egressTestURL)
+		out.OK, out.ExitIP, out.LatencyMs, out.Error = res.OK, res.ExitIP, res.LatencyMs, res.Error
+	}
+	result := "success"
+	if !out.OK {
+		result = "failed"
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		WorkspaceID: &workspaceID,
+		ActorType:   "user", ActorID: userID.String(), Action: "account.egress_tested",
+		ResourceType: "account", ResourceID: accountID.String(), Result: result,
+		TraceID: TraceIDFrom(ctx),
+		Metadata: map[string]any{
+			"mode": out.Mode, "scheme": out.Scheme, "host": out.Host,
+			"port": out.Port, "ok": out.OK, "latency_ms": out.LatencyMs,
+		},
+	})
+	return out, nil
 }

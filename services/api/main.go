@@ -100,6 +100,8 @@ func run() error {
 	authSvc.SetVault(vaultAdapter)
 	wsSvc := application.NewWorkspaceUseCase(store, audit)
 	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, extraProviders...)
+	// Exit-IP echo for Uji egress (M8-C); empty = default ipify.
+	accountsSvc.SetEgressTestURL(os.Getenv("EGRESS_TEST_URL"))
 	agentsSvc := application.NewAgentUseCase(store, store, store, vaultAdapter, audit, providers...)
 	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, store, store, store, audit, log)
 	var fileStore ports.FileStore

@@ -155,6 +155,9 @@ func (s *Server) handleAccountHealthCheck(w http.ResponseWriter, r *http.Request
 // masked hint (fetched from the vault reference).
 func (s *Server) accountResponseWithHint(ctx context.Context, a *domain.MuseAccount) accountResponse {
 	resp := toAccountResponse(a)
+	if hint := s.accounts.EgressCredentialHint(ctx, a); hint != "" {
+		resp.Egress.CredentialHint = &hint
+	}
 	if a.SecretRefID != nil {
 		if hint, err := s.accounts.MaskedHint(ctx, *a.SecretRefID); err == nil && hint != "" {
 			resp.MaskedHint = &hint
@@ -252,4 +255,46 @@ func (s *Server) handleAccountBindings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bindings": out, "pagination": toPaginationResponse(res.Meta)})
+}
+
+// handleUpdateAccountEgress sets the per-account egress policy (M8-C).
+// Proxy credentials in the body are write-only and go to the vault.
+func (s *Server) handleUpdateAccountEgress(w http.ResponseWriter, r *http.Request) {
+	acc, ws, ok := s.accountFromURL(w, r)
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	var req updateEgressRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	updated, err := s.accounts.SetEgress(r.Context(), ws, uid, acc.ID, application.EgressInput{
+		Mode: req.Mode, Scheme: req.Scheme, Host: req.Host, Port: req.Port,
+		Username: req.Username, Password: req.Password, Pinned: req.Pinned,
+		ExpectedCountry: req.ExpectedCountry, ExpectedASN: req.ExpectedASN,
+		Note: req.Note,
+	})
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.accountResponseWithHint(r.Context(), updated))
+}
+
+// handleTestAccountEgress dials out through the account's egress and
+// reports the real exit IP + latency, or a fail-closed error.
+func (s *Server) handleTestAccountEgress(w http.ResponseWriter, r *http.Request) {
+	acc, ws, ok := s.accountFromURL(w, r)
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	res, err := s.accounts.TestEgress(r.Context(), ws, uid, acc.ID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

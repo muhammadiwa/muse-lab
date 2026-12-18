@@ -23,6 +23,9 @@ type AccountUseCase struct {
 	audit     *AuditService
 	notifier  EventNotifier
 	settings  WorkspaceSettingsReader
+	// egressTestURL overrides the exit-IP echo for Uji egress
+	// (EGRESS_TEST_URL); empty uses egress.DefaultTestURL.
+	egressTestURL string
 }
 
 func NewAccountUseCase(
@@ -54,6 +57,9 @@ func (u *AccountUseCase) SetNotifier(n EventNotifier) { u.notifier = n }
 
 // SetSettingsReader wires workspace settings (quota alert threshold).
 func (u *AccountUseCase) SetSettingsReader(r WorkspaceSettingsReader) { u.settings = r }
+
+// SetEgressTestURL wires the exit-IP echo endpoint for Uji egress.
+func (u *AccountUseCase) SetEgressTestURL(url string) { u.egressTestURL = url }
 
 // maybeQuotaAlert notifies when the freshly measured quota crosses the
 // workspace alert threshold (Settings > Gateway). Best-effort.
@@ -161,6 +167,7 @@ func (u *AccountUseCase) Connect(ctx context.Context, in ConnectAccountInput) (*
 		SecretRefID:         &secret.ID,
 		ConnectionStatus:    domain.ConnPendingAuth,
 		CreatedBy:           &in.UserID,
+		Egress:              domain.DirectEgress(),
 	}
 	if err := u.accounts.CreateAccount(ctx, acc); err != nil {
 		return nil, err
