@@ -356,9 +356,11 @@ test.describe("Agent Room — create, mention, relay, activity", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/rooms/${roomId}`);
     await expect(page.getByRole("heading", { level: 1, name: `Mobile E2E ${ts}` })).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText("Info Room").first()).toBeHidden();
+    // The desktop rail copy stays in the DOM hidden; assert on the
+    // visible copy (mobile bottom sheet) instead of .first().
+    await expect(page.getByText("Info Room").filter({ visible: true })).toHaveCount(0);
     await page.getByRole("button", { name: /Info & Anggota/ }).click();
-    await expect(page.getByText("Info Room").first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("Info Room").filter({ visible: true }).first()).toBeVisible({ timeout: 10_000 });
     await page.screenshot({ path: path.join(SHOT_DIR, "mobile-detail.png") });
 
     await page.goto("/rooms/new");
