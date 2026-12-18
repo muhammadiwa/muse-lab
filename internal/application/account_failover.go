@@ -28,6 +28,11 @@ var failoverAuthMarkers = []string{
 // input, unsupported transport) and must fail the run as-is.
 func failoverReason(outcome streamOutcome) string {
 	text := strings.ToLower(outcome.code + " " + outcome.detail)
+	// M8-C: dead proxy fails over to another account (its own egress),
+	// and is checked before auth markers a proxy 403 would trip.
+	if strings.Contains(text, "proxy_unavailable") {
+		return "proxy"
+	}
 	if strings.Contains(text, "quota_exhausted") {
 		return "quota"
 	}
@@ -99,7 +104,7 @@ func (u *RuntimeUseCase) markAccountAfterFailover(ctx context.Context, acc *doma
 		}
 		quota["percent_used"] = 100
 		up.Quota = quota
-	default: // transient / concurrency
+	default: // transient / concurrency / proxy (M8-C: degraded+cooldown, never reconnect_required)
 		up.Status = domain.ConnDegraded
 		cooldown := now.Add(cooldownFor(failures))
 		up.CooldownUntil = &cooldown

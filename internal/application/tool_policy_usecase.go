@@ -630,7 +630,9 @@ func (u *RuntimeUseCase) decideSentinelApprovalBestEffort(ctx context.Context, w
 		}
 		accountID = &acc.ID
 	}
-	cred, err := u.agents.CredentialForAccount(ctx, ws, *accountID)
+	// M8-C: the sentinel decision exits through the run account's
+	// egress, fail-closed like every other account traffic.
+	callCtx, cred, err := u.agents.CredentialAndCallContext(ctx, ws, *accountID)
 	if err != nil {
 		return
 	}
@@ -647,7 +649,7 @@ func (u *RuntimeUseCase) decideSentinelApprovalBestEffort(ctx context.Context, w
 		decision = "allow_once"
 	}
 	sentinelID := strings.TrimPrefix(inv.ToolCallID, "muse-appr:")
-	if err := decider.DecideMuseApproval(ctx, cred, sentinelID, decision); err != nil {
+	if err := decider.DecideMuseApproval(callCtx, cred, sentinelID, decision); err != nil {
 		errText := err.Error()
 		if len(errText) > 200 {
 			errText = errText[:200]

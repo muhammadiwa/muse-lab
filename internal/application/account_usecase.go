@@ -111,7 +111,12 @@ func (u *AccountUseCase) Connect(ctx context.Context, in ConnectAccountInput) (*
 		return nil, err
 	}
 
-	meta, err := provider.Connect(ctx, ports.ConnectInput{
+	// No account (hence no egress) exists yet: explicit direct, so an
+	// HTTP_PROXY in the environment can never hijack the validation.
+	connectCtx := ports.WithProviderCall(ctx, ports.ProviderCall{
+		Egress: &ports.ResolvedEgress{Mode: domain.EgressModeDirect},
+	})
+	meta, err := provider.Connect(connectCtx, ports.ConnectInput{
 		ProviderKey: providerKey,
 		Credential:  in.Credential,
 	})
@@ -259,11 +264,19 @@ func (u *AccountUseCase) Reconnect(ctx context.Context, workspaceID, userID, id 
 		cred = string(dec)
 	}
 
-	meta, cerr := provider.Connect(ctx, ports.ConnectInput{
+	// Reconnect validates through the account's configured egress
+	// (M8-C fail-closed): a dead proxy fails here, never direct.
+	meta, cerr := provider.Connect(providerCallContext(ctx, u.secrets, u.vault, acc), ports.ConnectInput{
 		ProviderKey: acc.ProviderKey, Credential: cred,
 	})
 	if cerr != nil {
-		_ = u.accounts.UpdateAccountStatus(ctx, workspaceID, id, domain.ConnReconnectReq, strPtr(cerr.Error()), nil)
+		if isProxyFailure("", cerr) {
+			// Proxy failure is not a session failure: degrade, don't
+			// demand reconnect (M8-C).
+			_ = u.accounts.UpdateAccountStatus(ctx, workspaceID, id, domain.ConnDegraded, strPtr("proxy_unavailable"), nil)
+		} else {
+			_ = u.accounts.UpdateAccountStatus(ctx, workspaceID, id, domain.ConnReconnectReq, strPtr(cerr.Error()), nil)
+		}
 		return nil, cerr
 	}
 
@@ -339,6 +352,9 @@ func (u *AccountUseCase) Delete(ctx context.Context, workspaceID, userID, id uui
 			return err
 		}
 	}
+	if acc.Egress.SecretRefID != nil {
+		_ = u.secrets.RevokeSecretRef(ctx, *acc.Egress.SecretRefID)
+	}
 	if err := u.accounts.ArchiveAccount(ctx, workspaceID, id); err != nil {
 		return err
 	}
@@ -371,6 +387,9 @@ func (u *AccountUseCase) Disconnect(ctx context.Context, workspaceID, userID, id
 		if err := u.secrets.RevokeSecretRef(ctx, *acc.SecretRefID); err != nil {
 			return err
 		}
+	}
+	if acc.Egress.SecretRefID != nil {
+		_ = u.secrets.RevokeSecretRef(ctx, *acc.Egress.SecretRefID)
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &workspaceID,

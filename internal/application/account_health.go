@@ -41,6 +41,12 @@ var authHealthMarkers = []string{
 
 // classifyHealthFailure decides degraded-vs-reconnect for a failed check.
 func classifyHealthFailure(code string, err error) healthClass {
+	// M8-C: a dead/wrong proxy is not a dead session. It must never
+	// land in reconnect_required (auth) even when the proxy answered
+	// 407/403 — degraded + cooldown, status text names the proxy.
+	if isProxyFailure(code, err) {
+		return healthTransient
+	}
 	text := strings.ToLower(code)
 	if err != nil {
 		text += " " + strings.ToLower(err.Error())
@@ -97,6 +103,9 @@ func jittered(d time.Duration) time.Duration {
 // runProviderHealthCheck executes one check (light or full) and classifies
 // the outcome. It does not persist anything.
 func (u *AccountUseCase) runProviderHealthCheck(ctx context.Context, provider ports.ProviderAdapter, acc *domain.MuseAccount, plain string, light bool) (ports.HealthResult, healthClass, string) {
+	// M8-C: health checks exit through the account's own egress — a
+	// check that passes direct but would fail via the proxy is a lie.
+	ctx = providerCallContext(ctx, u.secrets, u.vault, acc)
 	if plain != "" {
 		ctx = ports.WithProviderCredential(ctx, plain)
 	}

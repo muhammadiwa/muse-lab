@@ -482,6 +482,22 @@ func (u *AgentUseCase) SetBindings(ctx context.Context, workspaceID, userID, age
 // CredentialForAccount decrypts one account's stored credential for
 // transient provider use (e.g. pushing an approval decision back to
 // the provider). The plaintext never leaves the caller stack.
+// CredentialAndCallContext returns the account credential plus a ctx
+// carrying the account + resolved egress (M8-C), for provider calls
+// made outside the worker (approval sentinel). Fail-closed: an
+// unresolvable proxy rides in the ctx as EgressErr.
+func (u *AgentUseCase) CredentialAndCallContext(ctx context.Context, workspaceID, accountID uuid.UUID) (context.Context, string, error) {
+	acc, err := u.accounts.GetAccount(ctx, workspaceID, accountID)
+	if err != nil {
+		return ctx, "", err
+	}
+	cred, err := u.credentialForAccount(ctx, acc)
+	if err != nil {
+		return ctx, "", err
+	}
+	return providerCallContext(ctx, u.secrets, u.vault, acc), cred, nil
+}
+
 func (u *AgentUseCase) CredentialForAccount(ctx context.Context, workspaceID, accountID uuid.UUID) (string, error) {
 	acc, err := u.accounts.GetAccount(ctx, workspaceID, accountID)
 	if err != nil {
@@ -882,6 +898,7 @@ func (u *AgentUseCase) TestAgent(ctx context.Context, workspaceID, userID, agent
 	}
 	ectx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
+	ectx = providerCallContext(ectx, u.secrets, u.vault, acc)
 	if plain != "" {
 		ectx = ports.WithProviderCredential(ectx, plain)
 	}

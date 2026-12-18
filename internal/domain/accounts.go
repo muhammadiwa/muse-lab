@@ -117,8 +117,10 @@ type MuseAccount struct {
 	ConsecutiveFailures int
 	LastHealthError     *string
 	QuotaSnapshot       map[string]any
-	CreatedBy           *uuid.UUID
-	ArchivedAt          *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	// M8-C per-account egress policy (proxy metadata + vault ref only).
+	Egress     EgressPolicy
+	CreatedBy  *uuid.UUID
+	ArchivedAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }

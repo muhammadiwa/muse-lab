@@ -15,6 +15,12 @@ var (
 	ErrUnauthenticated     = errors.New("unauthenticated")
 	ErrForbidden           = errors.New("forbidden")
 	ErrProviderUnreachable = errors.New("provider unreachable")
+	// ErrProxyUnavailable: the account's configured egress proxy could
+	// not be used (down, wrong credentials, unreadable vault secret).
+	// Fail-closed (M8-C): the call fails with this error instead of
+	// silently going direct. Distinct from session/auth failures so
+	// health/cooldown never punish the account for its proxy.
+	ErrProxyUnavailable = errors.New("proxy_unavailable")
 	// ErrMFARequired: password was correct but a TOTP/recovery code is
 	// still needed. Distinct so the login UI can ask for the code.
 	ErrMFARequired = errors.New("mfa required")

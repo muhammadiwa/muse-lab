@@ -35,6 +35,8 @@ type AccountRepository interface {
 	UpdateAccountConnection(ctx context.Context, workspaceID, id uuid.UUID, subjectHash, displayIdentity *string, secretRefID *uuid.UUID) error
 	UpdateAccountProfile(ctx context.Context, workspaceID, id uuid.UUID, label, email *string) error
 	ArchiveAccount(ctx context.Context, workspaceID, id uuid.UUID) error
+	// UpdateAccountEgress persists the per-account egress policy (M8-C).
+	UpdateAccountEgress(ctx context.Context, workspaceID, id uuid.UUID, policy domain.EgressPolicy) error
 
 	// M8-B health scheduler.
 	// ListAccountsDueForHealthCheck returns accounts across workspaces

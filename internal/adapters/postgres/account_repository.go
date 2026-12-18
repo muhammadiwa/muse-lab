@@ -23,10 +23,10 @@ func (s *Store) CreateAccount(ctx context.Context, a *domain.MuseAccount) error 
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO muse_accounts
 			(id, workspace_id, provider_key, label, external_subject_hash, display_identity,
-			 secret_ref_id, connection_status, created_by, email)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+			 secret_ref_id, connection_status, created_by, email, egress_policy)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 		a.ID, a.WorkspaceID, a.ProviderKey, a.Label, a.ExternalSubjectHash, a.DisplayIdentity,
-		a.SecretRefID, string(a.ConnectionStatus), a.CreatedBy, a.Email)
+		a.SecretRefID, string(a.ConnectionStatus), a.CreatedBy, a.Email, a.Egress.ToMap())
 	if isUniqueViolation(err) {
 		return domain.ErrConflict
 	}
@@ -200,17 +200,20 @@ const accountSelect = `
 	SELECT id, workspace_id, provider_key, label, external_subject_hash, display_identity,
 	       secret_ref_id, connection_status, health_checked_at, last_error_code, last_error_at,
 	       quota_snapshot, created_by, archived_at, created_at, updated_at, email,
-	       next_check_at, cooldown_until, consecutive_failures, last_health_error
+	       next_check_at, cooldown_until, consecutive_failures, last_health_error,
+	       egress_policy
 	FROM muse_accounts`
 
 func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
 	var a domain.MuseAccount
 	var status string
 	var quota []byte
+	var egress []byte
 	err := row.Scan(&a.ID, &a.WorkspaceID, &a.ProviderKey, &a.Label, &a.ExternalSubjectHash,
 		&a.DisplayIdentity, &a.SecretRefID, &status, &a.HealthCheckedAt, &a.LastErrorCode,
 		&a.LastErrorAt, &quota, &a.CreatedBy, &a.ArchivedAt, &a.CreatedAt, &a.UpdatedAt, &a.Email,
-		&a.NextCheckAt, &a.CooldownUntil, &a.ConsecutiveFailures, &a.LastHealthError)
+		&a.NextCheckAt, &a.CooldownUntil, &a.ConsecutiveFailures, &a.LastHealthError,
+		&egress)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -220,6 +223,15 @@ func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
 	a.ConnectionStatus = domain.ConnectionStatus(status)
 	if len(quota) > 0 && string(quota) != "null" {
 		_ = json.Unmarshal(quota, &a.QuotaSnapshot)
+	}
+	// Egress policy is sanitized on read: only allowlisted keys survive,
+	// so nothing secret-shaped planted in the column can leak onward.
+	a.Egress = domain.DirectEgress()
+	if len(egress) > 0 && string(egress) != "null" {
+		var m map[string]any
+		if json.Unmarshal(egress, &m) == nil {
+			a.Egress = domain.EgressPolicyFromMap(m)
+		}
 	}
 	return &a, nil
 }
@@ -297,3 +309,20 @@ func (s *Store) UpdateAccountHealth(ctx context.Context, workspaceID, id uuid.UU
 }
 
 var _ ports.AccountRepository = (*Store)(nil)
+
+// UpdateAccountEgress persists the sanitized egress policy (M8-C). The
+// map form carries metadata + vault reference only, never credentials.
+func (s *Store) UpdateAccountEgress(ctx context.Context, workspaceID, id uuid.UUID, policy domain.EgressPolicy) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE muse_accounts
+		SET egress_policy = $3, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		workspaceID, id, policy.ToMap())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}

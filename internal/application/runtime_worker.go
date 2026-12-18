@@ -441,9 +441,12 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		}
 		_ = u.runtime.SetRunAccount(ctx, run.WorkspaceID, run.ID, owner, acc.ID)
 		run.AccountID = &acc.ID
-		attemptCtx := execCtx
+		// M8-C: the attempt carries the account + its resolved egress;
+		// failover re-resolves per account, so each account exits
+		// through its own proxy (or fails closed).
+		attemptCtx := providerCallContext(execCtx, u.agents.secrets, u.agents.vault, acc)
 		if plain != "" {
-			attemptCtx = ports.WithProviderCredential(execCtx, plain)
+			attemptCtx = ports.WithProviderCredential(attemptCtx, plain)
 		}
 		invalidateOnSilentFailure := func(o streamOutcome) {
 			if !o.sawText {

@@ -45,6 +45,11 @@ func classifyProviderError(code string, err error) providerErrorClass {
 	if err != nil {
 		text += " " + strings.ToLower(err.Error())
 	}
+	// M8-C: proxy failure is transient for this account (retry, then
+	// failover) even when the proxy answered 403/407.
+	if strings.Contains(text, "proxy_unavailable") {
+		return errorTransient
+	}
 	for _, m := range permanentErrorMarkers {
 		if strings.Contains(text, m) {
 			return errorPermanent
