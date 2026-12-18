@@ -14,7 +14,13 @@ func TestConnectionStatusTransitions(t *testing.T) {
 		{ConnReconnectReq, ConnConnected, true},
 		{ConnDisconnected, ConnPendingAuth, true},
 		{ConnArchived, ConnConnected, false},
-		{ConnPendingAuth, ConnDegraded, false},
+		// M8-B: a first connect/reconnect health check that fails
+		// transiently lands in degraded (+cooldown), and an auth
+		// failure lands in reconnect_required.
+		{ConnPendingAuth, ConnDegraded, true},
+		{ConnPendingAuth, ConnReconnectReq, true},
+		{ConnDisconnected, ConnDegraded, true},
+		{ConnDegraded, ConnReconnectReq, true},
 	}
 	for _, c := range cases {
 		if got := c.from.CanTransition(c.to); got != c.ok {
