@@ -656,11 +656,12 @@ func (s *Store) CreateToolInvocation(ctx context.Context, inv *domain.ToolInvoca
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO tool_invocations (id, workspace_id, run_id, agent_id, tool_id,
 			tool_name, tool_call_id, status, input_redacted, output_redacted,
-			duration_ms, error_code, violation, approval_id, trace_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+			duration_ms, error_code, violation, approval_id, trace_id, workflow_run_step_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 		inv.ID, inv.WorkspaceID, inv.RunID, inv.AgentID, inv.ToolID,
 		inv.ToolName, inv.ToolCallID, string(inv.Status), input, output,
-		inv.DurationMs, inv.ErrorCode, inv.Violation, inv.ApprovalID, inv.TraceID)
+		inv.DurationMs, inv.ErrorCode, inv.Violation, inv.ApprovalID, inv.TraceID,
+		inv.WorkflowRunStepID)
 	if isUniqueViolation(err) {
 		return domain.ErrConflict
 	}

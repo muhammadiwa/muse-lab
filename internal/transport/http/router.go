@@ -70,6 +70,8 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 		// Public workflow webhook trigger: authenticated by the
 		// per-workflow secret, not a user session.
 		api.Post("/hooks/workflows/{workflowId}", s.handleWorkflowWebhook)
+		// Public GitHub trigger: authenticated by HMAC-SHA256 signature.
+		api.Post("/hooks/github/{workflowId}", s.handleGitHubWebhook)
 		// WebSocket upgrade authenticates via single-use ticket (S402),
 		// so it lives outside the bearer-protected group.
 		api.Get("/ws", s.handleWS)
@@ -176,6 +178,7 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Post("/workflows/{workflowId}/validate", s.handleValidateWorkflow)
 			protected.Post("/workflows/{workflowId}/test-run", s.handleTestRunWorkflow)
 			protected.Put("/workflows/{workflowId}/trigger", s.handleSetWorkflowTrigger)
+			protected.Put("/workflows/{workflowId}/positions", s.handleUpdateWorkflowPositions)
 			protected.Get("/workflows/{workflowId}/revisions", s.handleListWorkflowRevisions)
 			protected.Post("/workflows/{workflowId}/runs", s.handleStartWorkflowRun)
 			protected.Get("/workflows/{workflowId}/runs", s.handleListWorkflowRuns)

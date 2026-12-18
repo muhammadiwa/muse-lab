@@ -25,6 +25,18 @@ type WorkflowRunStepUpdate struct {
 	// ClearTask unlinks task/run/approval and clears started/finished so
 	// a retry attempt starts from a clean slate.
 	ClearTask bool
+	// BranchResult records a condition step outcome.
+	BranchResult *bool
+	// Iteration sets the QA-loop iteration counter.
+	Iteration *int
+	// NextAttemptAt schedules the earliest retry time (backoff gate);
+	// ClearNextAttempt removes a previously scheduled gate.
+	NextAttemptAt      *time.Time
+	ClearNextAttempt   bool
+	LastBackoffSeconds *int
+	// ResetForLoop returns a succeeded step to pending for another QA
+	// iteration: clears task/result/branch and bumps iteration.
+	ResetForLoop bool
 }
 
 // WorkflowTriggerUpdate replaces a workflow's trigger configuration.
@@ -40,6 +52,19 @@ type WorkflowTriggerUpdate struct {
 	SetWebhookSecret        bool
 	WebhookSecretHash       *string
 	WebhookSecretHint       *string
+	// GitHub trigger fields. GitHubSecretRefID/Hint are written only
+	// when SetGitHubSecret is true; switching away from github clears.
+	GitHubEvents      []string
+	SetGitHubSecret   bool
+	GitHubSecretRefID *uuid.UUID
+	GitHubSecretHint  *string
+}
+
+// WorkflowStepPosition is one canvas node position update.
+type WorkflowStepPosition struct {
+	StepKey string
+	PosX    float64
+	PosY    float64
 }
 
 // WorkflowRunMetrics carries the real per-step token usage and MCP tool
@@ -65,6 +90,9 @@ type WorkflowRepository interface {
 	UpdateWorkflow(ctx context.Context, w *domain.Workflow) error
 	SetWorkflowStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.WorkflowStatus) error
 	UpdateWorkflowTrigger(ctx context.Context, workspaceID, id uuid.UUID, up WorkflowTriggerUpdate) error
+	// UpdateWorkflowStepPositions persists canvas positions without
+	// bumping the workflow version or snapshotting a revision.
+	UpdateWorkflowStepPositions(ctx context.Context, workspaceID, id uuid.UUID, positions []WorkflowStepPosition) error
 	// ListDueScheduledWorkflows returns published schedule workflows whose
 	// next_run_at has passed, oldest first.
 	ListDueScheduledWorkflows(ctx context.Context, now time.Time, limit int) ([]domain.Workflow, error)

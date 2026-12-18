@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,14 +28,55 @@ const maxWorkflowSteps = 50
 type WorkflowStepInput struct {
 	StepKey        string
 	Name           string
-	Kind           string // agent | approval (default agent)
+	Kind           string // agent | approval | mcp | adapter | condition
 	AgentID        uuid.UUID
 	PromptTemplate string
 	DependsOn      []string
 	TimeoutSeconds int
 	MaxRetry       int
-	OnError        string // stop | continue (default stop)
+	OnError        string // stop | continue | escalate (default stop)
 	OutputArtifact string
+	// Config holds kind-specific settings (see validateWorkflowSteps).
+	Config              map[string]any
+	PosX                float64
+	PosY                float64
+	RetryBackoffSeconds int
+	EscalateTo          string
+}
+
+// configString reads one string value from a step config map.
+func configString(config map[string]any, key string) string {
+	if config == nil {
+		return ""
+	}
+	v, _ := config[key].(string)
+	return strings.TrimSpace(v)
+}
+
+// configInt reads one numeric value from a step config map.
+func configInt(config map[string]any, key string) int {
+	if config == nil {
+		return 0
+	}
+	switch v := config[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(v))
+		return n
+	}
+	return 0
+}
+
+// configMap reads one nested object from a step config map.
+func configMap(config map[string]any, key string) map[string]any {
+	if config == nil {
+		return nil
+	}
+	v, _ := config[key].(map[string]any)
+	return v
 }
 
 type WorkflowInput struct {
@@ -45,8 +88,9 @@ type WorkflowInput struct {
 	Steps       []WorkflowStepInput
 }
 
-// validateWorkflowSteps checks shape, agent existence, and DAG validity,
-// returning steps in execution (topological) order with positions assigned.
+// validateWorkflowSteps checks shape, agent existence, kind-specific
+// config, branch/escalation wiring, and DAG validity, returning steps
+// in execution (topological) order with positions assigned.
 func (u *OpsUseCase) validateWorkflowSteps(ctx context.Context, workspaceID uuid.UUID, inputs []WorkflowStepInput) ([]domain.WorkflowStep, error) {
 	if len(inputs) == 0 || len(inputs) > maxWorkflowSteps {
 		return nil, domain.ErrInvalidInput
@@ -65,20 +109,100 @@ func (u *OpsUseCase) validateWorkflowSteps(ctx context.Context, workspaceID uuid
 			onError = domain.WorkflowOnErrorStop
 		}
 		artifact := strings.TrimSpace(in.OutputArtifact)
+		escalateTo := strings.ToLower(strings.TrimSpace(in.EscalateTo))
+		config := in.Config
+		if config == nil {
+			config = map[string]any{}
+		}
+		validKind := kind == domain.WorkflowStepAgent || kind == domain.WorkflowStepApproval ||
+			kind == domain.WorkflowStepMCP || kind == domain.WorkflowStepAdapter ||
+			kind == domain.WorkflowStepCondition
+		validOnError := onError == domain.WorkflowOnErrorStop ||
+			onError == domain.WorkflowOnErrorContinue || onError == domain.WorkflowOnErrorEscalate
 		if key == "" || len(key) > 64 || !workflowStepKeyRe.MatchString(key) ||
-			name == "" || (kind != domain.WorkflowStepAgent && kind != domain.WorkflowStepApproval) ||
-			(onError != domain.WorkflowOnErrorStop && onError != domain.WorkflowOnErrorContinue) ||
+			name == "" || !validKind || !validOnError ||
 			in.TimeoutSeconds < 0 || in.TimeoutSeconds > 86400 ||
-			in.MaxRetry < 0 || in.MaxRetry > 10 || len(artifact) > 128 {
+			in.MaxRetry < 0 || in.MaxRetry > 10 || len(artifact) > 128 ||
+			in.RetryBackoffSeconds < 0 || in.RetryBackoffSeconds > 3600 ||
+			in.PosX < 0 || in.PosX > 100000 || in.PosY < 0 || in.PosY > 100000 {
 			return nil, domain.ErrInvalidInput
 		}
-		var agentID *uuid.UUID
-		agentName := ""
-		if kind == domain.WorkflowStepAgent {
+		if onError == domain.WorkflowOnErrorEscalate {
+			if escalateTo == "" || escalateTo == key || !workflowStepKeyRe.MatchString(escalateTo) {
+				return nil, domain.ErrInvalidInput
+			}
+		} else {
+			escalateTo = ""
+		}
+		// Kind-specific config. MCP/adapter nodes may be saved before
+		// their target server is registered (the run then fails with a
+		// clear message), but the target fields themselves are required.
+		switch kind {
+		case domain.WorkflowStepAgent:
 			if prompt == "" || in.AgentID == uuid.Nil {
 				return nil, domain.ErrInvalidInput
 			}
+		case domain.WorkflowStepApproval:
+			if prompt == "" {
+				prompt = "Setujui langkah \"" + name + "\" untuk melanjutkan workflow."
+			}
+		case domain.WorkflowStepMCP:
+			if configString(config, "server_name") == "" && configString(config, "server_id") == "" {
+				return nil, domain.ErrInvalidInput
+			}
+			if configString(config, "tool_name") == "" {
+				return nil, domain.ErrInvalidInput
+			}
+			if prompt == "" {
+				prompt = "Panggil tool MCP " + configString(config, "tool_name")
+			}
+		case domain.WorkflowStepAdapter:
+			platform := strings.ToLower(configString(config, "platform"))
+			if platform != "threads" && platform != "instagram" && platform != "facebook" {
+				return nil, domain.ErrInvalidInput
+			}
+			config["platform"] = platform
+			if configString(config, "server_name") == "" && configString(config, "server_id") == "" {
+				return nil, domain.ErrInvalidInput
+			}
+			if configString(config, "tool_name") == "" {
+				return nil, domain.ErrInvalidInput
+			}
+			if prompt == "" {
+				prompt = "Kirim ke " + platform + " lewat MCP " + configString(config, "tool_name")
+			}
+		case domain.WorkflowStepCondition:
+			if configString(config, "source_step") == "" {
+				return nil, domain.ErrInvalidInput
+			}
+			switch configString(config, "operator") {
+			case "contains", "not_contains", "equals", "not_equals",
+				"status_equals", "greater_than", "less_than", "exists":
+			default:
+				return nil, domain.ErrInvalidInput
+			}
+			if configString(config, "operator") != "exists" && configString(config, "value") == "" {
+				return nil, domain.ErrInvalidInput
+			}
+			if loopTarget := configString(config, "loop_target"); loopTarget != "" {
+				maxIter := configInt(config, "max_iterations")
+				if maxIter < 1 || maxIter > 10 || loopTarget == key {
+					return nil, domain.ErrInvalidInput
+				}
+			}
+			if prompt == "" {
+				prompt = "Evaluasi kondisi atas hasil step " + configString(config, "source_step")
+			}
 		}
+		if branchOf := configString(config, "branch_of"); branchOf != "" {
+			branch := strings.ToLower(configString(config, "branch"))
+			if branch != "true" && branch != "false" || branchOf == key {
+				return nil, domain.ErrInvalidInput
+			}
+			config["branch"] = branch
+		}
+		var agentID *uuid.UUID
+		agentName := ""
 		if in.AgentID != uuid.Nil {
 			agent, err := u.agents.Get(ctx, workspaceID, in.AgentID)
 			if err != nil {
@@ -91,22 +215,24 @@ func (u *OpsUseCase) validateWorkflowSteps(ctx context.Context, workspaceID uuid
 			agentID = &id
 			agentName = agent.DisplayName
 		}
-		if kind == domain.WorkflowStepApproval && prompt == "" {
-			prompt = "Setujui langkah \"" + name + "\" untuk melanjutkan workflow."
-		}
 		deps := make([]string, 0, len(in.DependsOn))
 		for _, d := range in.DependsOn {
 			deps = append(deps, strings.ToLower(strings.TrimSpace(d)))
 		}
-		var artifactPtr *string
+		var artifactPtr, escalatePtr *string
 		if artifact != "" {
 			artifactPtr = &artifact
+		}
+		if escalateTo != "" {
+			escalatePtr = &escalateTo
 		}
 		steps = append(steps, domain.WorkflowStep{
 			StepKey: key, Position: i + 1, Name: name, Kind: kind,
 			AgentID: agentID, AgentName: agentName, PromptTemplate: prompt,
 			DependsOn: deps, TimeoutSeconds: in.TimeoutSeconds,
 			MaxRetry: in.MaxRetry, OnError: onError, OutputArtifact: artifactPtr,
+			Config: config, PosX: in.PosX, PosY: in.PosY,
+			RetryBackoffSeconds: in.RetryBackoffSeconds, EscalateTo: escalatePtr,
 		})
 	}
 	ordered, err := domain.TopoSortSteps(steps)
@@ -115,6 +241,68 @@ func (u *OpsUseCase) validateWorkflowSteps(ctx context.Context, workspaceID uuid
 	}
 	for i := range ordered {
 		ordered[i].Position = i + 1
+	}
+	// Cross-step wiring: condition sources, branch membership, loop
+	// targets, and escalation targets must reference real steps in a
+	// position the engine can honor (ancestors via depends_on).
+	byKey := make(map[string]*domain.WorkflowStep, len(ordered))
+	for i := range ordered {
+		byKey[ordered[i].StepKey] = &ordered[i]
+	}
+	ancestors := func(key string) map[string]bool {
+		out := map[string]bool{}
+		var walk func(k string)
+		walk = func(k string) {
+			st := byKey[k]
+			if st == nil {
+				return
+			}
+			for _, dep := range st.DependsOn {
+				if !out[dep] {
+					out[dep] = true
+					walk(dep)
+				}
+			}
+		}
+		walk(key)
+		return out
+	}
+	escalationSources := map[string]string{}
+	for i := range ordered {
+		st := &ordered[i]
+		anc := ancestors(st.StepKey)
+		if st.Kind == domain.WorkflowStepCondition {
+			source := configString(st.Config, "source_step")
+			if byKey[source] == nil || !anc[source] {
+				return nil, domain.ErrInvalidInput
+			}
+			if loopTarget := configString(st.Config, "loop_target"); loopTarget != "" {
+				if byKey[loopTarget] == nil || !anc[loopTarget] {
+					return nil, domain.ErrInvalidInput
+				}
+			}
+		}
+		if branchOf := configString(st.Config, "branch_of"); branchOf != "" {
+			cond := byKey[branchOf]
+			if cond == nil || cond.Kind != domain.WorkflowStepCondition || !anc[branchOf] {
+				return nil, domain.ErrInvalidInput
+			}
+		}
+		if st.OnError == domain.WorkflowOnErrorEscalate && st.EscalateTo != nil {
+			target := byKey[*st.EscalateTo]
+			if target == nil {
+				return nil, domain.ErrInvalidInput
+			}
+			// The escalation step must not wait on the failed step
+			// itself, and one step escalates from a single source.
+			if ancestors(*st.EscalateTo)[st.StepKey] {
+				return nil, domain.ErrInvalidInput
+			}
+			if prev, dup := escalationSources[*st.EscalateTo]; dup && prev != st.StepKey {
+				return nil, domain.ErrInvalidInput
+			}
+			escalationSources[*st.EscalateTo] = st.StepKey
+		}
 	}
 	return ordered, nil
 }
@@ -253,7 +441,18 @@ func (u *OpsUseCase) ValidateWorkflow(ctx context.Context, workspaceID, id uuid.
 		issues = append(issues, "Graf step tidak valid (key duplikat, dependensi tidak dikenal, atau siklus).")
 	}
 	for _, st := range w.Steps {
-		if st.Kind == domain.WorkflowStepApproval {
+		switch st.Kind {
+		case domain.WorkflowStepApproval, domain.WorkflowStepCondition:
+			continue
+		case domain.WorkflowStepMCP, domain.WorkflowStepAdapter:
+			serverRef := configString(st.Config, "server_id")
+			if serverRef == "" {
+				serverRef = configString(st.Config, "server_name")
+			}
+			res := u.runtime.ResolveWorkflowMCPTool(ctx, workspaceID, serverRef, configString(st.Config, "tool_name"))
+			if res.Code != "" {
+				issues = append(issues, fmt.Sprintf("Node %q: %s", st.Name, res.Message))
+			}
 			continue
 		}
 		if st.AgentID == nil {
@@ -291,6 +490,9 @@ func (u *OpsUseCase) ValidateWorkflow(ctx context.Context, workspaceID, id uuid.
 	if w.TriggerType == domain.WorkflowTriggerWebhook && w.WebhookSecretHash == nil {
 		issues = append(issues, "Trigger webhook aktif tapi secret belum dibuat; simpan ulang trigger.")
 	}
+	if w.TriggerType == domain.WorkflowTriggerGitHub && w.GitHubSecretRefID == nil {
+		issues = append(issues, "Trigger GitHub aktif tapi secret belum dibuat; simpan ulang trigger.")
+	}
 	return issues, nil
 }
 
@@ -304,12 +506,75 @@ func (u *OpsUseCase) ListWorkflowRevisions(ctx context.Context, workspaceID, wor
 // --- Triggers (schedule + webhook) ---
 
 type WorkflowTriggerInput struct {
-	TriggerType             string // manual | schedule | webhook
+	TriggerType             string // manual | schedule | webhook | github
 	ScheduleKind            string // daily | interval
 	ScheduleTime            string // HH:MM
 	ScheduleIntervalMinutes int
 	ScheduleTimezone        string
 	RotateWebhookSecret     bool
+	// GitHubEvents filters deliveries: "issues.opened", "push", or a
+	// bare event name matching any action. Empty means the default set.
+	GitHubEvents []string
+}
+
+var workflowGitHubEventRe = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?$`)
+
+// normalizeGitHubEvents validates/dedupes the event filter.
+func normalizeGitHubEvents(events []string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, e := range events {
+		e = strings.ToLower(strings.TrimSpace(e))
+		if e == "" {
+			continue
+		}
+		if !workflowGitHubEventRe.MatchString(e) {
+			return nil, domain.ErrInvalidInput
+		}
+		if !seen[e] {
+			seen[e] = true
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		out = []string{"issues.opened", "push"}
+	}
+	if len(out) > 20 {
+		return nil, domain.ErrInvalidInput
+	}
+	return out, nil
+}
+
+// gitHubEventMatches reports whether a delivery (event + action) passes
+// the configured filter.
+func gitHubEventMatches(filter []string, event, action string) bool {
+	event = strings.ToLower(strings.TrimSpace(event))
+	action = strings.ToLower(strings.TrimSpace(action))
+	for _, f := range filter {
+		if f == event {
+			return true
+		}
+		if action != "" && f == event+"."+action {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyGitHubSignature checks X-Hub-Signature-256 (sha256=<hex HMAC>)
+// in constant time.
+func verifyGitHubSignature(secret string, body []byte, signatureHeader string) bool {
+	sig := strings.TrimSpace(signatureHeader)
+	if !strings.HasPrefix(sig, "sha256=") {
+		return false
+	}
+	want, err := hex.DecodeString(strings.TrimPrefix(sig, "sha256="))
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return hmac.Equal(mac.Sum(nil), want)
 }
 
 // nextDailyRun returns the next HH:MM wall-clock time in loc after now.
@@ -403,6 +668,52 @@ func (u *OpsUseCase) SetWorkflowTrigger(ctx context.Context, workspaceID, userID
 			up.WebhookSecretHash = &hash
 			up.WebhookSecretHint = &hint
 		}
+	case domain.WorkflowTriggerGitHub:
+		events, err := normalizeGitHubEvents(in.GitHubEvents)
+		if err != nil {
+			return nil, "", err
+		}
+		up.GitHubEvents = events
+		if in.RotateWebhookSecret || existing.GitHubSecretRefID == nil {
+			if u.vault == nil || u.secrets == nil {
+				return nil, "", domain.ErrConflict
+			}
+			raw := make([]byte, 24)
+			if _, err := rand.Read(raw); err != nil {
+				return nil, "", err
+			}
+			plainSecret = "ghsec_" + hex.EncodeToString(raw)
+			ciphertext, wrapped, err := u.vault.Encrypt([]byte(plainSecret))
+			if err != nil {
+				return nil, "", err
+			}
+			hint := plainSecret[len(plainSecret)-4:]
+			if existing.GitHubSecretRefID != nil {
+				// Rotation reuses the vault reference.
+				if err := u.secrets.UpdateSecretValue(ctx, *existing.GitHubSecretRefID,
+					ciphertext, wrapped, u.vault.Fingerprint(), maskHint(plainSecret)); err != nil {
+					return nil, "", err
+				}
+				up.SetGitHubSecret = true
+				up.GitHubSecretRefID = existing.GitHubSecretRefID
+				up.GitHubSecretHint = &hint
+			} else {
+				ref := &domain.SecretRef{
+					ID: uuid.New(), WorkspaceID: workspaceID,
+					Provider: "github", VaultKey: "workflows/" + id.String() + "/github-webhook",
+					SecretType: "github_webhook_secret",
+					EncryptedCiphertext: ciphertext, WrappedDataKey: wrapped,
+					KekFingerprint: u.vault.Fingerprint(), MaskedHint: maskHint(plainSecret),
+					CreatedBy: &userID,
+				}
+				if err := u.secrets.CreateSecretRef(ctx, ref); err != nil {
+					return nil, "", err
+				}
+				up.SetGitHubSecret = true
+				up.GitHubSecretRefID = &ref.ID
+				up.GitHubSecretHint = &hint
+			}
+		}
 	default:
 		return nil, "", domain.ErrInvalidInput
 	}
@@ -442,6 +753,86 @@ func (u *OpsUseCase) FireWorkflowWebhook(ctx context.Context, workflowID uuid.UU
 		userID = *w.CreatedBy
 	}
 	return u.startWorkflowRun(ctx, w, userID, input, "webhook", true)
+}
+
+// FireGitHubWebhook verifies a GitHub delivery (HMAC-SHA256 signature
+// over the raw body, secret decrypted from the vault), applies the
+// event filter, and starts a run of the published workflow. It returns
+// (run, matched, error): matched=false means the event was filtered out
+// (acknowledge without running). Bad signature/unknown workflow is
+// ErrNotFound; an unpublished workflow is ErrConflict.
+func (u *OpsUseCase) FireGitHubWebhook(ctx context.Context, workflowID uuid.UUID, event, signatureHeader string, body []byte, payload map[string]any) (*domain.WorkflowRun, bool, error) {
+	w, err := u.store.GetWorkflowByID(ctx, workflowID)
+	if err != nil {
+		return nil, false, err
+	}
+	if w.TriggerType != domain.WorkflowTriggerGitHub || w.GitHubSecretRefID == nil {
+		return nil, false, domain.ErrNotFound
+	}
+	if u.vault == nil || u.secrets == nil {
+		return nil, false, domain.ErrConflict
+	}
+	ref, err := u.secrets.GetSecretRef(ctx, *w.GitHubSecretRefID)
+	if err != nil {
+		return nil, false, err
+	}
+	if ref.RevokedAt != nil {
+		return nil, false, domain.ErrNotFound
+	}
+	plain, err := u.vault.Decrypt(ref.EncryptedCiphertext, ref.WrappedDataKey)
+	if err != nil {
+		return nil, false, err
+	}
+	if !verifyGitHubSignature(string(plain), body, signatureHeader) {
+		return nil, false, domain.ErrNotFound
+	}
+	if w.Status != domain.WorkflowPublished {
+		return nil, false, domain.ErrConflict
+	}
+	action, _ := payload["action"].(string)
+	if !gitHubEventMatches(w.GitHubEvents, event, action) {
+		return nil, false, nil
+	}
+	input := map[string]any{
+		"github_event":  strings.ToLower(strings.TrimSpace(event)),
+		"github_action": action,
+		"payload":       payload,
+	}
+	// A human-readable prompt from the common payload shapes so
+	// {{input}} is useful in agent steps.
+	switch {
+	case payload["issue"] != nil:
+		if issue, ok := payload["issue"].(map[string]any); ok {
+			title, _ := issue["title"].(string)
+			bodyText, _ := issue["body"].(string)
+			input["prompt"] = strings.TrimSpace("GitHub issue: " + title + "\n" + bodyText)
+		}
+	case payload["head_commit"] != nil:
+		if commit, ok := payload["head_commit"].(map[string]any); ok {
+			msg, _ := commit["message"].(string)
+			input["prompt"] = "GitHub push: " + msg
+		}
+	}
+	userID := uuid.Nil
+	if w.CreatedBy != nil {
+		userID = *w.CreatedBy
+	}
+	run, err := u.startWorkflowRun(ctx, w, userID, input, "github", true)
+	return run, err == nil, err
+}
+
+// UpdateWorkflowStepPositions persists canvas drag positions.
+func (u *OpsUseCase) UpdateWorkflowStepPositions(ctx context.Context, workspaceID, id uuid.UUID, positions []ports.WorkflowStepPosition) (*domain.Workflow, error) {
+	for _, pos := range positions {
+		if pos.PosX < 0 || pos.PosX > 100000 || pos.PosY < 0 || pos.PosY > 100000 ||
+			!workflowStepKeyRe.MatchString(pos.StepKey) {
+			return nil, domain.ErrInvalidInput
+		}
+	}
+	if err := u.store.UpdateWorkflowStepPositions(ctx, workspaceID, id, positions); err != nil {
+		return nil, err
+	}
+	return u.store.GetWorkflow(ctx, workspaceID, id)
 }
 
 // runDueSchedules fires every due published schedule workflow once. The
@@ -626,14 +1017,16 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 			Kind: st.Kind, AgentID: st.AgentID, PromptTemplate: st.PromptTemplate,
 			DependsOn: st.DependsOn, TimeoutSeconds: st.TimeoutSeconds,
 			MaxRetry: st.MaxRetry, OnError: st.OnError, OutputArtifact: st.OutputArtifact,
-			Status: domain.WorkflowStepPending,
+			Config: st.Config, RetryBackoffSeconds: st.RetryBackoffSeconds,
+			EscalateTo: st.EscalateTo,
+			Status:     domain.WorkflowStepPending,
 		})
 	}
 	if err := u.store.CreateWorkflowRun(ctx, run); err != nil {
 		return nil, err
 	}
 	actorType := "user"
-	if source == "schedule" || source == "webhook" {
+	if source == "schedule" || source == "webhook" || source == "github" {
 		actorType = "service"
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
@@ -722,27 +1115,137 @@ func (u *OpsUseCase) AdvanceWorkflowRun(ctx context.Context, workspaceID, runID 
 	return u.advanceWorkflowRunLocked(ctx, workspaceID, runID)
 }
 
+// retryBackoffDelay is the scheduled delay before the next attempt:
+// base * 2^(attempt-1), capped at one hour. Base 0 means immediate.
+func retryBackoffDelay(baseSeconds, attempt int) time.Duration {
+	if baseSeconds <= 0 {
+		return 0
+	}
+	delay := baseSeconds
+	for i := 1; i < attempt && delay < 3600; i++ {
+		delay *= 2
+	}
+	if delay > 3600 {
+		delay = 3600
+	}
+	return time.Duration(delay) * time.Second
+}
+
 // failStep applies the step failure policy. It reports whether the run
-// must fail now (stop policy, retries exhausted).
+// must fail now (stop policy, retries exhausted). With retries left the
+// step returns to pending behind its backoff gate (next_attempt_at);
+// with on-error=escalate the run survives and the escalation step runs;
+// with continue dependents proceed. message is the human-readable
+// failure detail recorded on the step.
 func (u *OpsUseCase) failStep(ctx context.Context, run *domain.WorkflowRun, step *domain.WorkflowRunStep, code string) (bool, error) {
+	return u.failStepMsg(ctx, run, step, code, "")
+}
+
+func (u *OpsUseCase) failStepMsg(ctx context.Context, run *domain.WorkflowRun, step *domain.WorkflowRunStep, code, message string) (bool, error) {
+	var msgPtr *string
+	if strings.TrimSpace(message) != "" {
+		msgPtr = &message
+	}
 	if step.Attempt <= step.MaxRetry {
-		// Retry: reset to pending; the advance loop resubmits with a new
-		// attempt-scoped idempotency key.
-		if err := u.store.UpdateWorkflowRunStep(ctx, run.WorkspaceID, step.ID, ports.WorkflowRunStepUpdate{
+		delay := retryBackoffDelay(step.RetryBackoffSeconds, step.Attempt)
+		delaySeconds := int(delay / time.Second)
+		up := ports.WorkflowRunStepUpdate{
 			Status: domain.WorkflowStepPending, ErrorCode: &code, ClearTask: true,
-			Attempt: &step.Attempt,
-		}); err != nil {
+			Attempt: &step.Attempt, ResultSummary: msgPtr,
+			LastBackoffSeconds: &delaySeconds,
+		}
+		if delay > 0 {
+			next := time.Now().Add(delay)
+			up.NextAttemptAt = &next
+		} else {
+			up.ClearNextAttempt = true
+		}
+		if err := u.store.UpdateWorkflowRunStep(ctx, run.WorkspaceID, step.ID, up); err != nil {
 			return false, err
 		}
 		return false, nil
 	}
 	if err := u.store.UpdateWorkflowRunStep(ctx, run.WorkspaceID, step.ID, ports.WorkflowRunStepUpdate{
 		Status: domain.WorkflowStepFailed, ErrorCode: &code, MarkFinished: true,
-		Attempt: &step.Attempt,
+		Attempt: &step.Attempt, ResultSummary: msgPtr, ClearNextAttempt: true,
 	}); err != nil {
 		return false, err
 	}
-	return step.OnError != domain.WorkflowOnErrorContinue, nil
+	// stop fails the run; continue and escalate let the engine proceed
+	// (escalate runs its target step, whose own policy then decides).
+	return step.OnError == domain.WorkflowOnErrorStop, nil
+}
+
+// branchMembership computes, per condition step key, which branch
+// ("true"/"false") each step belongs to. Explicit branch_of/branch
+// config wins; otherwise membership is inherited when all dependencies
+// that belong to a branch agree. Steps depending on both branches are
+// merge steps and belong to neither.
+func branchMembership(steps []domain.WorkflowRunStep) map[string]map[string]string {
+	byKey := make(map[string]*domain.WorkflowRunStep, len(steps))
+	for i := range steps {
+		byKey[steps[i].StepKey] = &steps[i]
+	}
+	conditions := []string{}
+	for i := range steps {
+		if steps[i].Kind == domain.WorkflowStepCondition {
+			conditions = append(conditions, steps[i].StepKey)
+		}
+	}
+	out := map[string]map[string]string{}
+	for _, condKey := range conditions {
+		membership := map[string]string{}
+		var resolve func(key string, seen map[string]bool) string
+		resolve = func(key string, seen map[string]bool) string {
+			if v, ok := membership[key]; ok {
+				return v
+			}
+			st := byKey[key]
+			if st == nil || seen[key] {
+				return ""
+			}
+			seen[key] = true
+			result := ""
+			if configString(st.Config, "branch_of") == condKey {
+				result = strings.ToLower(configString(st.Config, "branch"))
+			} else {
+				agreed := ""
+				conflict := false
+				for _, dep := range st.DependsOn {
+					b := resolve(dep, seen)
+					if b == "" {
+						continue
+					}
+					if agreed == "" {
+						agreed = b
+					} else if agreed != b {
+						conflict = true
+					}
+				}
+				if !conflict {
+					result = agreed
+				}
+			}
+			membership[key] = result
+			return result
+		}
+		for i := range steps {
+			resolve(steps[i].StepKey, map[string]bool{})
+		}
+		out[condKey] = membership
+	}
+	return out
+}
+
+// escalationSources maps escalation step key -> source step key.
+func escalationSources(steps []domain.WorkflowRunStep) map[string]string {
+	out := map[string]string{}
+	for _, st := range steps {
+		if st.OnError == domain.WorkflowOnErrorEscalate && st.EscalateTo != nil {
+			out[*st.EscalateTo] = st.StepKey
+		}
+	}
+	return out
 }
 
 func (u *OpsUseCase) advanceWorkflowRunLocked(ctx context.Context, workspaceID, runID uuid.UUID) error {
@@ -784,17 +1287,79 @@ func (u *OpsUseCase) advanceWorkflowRunLocked(ctx context.Context, workspaceID, 
 			continue
 		}
 
-		// Dependencies satisfied by succeeded steps, plus failed steps
-		// whose on-error policy is continue.
+		byKey := make(map[string]*domain.WorkflowRunStep, len(run.Steps))
+		for i := range run.Steps {
+			byKey[run.Steps[i].StepKey] = &run.Steps[i]
+		}
+		escSources := escalationSources(run.Steps)
+
+		// Branch + escalation skips: a pending step in the losing branch
+		// of an evaluated condition is skipped honestly; an escalation
+		// step whose source succeeded (or was skipped) is not needed.
+		membership := branchMembership(run.Steps)
+		skippedAny := false
+		for i := range run.Steps {
+			step := &run.Steps[i]
+			if step.Status != domain.WorkflowStepPending {
+				continue
+			}
+			skipReason := ""
+			for condKey, members := range membership {
+				branch := members[step.StepKey]
+				cond := byKey[condKey]
+				if branch == "" || cond == nil || cond.Status != domain.WorkflowStepSucceeded ||
+					cond.BranchResult == nil {
+					continue
+				}
+				outcome := "false"
+				if *cond.BranchResult {
+					outcome = "true"
+				}
+				if branch != outcome {
+					skipReason = fmt.Sprintf("Dilewati: kondisi %q bernilai %s, step ini cabang %s.",
+						cond.Name, outcome, branch)
+				}
+			}
+			if skipReason == "" {
+				if sourceKey, isEscalation := escSources[step.StepKey]; isEscalation {
+					if src := byKey[sourceKey]; src != nil &&
+						(src.Status == domain.WorkflowStepSucceeded || src.Status == domain.WorkflowStepSkipped) {
+						skipReason = fmt.Sprintf("Dilewati: eskalasi tidak dibutuhkan, step %q tidak gagal.", src.Name)
+					}
+				}
+			}
+			if skipReason != "" {
+				if err := u.store.UpdateWorkflowRunStep(ctx, workspaceID, step.ID, ports.WorkflowRunStepUpdate{
+					Status: domain.WorkflowStepSkipped, ResultSummary: &skipReason, MarkFinished: true,
+				}); err != nil {
+					return err
+				}
+				skippedAny = true
+			}
+		}
+		if skippedAny {
+			continue
+		}
+
+		// Dependencies satisfied by succeeded steps, failed steps whose
+		// on-error policy is continue, failed steps whose escalation
+		// step succeeded, and branch/escalation-skipped steps (merge
+		// steps proceed with whichever branch ran).
 		satisfied := map[string]bool{}
 		running, pending := 0, 0
 		for _, st := range run.Steps {
 			switch st.Status {
-			case domain.WorkflowStepSucceeded:
+			case domain.WorkflowStepSucceeded, domain.WorkflowStepSkipped:
 				satisfied[st.StepKey] = true
 			case domain.WorkflowStepFailed:
 				if st.OnError == domain.WorkflowOnErrorContinue {
 					satisfied[st.StepKey] = true
+				} else if st.OnError == domain.WorkflowOnErrorEscalate && st.EscalateTo != nil {
+					if esc := byKey[*st.EscalateTo]; esc != nil &&
+						(esc.Status == domain.WorkflowStepSucceeded ||
+							(esc.Status == domain.WorkflowStepFailed && esc.OnError == domain.WorkflowOnErrorContinue)) {
+						satisfied[st.StepKey] = true
+					}
 				}
 			case domain.WorkflowStepRunning:
 				running++
@@ -807,7 +1372,8 @@ func (u *OpsUseCase) advanceWorkflowRunLocked(ctx context.Context, workspaceID, 
 				return nil // still executing; reconciler will revisit
 			}
 			// A stop-policy failure would already have failed the run, so
-			// reaching here means success (continue-failures included).
+			// reaching here means success (continue/escalated failures
+			// and branch skips included).
 			if err := u.store.UpdateWorkflowRun(ctx, workspaceID, runID, domain.WorkflowRunSucceeded, nil); err != nil {
 				return err
 			}
@@ -816,11 +1382,19 @@ func (u *OpsUseCase) advanceWorkflowRunLocked(ctx context.Context, workspaceID, 
 		}
 
 		// Submit every ready pending step: fan-out branches become
-		// concurrent tasks; the worker pool executes them.
+		// concurrent tasks; condition/MCP/adapter nodes execute inline.
+		// Escalation steps become ready only when their source failed
+		// terminally; retry steps wait behind their backoff gate.
 		submitted := false
+		waitingBackoff := false
+		now := time.Now()
 		for i := range run.Steps {
 			step := &run.Steps[i]
 			if step.Status != domain.WorkflowStepPending {
+				continue
+			}
+			if step.NextAttemptAt != nil && step.NextAttemptAt.After(now) {
+				waitingBackoff = true
 				continue
 			}
 			ready := true
@@ -828,6 +1402,12 @@ func (u *OpsUseCase) advanceWorkflowRunLocked(ctx context.Context, workspaceID, 
 				if !satisfied[dep] {
 					ready = false
 					break
+				}
+			}
+			if sourceKey, isEscalation := escSources[step.StepKey]; isEscalation {
+				src := byKey[sourceKey]
+				if src == nil || src.Status != domain.WorkflowStepFailed {
+					ready = false
 				}
 			}
 			if !ready {
@@ -845,8 +1425,8 @@ func (u *OpsUseCase) advanceWorkflowRunLocked(ctx context.Context, workspaceID, 
 		if submitted {
 			continue
 		}
-		if running > 0 {
-			return nil // waiting on running dependencies
+		if running > 0 || waitingBackoff {
+			return nil // waiting on running dependencies or backoff gate
 		}
 		return u.failWorkflowRun(ctx, run, nil, "dependencies_unsatisfied")
 	}
@@ -856,6 +1436,9 @@ func (u *OpsUseCase) advanceWorkflowRunLocked(ctx context.Context, workspaceID, 
 // failRun=true when a stop-policy failure must fail the whole run.
 func (u *OpsUseCase) harvestStep(ctx context.Context, run *domain.WorkflowRun, step *domain.WorkflowRunStep) (changed, failRun bool, code string, err error) {
 	workspaceID := run.WorkspaceID
+	if step.Kind == domain.WorkflowStepMCP || step.Kind == domain.WorkflowStepAdapter {
+		return u.harvestMCPNodeStep(ctx, run, step)
+	}
 	if step.Kind == domain.WorkflowStepApproval {
 		if step.ApprovalID == nil {
 			fail, ferr := u.failStep(ctx, run, step, "approval_missing")
@@ -939,6 +1522,12 @@ func (u *OpsUseCase) submitStep(ctx context.Context, run *domain.WorkflowRun, st
 	workspaceID := run.WorkspaceID
 	attempt := step.Attempt + 1
 
+	if step.Kind == domain.WorkflowStepCondition {
+		return u.submitConditionStep(ctx, run, step)
+	}
+	if step.Kind == domain.WorkflowStepMCP || step.Kind == domain.WorkflowStepAdapter {
+		return u.submitMCPNodeStep(ctx, run, step)
+	}
 	if step.Kind == domain.WorkflowStepApproval {
 		summary := renderStepPrompt(step.PromptTemplate, run.Input, run.Steps, step.StepKey)
 		if summary == "" {
@@ -964,7 +1553,7 @@ func (u *OpsUseCase) submitStep(ctx context.Context, run *domain.WorkflowRun, st
 		u.NotifyApprovalPending(ctx, appr)
 		if err := u.store.UpdateWorkflowRunStep(ctx, workspaceID, step.ID, ports.WorkflowRunStepUpdate{
 			Status: domain.WorkflowStepRunning, ApprovalID: &appr.ID,
-			Attempt: &attempt, MarkStarted: true,
+			Attempt: &attempt, MarkStarted: true, ClearNextAttempt: true,
 		}); err != nil {
 			return false, "", err
 		}
@@ -991,7 +1580,7 @@ func (u *OpsUseCase) submitStep(ctx context.Context, run *domain.WorkflowRun, st
 			"prompt": prompt, "workflow_run_id": run.ID.String(),
 			"workflow_step_key": step.StepKey,
 		},
-		IdempotencyKey: fmt.Sprintf("workflow:%s:%s:%d", run.ID.String(), step.StepKey, attempt),
+		IdempotencyKey: fmt.Sprintf("workflow:%s:%s:%d:%d", run.ID.String(), step.StepKey, step.Iteration, attempt),
 	})
 	if err != nil {
 		code := "step_submit_failed"
@@ -1006,7 +1595,7 @@ func (u *OpsUseCase) submitStep(ctx context.Context, run *domain.WorkflowRun, st
 	_ = u.store.LinkTaskRunWorkflow(ctx, workspaceID, taskRun.ID, run.ID)
 	if err := u.store.UpdateWorkflowRunStep(ctx, workspaceID, step.ID, ports.WorkflowRunStepUpdate{
 		Status: domain.WorkflowStepRunning, TaskID: &task.ID, TaskRunID: &taskRun.ID,
-		Attempt: &attempt, MarkStarted: true,
+		Attempt: &attempt, MarkStarted: true, ClearNextAttempt: true,
 	}); err != nil {
 		return false, "", err
 	}
@@ -1132,6 +1721,8 @@ func (u *OpsUseCase) RetryWorkflowRun(ctx context.Context, workspaceID, userID, 
 			Kind: st.Kind, AgentID: st.AgentID, PromptTemplate: st.PromptTemplate,
 			DependsOn: st.DependsOn, TimeoutSeconds: st.TimeoutSeconds,
 			MaxRetry: st.MaxRetry, OnError: st.OnError, OutputArtifact: st.OutputArtifact,
+			Config: st.Config, RetryBackoffSeconds: st.RetryBackoffSeconds,
+			EscalateTo: st.EscalateTo, Iteration: st.Iteration,
 			Status: domain.WorkflowStepPending,
 		}
 		if st.Status == domain.WorkflowStepSucceeded {
@@ -1140,6 +1731,7 @@ func (u *OpsUseCase) RetryWorkflowRun(ctx context.Context, workspaceID, userID, 
 			next.TaskRunID = st.TaskRunID
 			next.ApprovalID = st.ApprovalID
 			next.Attempt = st.Attempt
+			next.BranchResult = st.BranchResult
 			next.ResultSummary = st.ResultSummary
 			next.StartedAt = st.StartedAt
 			next.FinishedAt = st.FinishedAt

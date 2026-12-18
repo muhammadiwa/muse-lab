@@ -12,21 +12,27 @@ import (
 
 	"github.com/muse-lab/muse-creative-lab/internal/application"
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
+	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
 // --- Workflow DTOs (M6) ---
 
 type workflowStepRequest struct {
-	StepKey        string   `json:"step_key"`
-	Name           string   `json:"name"`
-	Kind           string   `json:"kind"`
-	AgentID        string   `json:"agent_id"`
-	PromptTemplate string   `json:"prompt_template"`
-	DependsOn      []string `json:"depends_on"`
-	TimeoutSeconds int      `json:"timeout_seconds"`
-	MaxRetry       int      `json:"max_retry"`
-	OnError        string   `json:"on_error"`
-	OutputArtifact string   `json:"output_artifact"`
+	StepKey             string         `json:"step_key"`
+	Name                string         `json:"name"`
+	Kind                string         `json:"kind"`
+	AgentID             string         `json:"agent_id"`
+	PromptTemplate      string         `json:"prompt_template"`
+	DependsOn           []string       `json:"depends_on"`
+	TimeoutSeconds      int            `json:"timeout_seconds"`
+	MaxRetry            int            `json:"max_retry"`
+	OnError             string         `json:"on_error"`
+	OutputArtifact      string         `json:"output_artifact"`
+	Config              map[string]any `json:"config"`
+	PosX                float64        `json:"pos_x"`
+	PosY                float64        `json:"pos_y"`
+	RetryBackoffSeconds int            `json:"retry_backoff_seconds"`
+	EscalateTo          string         `json:"escalate_to"`
 }
 
 type workflowRequest struct {
@@ -47,10 +53,15 @@ type workflowStepResponse struct {
 	AccountLabel   string   `json:"account_label,omitempty"`
 	PromptTemplate string   `json:"prompt_template"`
 	DependsOn      []string `json:"depends_on"`
-	TimeoutSeconds int      `json:"timeout_seconds"`
-	MaxRetry       int      `json:"max_retry"`
-	OnError        string   `json:"on_error"`
-	OutputArtifact *string  `json:"output_artifact,omitempty"`
+	TimeoutSeconds      int            `json:"timeout_seconds"`
+	MaxRetry            int            `json:"max_retry"`
+	OnError             string         `json:"on_error"`
+	OutputArtifact      *string        `json:"output_artifact,omitempty"`
+	Config              map[string]any `json:"config"`
+	PosX                float64        `json:"pos_x"`
+	PosY                float64        `json:"pos_y"`
+	RetryBackoffSeconds int            `json:"retry_backoff_seconds"`
+	EscalateTo          *string        `json:"escalate_to,omitempty"`
 }
 
 type workflowTriggerResponse struct {
@@ -63,6 +74,9 @@ type workflowTriggerResponse struct {
 	LastTriggeredAt         *time.Time `json:"last_triggered_at,omitempty"`
 	WebhookSecretHint       *string    `json:"webhook_secret_hint,omitempty"`
 	WebhookPath             string     `json:"webhook_path,omitempty"`
+	GitHubEvents            []string   `json:"github_events,omitempty"`
+	GitHubSecretHint        *string    `json:"github_secret_hint,omitempty"`
+	GitHubPath              string     `json:"github_path,omitempty"`
 }
 
 type workflowResponse struct {
@@ -95,12 +109,18 @@ func toWorkflowResponse(w *domain.Workflow) workflowResponse {
 		if st.AgentID != nil {
 			agentID = st.AgentID.String()
 		}
+		config := st.Config
+		if config == nil {
+			config = map[string]any{}
+		}
 		steps = append(steps, workflowStepResponse{
 			ID: st.ID.String(), StepKey: st.StepKey, Position: st.Position,
 			Name: st.Name, Kind: string(st.Kind), AgentID: agentID, AgentName: st.AgentName,
 			AccountLabel: st.AccountLabel, PromptTemplate: st.PromptTemplate, DependsOn: deps,
 			TimeoutSeconds: st.TimeoutSeconds, MaxRetry: st.MaxRetry,
 			OnError: string(st.OnError), OutputArtifact: st.OutputArtifact,
+			Config: config, PosX: st.PosX, PosY: st.PosY,
+			RetryBackoffSeconds: st.RetryBackoffSeconds, EscalateTo: st.EscalateTo,
 		})
 	}
 	trigger := workflowTriggerResponse{
@@ -108,9 +128,13 @@ func toWorkflowResponse(w *domain.Workflow) workflowResponse {
 		ScheduleTime: w.ScheduleTime, ScheduleIntervalMinutes: w.ScheduleIntervalMinutes,
 		ScheduleTimezone: w.ScheduleTimezone, NextRunAt: w.NextRunAt,
 		LastTriggeredAt: w.LastTriggeredAt, WebhookSecretHint: w.WebhookSecretHint,
+		GitHubEvents: w.GitHubEvents, GitHubSecretHint: w.GitHubSecretHint,
 	}
 	if w.TriggerType == domain.WorkflowTriggerWebhook {
 		trigger.WebhookPath = "/api/v1/hooks/workflows/" + w.ID.String()
+	}
+	if w.TriggerType == domain.WorkflowTriggerGitHub {
+		trigger.GitHubPath = "/api/v1/hooks/github/" + w.ID.String()
 	}
 	return workflowResponse{
 		ID: w.ID.String(), Slug: w.Slug, Name: w.Name, Description: w.Description,
@@ -144,12 +168,19 @@ type workflowRunStepResponse struct {
 	AccountLabel   string                     `json:"account_label,omitempty"`
 	PromptTemplate string                     `json:"prompt_template"`
 	DependsOn      []string                   `json:"depends_on"`
-	TimeoutSeconds int                        `json:"timeout_seconds"`
-	MaxRetry       int                        `json:"max_retry"`
-	OnError        string                     `json:"on_error"`
-	OutputArtifact *string                    `json:"output_artifact,omitempty"`
-	Status         string                     `json:"status"`
-	Attempt        int                        `json:"attempt"`
+	TimeoutSeconds      int                        `json:"timeout_seconds"`
+	MaxRetry            int                        `json:"max_retry"`
+	OnError             string                     `json:"on_error"`
+	OutputArtifact      *string                    `json:"output_artifact,omitempty"`
+	Config              map[string]any             `json:"config"`
+	RetryBackoffSeconds int                        `json:"retry_backoff_seconds"`
+	EscalateTo          *string                    `json:"escalate_to,omitempty"`
+	Status              string                     `json:"status"`
+	Attempt             int                        `json:"attempt"`
+	BranchResult        *bool                      `json:"branch_result,omitempty"`
+	Iteration           int                        `json:"iteration"`
+	NextAttemptAt       *time.Time                 `json:"next_attempt_at,omitempty"`
+	LastBackoffSeconds  int                        `json:"last_backoff_seconds"`
 	ApprovalID     *string                    `json:"approval_id,omitempty"`
 	TaskID         *string                    `json:"task_id,omitempty"`
 	TaskRunID      *string                    `json:"task_run_id,omitempty"`
@@ -213,13 +244,22 @@ func toWorkflowRunResponse(r *domain.WorkflowRun) workflowRunResponse {
 				CreatedAt: call.CreatedAt, FinishedAt: call.FinishedAt,
 			})
 		}
+		config := st.Config
+		if config == nil {
+			config = map[string]any{}
+		}
 		steps = append(steps, workflowRunStepResponse{
 			ID: st.ID.String(), StepKey: st.StepKey, Position: st.Position,
 			Name: st.Name, Kind: string(st.Kind), AgentID: agentID, AgentName: st.AgentName,
 			AccountLabel: st.AccountLabel, PromptTemplate: st.PromptTemplate, DependsOn: deps,
 			TimeoutSeconds: st.TimeoutSeconds, MaxRetry: st.MaxRetry,
 			OnError: string(st.OnError), OutputArtifact: st.OutputArtifact,
-			Status: string(st.Status), Attempt: st.Attempt, ApprovalID: uuidPtrStr(st.ApprovalID),
+			Config: config, RetryBackoffSeconds: st.RetryBackoffSeconds,
+			EscalateTo: st.EscalateTo,
+			Status:     string(st.Status), Attempt: st.Attempt,
+			BranchResult: st.BranchResult, Iteration: st.Iteration,
+			NextAttemptAt: st.NextAttemptAt, LastBackoffSeconds: st.LastBackoffSeconds,
+			ApprovalID: uuidPtrStr(st.ApprovalID),
 			TaskID: uuidPtrStr(st.TaskID), TaskRunID: uuidPtrStr(st.TaskRunID),
 			ResultSummary: st.ResultSummary, ErrorCode: st.ErrorCode,
 			StartedAt: st.StartedAt, FinishedAt: st.FinishedAt,
@@ -267,6 +307,8 @@ func parseWorkflowRequest(r *http.Request) (workflowRequest, []application.Workf
 			PromptTemplate: st.PromptTemplate, DependsOn: st.DependsOn,
 			TimeoutSeconds: st.TimeoutSeconds, MaxRetry: st.MaxRetry,
 			OnError: st.OnError, OutputArtifact: st.OutputArtifact,
+			Config: st.Config, PosX: st.PosX, PosY: st.PosY,
+			RetryBackoffSeconds: st.RetryBackoffSeconds, EscalateTo: st.EscalateTo,
 		})
 	}
 	return req, steps, nil
@@ -555,7 +597,8 @@ func (s *Server) handleSetWorkflowTrigger(w http.ResponseWriter, r *http.Request
 		ScheduleTime            string `json:"schedule_time"`
 		ScheduleIntervalMinutes int    `json:"schedule_interval_minutes"`
 		ScheduleTimezone        string `json:"schedule_timezone"`
-		RotateWebhookSecret     bool   `json:"rotate_webhook_secret"`
+		RotateWebhookSecret     bool     `json:"rotate_webhook_secret"`
+		GitHubEvents            []string `json:"github_events"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
@@ -564,7 +607,7 @@ func (s *Server) handleSetWorkflowTrigger(w http.ResponseWriter, r *http.Request
 	wf, secret, err := s.ops.SetWorkflowTrigger(r.Context(), ws, uid, id, application.WorkflowTriggerInput{
 		TriggerType: req.Type, ScheduleKind: req.ScheduleKind, ScheduleTime: req.ScheduleTime,
 		ScheduleIntervalMinutes: req.ScheduleIntervalMinutes, ScheduleTimezone: req.ScheduleTimezone,
-		RotateWebhookSecret: req.RotateWebhookSecret,
+		RotateWebhookSecret: req.RotateWebhookSecret, GitHubEvents: req.GitHubEvents,
 	})
 	if err != nil {
 		writeError(w, r, err)
@@ -572,7 +615,8 @@ func (s *Server) handleSetWorkflowTrigger(w http.ResponseWriter, r *http.Request
 	}
 	resp := map[string]any{"workflow": toWorkflowResponse(wf)}
 	if secret != "" {
-		// Shown exactly once; only the hash is stored.
+		// Shown exactly once; webhook keeps only a hash, GitHub keeps
+		// the secret envelope-encrypted in the vault for HMAC checks.
 		resp["webhook_secret"] = secret
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -677,5 +721,86 @@ func (s *Server) handleWorkflowWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"run_id": run.ID.String(), "workflow_id": run.WorkflowID.String(),
 		"status": string(run.Status),
+	})
+}
+
+// handleUpdateWorkflowPositions persists canvas drag positions without
+// bumping the workflow version.
+func (s *Server) handleUpdateWorkflowPositions(w http.ResponseWriter, r *http.Request) {
+	if !s.opsOr500(w, r) {
+		return
+	}
+	ws, id, ok := s.workflowIDFromURL(w, r, "workflowId")
+	if !ok {
+		return
+	}
+	var req struct {
+		Positions []struct {
+			StepKey string  `json:"step_key"`
+			PosX    float64 `json:"pos_x"`
+			PosY    float64 `json:"pos_y"`
+		} `json:"positions"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	positions := make([]ports.WorkflowStepPosition, 0, len(req.Positions))
+	for _, pos := range req.Positions {
+		positions = append(positions, ports.WorkflowStepPosition{
+			StepKey: pos.StepKey, PosX: pos.PosX, PosY: pos.PosY,
+		})
+	}
+	wf, err := s.ops.UpdateWorkflowStepPositions(r.Context(), ws, id, positions)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowResponse(wf))
+}
+
+// handleGitHubWebhook is the public GitHub trigger endpoint. The raw
+// body is HMAC-verified against the per-workflow secret
+// (X-Hub-Signature-256); X-GitHub-Event + payload action are matched
+// against the configured filter. Filtered-out events and ping are
+// acknowledged without starting a run.
+func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
+	if !s.opsOr500(w, r) {
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "workflowId"))
+	if err != nil {
+		writeError(w, r, domain.ErrNotFound)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	payload := map[string]any{}
+	if len(strings.TrimSpace(string(body))) > 0 {
+		if err := json.Unmarshal(body, &payload); err != nil {
+			writeError(w, r, domain.ErrInvalidInput)
+			return
+		}
+	}
+	event := strings.TrimSpace(r.Header.Get("X-GitHub-Event"))
+	run, matched, err := s.ops.FireGitHubWebhook(r.Context(), id, event,
+		r.Header.Get("X-Hub-Signature-256"), body, payload)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if !matched || run == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"matched": false, "event": event,
+			"message": "Event tidak cocok dengan filter trigger; workflow tidak dijalankan.",
+		})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"matched": true, "run_id": run.ID.String(),
+		"workflow_id": run.WorkflowID.String(), "status": string(run.Status),
 	})
 }

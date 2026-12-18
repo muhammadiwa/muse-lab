@@ -25,23 +25,30 @@ const workflowSelect = `
 	       (SELECT r.status FROM workflow_runs r WHERE r.workflow_id = w.id ORDER BY r.created_at DESC LIMIT 1),
 	       w.version, w.trigger_type, w.schedule_kind, w.schedule_time,
 	       w.schedule_interval_minutes, w.schedule_timezone, w.next_run_at,
-	       w.last_triggered_at, w.webhook_secret_hash, w.webhook_secret_hint
+	       w.last_triggered_at, w.webhook_secret_hash, w.webhook_secret_hint,
+	       w.github_events, w.github_secret_ref_id, w.github_secret_hint
 	FROM workflows w`
 
 func scanWorkflow(row rowScanner) (*domain.Workflow, error) {
 	var w domain.Workflow
 	var status, triggerType string
+	var githubEvents []byte
 	err := row.Scan(&w.ID, &w.WorkspaceID, &w.Slug, &w.Name, &w.Description, &status,
 		&w.CreatedBy, &w.ArchivedAt, &w.CreatedAt, &w.UpdatedAt, &w.RunCount, &w.LastRunAt,
 		&w.RunsSucceeded, &w.RunsFailed, &w.LastRunStatus,
 		&w.Version, &triggerType, &w.ScheduleKind, &w.ScheduleTime,
 		&w.ScheduleIntervalMinutes, &w.ScheduleTimezone, &w.NextRunAt,
-		&w.LastTriggeredAt, &w.WebhookSecretHash, &w.WebhookSecretHint)
+		&w.LastTriggeredAt, &w.WebhookSecretHash, &w.WebhookSecretHint,
+		&githubEvents, &w.GitHubSecretRefID, &w.GitHubSecretHint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	_ = json.Unmarshal(githubEvents, &w.GitHubEvents)
+	if w.GitHubEvents == nil {
+		w.GitHubEvents = []string{}
 	}
 	w.Status = domain.WorkflowStatus(status)
 	w.TriggerType = domain.WorkflowTriggerType(triggerType)
@@ -67,7 +74,8 @@ func (s *Store) loadWorkflowSteps(ctx context.Context, workspaceID, workflowID u
 		SELECT st.id, st.workspace_id, st.workflow_id, st.step_key, st.position, st.name,
 		       st.kind, st.agent_id, COALESCE(a.display_name, ''), `+primaryAccountLabel+`,
 		       st.prompt_template, st.depends_on, st.timeout_seconds, st.max_retry,
-		       st.on_error, st.output_artifact, st.created_at, st.updated_at
+		       st.on_error, st.output_artifact, st.config, st.pos_x, st.pos_y,
+		       st.retry_backoff_seconds, st.escalate_to, st.created_at, st.updated_at
 		FROM workflow_steps st
 		LEFT JOIN agents a ON a.id = st.agent_id
 		WHERE st.workspace_id = $1 AND st.workflow_id = $2
@@ -79,12 +87,13 @@ func (s *Store) loadWorkflowSteps(ctx context.Context, workspaceID, workflowID u
 	out := []domain.WorkflowStep{}
 	for rows.Next() {
 		var st domain.WorkflowStep
-		var deps []byte
+		var deps, config []byte
 		var kind, onError string
 		if err := rows.Scan(&st.ID, &st.WorkspaceID, &st.WorkflowID, &st.StepKey, &st.Position,
 			&st.Name, &kind, &st.AgentID, &st.AgentName, &st.AccountLabel,
 			&st.PromptTemplate, &deps, &st.TimeoutSeconds, &st.MaxRetry,
-			&onError, &st.OutputArtifact, &st.CreatedAt, &st.UpdatedAt); err != nil {
+			&onError, &st.OutputArtifact, &config, &st.PosX, &st.PosY,
+			&st.RetryBackoffSeconds, &st.EscalateTo, &st.CreatedAt, &st.UpdatedAt); err != nil {
 			return nil, err
 		}
 		st.Kind = domain.WorkflowStepKind(kind)
@@ -92,6 +101,10 @@ func (s *Store) loadWorkflowSteps(ctx context.Context, workspaceID, workflowID u
 		_ = json.Unmarshal(deps, &st.DependsOn)
 		if st.DependsOn == nil {
 			st.DependsOn = []string{}
+		}
+		_ = json.Unmarshal(config, &st.Config)
+		if st.Config == nil {
+			st.Config = map[string]any{}
 		}
 		out = append(out, st)
 	}
@@ -113,14 +126,19 @@ func insertWorkflowSteps(ctx context.Context, tx pgx.Tx, w *domain.Workflow) err
 			st.OnError = domain.WorkflowOnErrorStop
 		}
 		deps, _ := json.Marshal(st.DependsOn)
+		config, _ := json.Marshal(st.Config)
+		if len(config) == 0 || string(config) == "null" {
+			config = []byte("{}")
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO workflow_steps (id, workspace_id, workflow_id, step_key, position, name,
 			    kind, agent_id, prompt_template, depends_on, timeout_seconds, max_retry,
-			    on_error, output_artifact)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+			    on_error, output_artifact, config, pos_x, pos_y, retry_backoff_seconds, escalate_to)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
 			st.ID, st.WorkspaceID, st.WorkflowID, st.StepKey, st.Position, st.Name,
 			string(st.Kind), st.AgentID, st.PromptTemplate, deps, st.TimeoutSeconds,
-			st.MaxRetry, string(st.OnError), st.OutputArtifact); err != nil {
+			st.MaxRetry, string(st.OnError), st.OutputArtifact, config, st.PosX, st.PosY,
+			st.RetryBackoffSeconds, st.EscalateTo); err != nil {
 			if isUniqueViolation(err) || isForeignKeyViolation(err) {
 				return domain.ErrConflict
 			}
@@ -335,6 +353,10 @@ func (s *Store) UpdateWorkflowTrigger(ctx context.Context, workspaceID, id uuid.
 	if tz == "" {
 		tz = "Asia/Jakarta"
 	}
+	githubEvents, _ := json.Marshal(up.GitHubEvents)
+	if len(githubEvents) == 0 || string(githubEvents) == "null" {
+		githubEvents = []byte("[]")
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE workflows
 		SET trigger_type = $3, schedule_kind = $4, schedule_time = $5,
@@ -346,11 +368,19 @@ func (s *Store) UpdateWorkflowTrigger(ctx context.Context, workspaceID, id uuid.
 		    webhook_secret_hint = CASE
 		        WHEN $3 <> 'webhook' THEN NULL
 		        WHEN $9 THEN $11 ELSE webhook_secret_hint END,
+		    github_events = CASE WHEN $3 = 'github' THEN $12::jsonb ELSE '[]'::jsonb END,
+		    github_secret_ref_id = CASE
+		        WHEN $3 <> 'github' THEN NULL
+		        WHEN $13 THEN $14 ELSE github_secret_ref_id END,
+		    github_secret_hint = CASE
+		        WHEN $3 <> 'github' THEN NULL
+		        WHEN $13 THEN $15 ELSE github_secret_hint END,
 		    updated_at = now()
 		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
 		workspaceID, id, string(up.TriggerType), up.ScheduleKind, up.ScheduleTime,
 		up.ScheduleIntervalMinutes, tz, up.NextRunAt,
-		up.SetWebhookSecret, up.WebhookSecretHash, up.WebhookSecretHint)
+		up.SetWebhookSecret, up.WebhookSecretHash, up.WebhookSecretHint,
+		githubEvents, up.SetGitHubSecret, up.GitHubSecretRefID, up.GitHubSecretHint)
 	if err != nil {
 		return err
 	}
@@ -358,6 +388,33 @@ func (s *Store) UpdateWorkflowTrigger(ctx context.Context, workspaceID, id uuid.
 		return domain.ErrNotFound
 	}
 	return nil
+}
+
+// UpdateWorkflowStepPositions persists canvas drag positions only; it
+// deliberately does not bump version or snapshot a revision.
+func (s *Store) UpdateWorkflowStepPositions(ctx context.Context, workspaceID, id uuid.UUID, positions []ports.WorkflowStepPosition) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workflows WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL)`,
+		workspaceID, id).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return domain.ErrNotFound
+	}
+	for _, pos := range positions {
+		if _, err := tx.Exec(ctx, `
+			UPDATE workflow_steps SET pos_x = $3, pos_y = $4, updated_at = now()
+			WHERE workspace_id = $1 AND workflow_id = $2 AND step_key = $5`,
+			workspaceID, id, pos.PosX, pos.PosY, pos.StepKey); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) ListDueScheduledWorkflows(ctx context.Context, now time.Time, limit int) ([]domain.Workflow, error) {
@@ -454,8 +511,10 @@ func (s *Store) loadWorkflowRunSteps(ctx context.Context, workspaceID, runID uui
 		SELECT st.id, st.workspace_id, st.workflow_run_id, st.step_key, st.position, st.name,
 		       st.kind, st.agent_id, COALESCE(a.display_name, ''), `+primaryAccountLabel+`,
 		       st.prompt_template, st.depends_on, st.timeout_seconds, st.max_retry,
-		       st.on_error, st.output_artifact, st.status, st.attempt, st.approval_id,
+		       st.on_error, st.output_artifact, st.config, st.retry_backoff_seconds,
+		       st.escalate_to, st.status, st.attempt, st.approval_id,
 		       st.task_id, st.task_run_id, st.result_summary, st.error_code,
+		       st.branch_result, st.iteration, st.next_attempt_at, st.last_backoff_seconds,
 		       st.started_at, st.finished_at, st.created_at, st.updated_at
 		FROM workflow_run_steps st
 		LEFT JOIN agents a ON a.id = st.agent_id
@@ -468,13 +527,15 @@ func (s *Store) loadWorkflowRunSteps(ctx context.Context, workspaceID, runID uui
 	out := []domain.WorkflowRunStep{}
 	for rows.Next() {
 		var st domain.WorkflowRunStep
-		var deps []byte
+		var deps, config []byte
 		var status, kind, onError string
 		if err := rows.Scan(&st.ID, &st.WorkspaceID, &st.WorkflowRunID, &st.StepKey, &st.Position,
 			&st.Name, &kind, &st.AgentID, &st.AgentName, &st.AccountLabel,
 			&st.PromptTemplate, &deps, &st.TimeoutSeconds, &st.MaxRetry,
-			&onError, &st.OutputArtifact, &status, &st.Attempt, &st.ApprovalID,
+			&onError, &st.OutputArtifact, &config, &st.RetryBackoffSeconds,
+			&st.EscalateTo, &status, &st.Attempt, &st.ApprovalID,
 			&st.TaskID, &st.TaskRunID, &st.ResultSummary, &st.ErrorCode,
+			&st.BranchResult, &st.Iteration, &st.NextAttemptAt, &st.LastBackoffSeconds,
 			&st.StartedAt, &st.FinishedAt, &st.CreatedAt, &st.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -484,6 +545,10 @@ func (s *Store) loadWorkflowRunSteps(ctx context.Context, workspaceID, runID uui
 		_ = json.Unmarshal(deps, &st.DependsOn)
 		if st.DependsOn == nil {
 			st.DependsOn = []string{}
+		}
+		_ = json.Unmarshal(config, &st.Config)
+		if st.Config == nil {
+			st.Config = map[string]any{}
 		}
 		out = append(out, st)
 	}
@@ -531,16 +596,25 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, r *domain.WorkflowRun) er
 			st.OnError = domain.WorkflowOnErrorStop
 		}
 		deps, _ := json.Marshal(st.DependsOn)
+		config, _ := json.Marshal(st.Config)
+		if len(config) == 0 || string(config) == "null" {
+			config = []byte("{}")
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO workflow_run_steps (id, workspace_id, workflow_run_id, step_key, position, name,
 			    kind, agent_id, prompt_template, depends_on, timeout_seconds, max_retry, on_error,
-			    output_artifact, status, attempt, approval_id, task_id, task_run_id, result_summary,
-			    error_code, started_at, finished_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+			    output_artifact, config, retry_backoff_seconds, escalate_to, status, attempt,
+			    approval_id, task_id, task_run_id, result_summary,
+			    error_code, branch_result, iteration, next_attempt_at, last_backoff_seconds,
+			    started_at, finished_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
 			st.ID, st.WorkspaceID, st.WorkflowRunID, st.StepKey, st.Position, st.Name,
 			string(st.Kind), st.AgentID, st.PromptTemplate, deps, st.TimeoutSeconds, st.MaxRetry,
-			string(st.OnError), st.OutputArtifact, string(st.Status), st.Attempt, st.ApprovalID,
-			st.TaskID, st.TaskRunID, st.ResultSummary, st.ErrorCode, st.StartedAt, st.FinishedAt); err != nil {
+			string(st.OnError), st.OutputArtifact, config, st.RetryBackoffSeconds, st.EscalateTo,
+			string(st.Status), st.Attempt, st.ApprovalID,
+			st.TaskID, st.TaskRunID, st.ResultSummary, st.ErrorCode,
+			st.BranchResult, st.Iteration, st.NextAttemptAt, st.LastBackoffSeconds,
+			st.StartedAt, st.FinishedAt); err != nil {
 			if isUniqueViolation(err) || isForeignKeyViolation(err) {
 				return domain.ErrConflict
 			}
@@ -645,21 +719,27 @@ func (s *Store) UpdateWorkflowRunStep(ctx context.Context, workspaceID, stepID u
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE workflow_run_steps
 		SET status = $3,
-		    task_id = CASE WHEN $10 THEN NULL ELSE COALESCE($4, task_id) END,
-		    task_run_id = CASE WHEN $10 THEN NULL ELSE COALESCE($5, task_run_id) END,
-		    approval_id = CASE WHEN $10 THEN NULL ELSE COALESCE($11, approval_id) END,
-		    attempt = COALESCE($12, attempt),
-		    result_summary = COALESCE($6, result_summary),
-		    error_code = COALESCE($7, error_code),
-		    started_at = CASE WHEN $10 THEN NULL
+		    task_id = CASE WHEN $10 OR $18 THEN NULL ELSE COALESCE($4, task_id) END,
+		    task_run_id = CASE WHEN $10 OR $18 THEN NULL ELSE COALESCE($5, task_run_id) END,
+		    approval_id = CASE WHEN $10 OR $18 THEN NULL ELSE COALESCE($11, approval_id) END,
+		    attempt = CASE WHEN $18 THEN 0 ELSE COALESCE($12, attempt) END,
+		    result_summary = CASE WHEN $18 THEN NULL ELSE COALESCE($6, result_summary) END,
+		    error_code = CASE WHEN $18 THEN NULL ELSE COALESCE($7, error_code) END,
+		    branch_result = CASE WHEN $18 THEN NULL ELSE COALESCE($13, branch_result) END,
+		    iteration = COALESCE($14, iteration),
+		    next_attempt_at = CASE WHEN $16 OR $18 THEN NULL
+		                           ELSE COALESCE($15, next_attempt_at) END,
+		    last_backoff_seconds = COALESCE($17, last_backoff_seconds),
+		    started_at = CASE WHEN $10 OR $18 THEN NULL
 		                      WHEN $8 AND started_at IS NULL THEN now() ELSE started_at END,
-		    finished_at = CASE WHEN $10 THEN NULL
+		    finished_at = CASE WHEN $10 OR $18 THEN NULL
 		                       WHEN $9 THEN now() ELSE finished_at END,
 		    updated_at = now()
 		WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, stepID, string(up.Status), up.TaskID, up.TaskRunID,
 		up.ResultSummary, up.ErrorCode, up.MarkStarted, up.MarkFinished,
-		up.ClearTask, up.ApprovalID, up.Attempt)
+		up.ClearTask, up.ApprovalID, up.Attempt, up.BranchResult, up.Iteration,
+		up.NextAttemptAt, up.ClearNextAttempt, up.LastBackoffSeconds, up.ResetForLoop)
 	if err != nil {
 		return err
 	}
@@ -714,13 +794,15 @@ func (s *Store) WorkflowRunMetrics(ctx context.Context, workspaceID, runID uuid.
 	}
 
 	invRows, err := s.pool.Query(ctx, `
-		SELECT ti.id, COALESCE(t.input->>'workflow_step_key', ''),
+		SELECT ti.id, COALESCE(wrs.step_key, t.input->>'workflow_step_key', ''),
 		       ti.tool_name, ti.status, ti.duration_ms, ti.error_code,
 		       ti.input_redacted, ti.created_at, ti.finished_at
 		FROM tool_invocations ti
-		JOIN task_runs tr ON tr.id = ti.run_id
-		JOIN tasks t ON t.id = tr.task_id
-		WHERE ti.workspace_id = $1 AND tr.workflow_run_id = $2
+		LEFT JOIN task_runs tr ON tr.id = ti.run_id
+		LEFT JOIN tasks t ON t.id = tr.task_id
+		LEFT JOIN workflow_run_steps wrs ON wrs.id = ti.workflow_run_step_id
+		WHERE ti.workspace_id = $1
+		  AND (tr.workflow_run_id = $2 OR wrs.workflow_run_id = $2)
 		ORDER BY ti.created_at ASC`, workspaceID, runID)
 	if err != nil {
 		return nil, err

@@ -26,6 +26,7 @@ const (
 	WorkflowTriggerManual   WorkflowTriggerType = "manual"
 	WorkflowTriggerSchedule WorkflowTriggerType = "schedule"
 	WorkflowTriggerWebhook  WorkflowTriggerType = "webhook"
+	WorkflowTriggerGitHub   WorkflowTriggerType = "github"
 )
 
 // WorkflowStepKind distinguishes an agent step from a human approval gate.
@@ -33,8 +34,11 @@ const (
 type WorkflowStepKind string
 
 const (
-	WorkflowStepAgent    WorkflowStepKind = "agent"
-	WorkflowStepApproval WorkflowStepKind = "approval"
+	WorkflowStepAgent     WorkflowStepKind = "agent"
+	WorkflowStepApproval  WorkflowStepKind = "approval"
+	WorkflowStepMCP       WorkflowStepKind = "mcp"
+	WorkflowStepAdapter   WorkflowStepKind = "adapter"
+	WorkflowStepCondition WorkflowStepKind = "condition"
 )
 
 // WorkflowOnError is the per-step failure policy: stop fails the run,
@@ -44,6 +48,9 @@ type WorkflowOnError string
 const (
 	WorkflowOnErrorStop     WorkflowOnError = "stop"
 	WorkflowOnErrorContinue WorkflowOnError = "continue"
+	// WorkflowOnErrorEscalate routes a terminally failed step to its
+	// escalation step instead of failing the run outright.
+	WorkflowOnErrorEscalate WorkflowOnError = "escalate"
 )
 
 // Workflow is a named, ordered multi-step agent flow in a workspace.
@@ -78,6 +85,12 @@ type Workflow struct {
 	LastTriggeredAt         *time.Time
 	WebhookSecretHash       *string
 	WebhookSecretHint       *string
+	// GitHub trigger: event filter ("issues.opened", "push", ...) and the
+	// HMAC secret envelope-encrypted in the vault (secret_references).
+	// Only the hint is displayable; the plaintext never leaves the server.
+	GitHubEvents      []string
+	GitHubSecretRefID *uuid.UUID
+	GitHubSecretHint  *string
 }
 
 // SuccessRatePercent returns succeeded/(succeeded+failed)*100, or nil
@@ -124,8 +137,21 @@ type WorkflowStep struct {
 	MaxRetry       int // extra attempts after the first failure
 	OnError        WorkflowOnError
 	OutputArtifact *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// Config carries kind-specific settings: mcp/adapter target server +
+	// tool + argument/payload templates, condition expression + loop,
+	// branch membership (branch_of/branch) for any step.
+	Config map[string]any
+	// Canvas position in the visual builder; 0,0 means auto-layout.
+	PosX float64
+	PosY float64
+	// RetryBackoffSeconds is the base delay before a retry attempt; the
+	// actual delay doubles per attempt (capped). 0 = immediate retry.
+	RetryBackoffSeconds int
+	// EscalateTo is the step key that runs when this step fails after
+	// retries with OnError=escalate.
+	EscalateTo *string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // WorkflowRunStatus is the lifecycle of one workflow execution.
@@ -150,7 +176,7 @@ type WorkflowRun struct {
 	WorkflowID    uuid.UUID
 	WorkflowName  string
 	Status        WorkflowRunStatus
-	TriggerSource string // manual | schedule | webhook | test
+	TriggerSource string // manual | schedule | webhook | test | github
 	Input         map[string]any
 	ErrorCode     *string
 	RetryOfID     *uuid.UUID
@@ -193,8 +219,19 @@ type WorkflowRunStep struct {
 	MaxRetry       int
 	OnError        WorkflowOnError
 	OutputArtifact *string
+	Config         map[string]any
+	RetryBackoffSeconds int
+	EscalateTo     *string
 	Status         WorkflowRunStepStatus
 	Attempt        int
+	// BranchResult is the evaluated outcome of a condition step.
+	BranchResult *bool
+	// Iteration counts QA-loop repeats of this step.
+	Iteration int
+	// NextAttemptAt gates a retry behind its backoff delay;
+	// LastBackoffSeconds records the delay that was applied.
+	NextAttemptAt      *time.Time
+	LastBackoffSeconds int
 	ApprovalID     *uuid.UUID
 	TaskID         *uuid.UUID
 	TaskRunID      *uuid.UUID

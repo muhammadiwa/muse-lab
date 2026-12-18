@@ -17,6 +17,10 @@ type OpsUseCase struct {
 	accounts  *AccountUseCase
 	runtime   *RuntimeUseCase
 	audit     *AuditService
+	// vault/secrets store the GitHub trigger HMAC secret envelope-
+	// encrypted (same pattern as MCP server credentials).
+	vault   ports.Vault
+	secrets ports.SecretRepository
 	log       *slog.Logger
 	vapidPub  string
 	vapidPriv string
@@ -35,6 +39,13 @@ func NewOpsUseCase(
 	log *slog.Logger,
 ) *OpsUseCase {
 	return &OpsUseCase{store: store, agents: agents, accounts: accounts, runtime: runtime, audit: audit, log: log}
+}
+
+// SetSecretVault wires the envelope vault used for GitHub trigger
+// secrets. Without it the GitHub trigger cannot be enabled.
+func (u *OpsUseCase) SetSecretVault(vault ports.Vault, secrets ports.SecretRepository) {
+	u.vault = vault
+	u.secrets = secrets
 }
 
 // SetVAPIDKeys wires optional Web Push credentials. Without them push

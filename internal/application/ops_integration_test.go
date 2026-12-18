@@ -61,6 +61,7 @@ func setupOps(t *testing.T) *opsHarness {
 	runtimeSvc := NewRuntimeUseCase(store, agentsSvc, store, store, store, audit, log)
 	runtimeSvc.SetSecretVault(v, store)
 	ops := NewOpsUseCase(store, agentsSvc, accountsSvc, runtimeSvc, audit, log)
+	ops.SetSecretVault(v, store)
 	runtimeSvc.SetNotifier(ops)
 	accountsSvc.SetNotifier(ops)
 

@@ -205,7 +205,10 @@ type ToolInvocation struct {
 	ErrorCode      *string
 	Violation      bool
 	ApprovalID     *uuid.UUID
-	TraceID        uuid.UUID
+	// WorkflowRunStepID links invocations made by workflow MCP/adapter
+	// nodes (no agent task run) to their run step.
+	WorkflowRunStepID *uuid.UUID
+	TraceID           uuid.UUID
 	CreatedAt      time.Time
 	FinishedAt     *time.Time
 }
