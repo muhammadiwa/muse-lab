@@ -6,6 +6,7 @@ import {
   Sparkles, ListTodo, Stamp, DatabaseBackup, Home, LayoutGrid,
 } from "lucide-react";
 import { CountBadge, MobileSheet } from "./mobile";
+import { CommandPalette } from "./CommandPalette";
 import { useSession } from "../lib/session";
 import { clearTokens } from "../lib/auth";
 import { api, type AppNotification } from "../lib/api";
@@ -82,7 +83,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, workspace } = useSession();
   const navigate = useNavigate();
   const location = useLocation();
-  const [search, setSearch] = useState("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -90,7 +91,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
 
@@ -112,6 +112,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => clearInterval(t);
   }, [workspace, location.pathname]);
 
+  // Real ⌘K conversation search (M8-A).
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   useEffect(() => {
     function onClickOutside(e: MouseEvent) {
       if (bellRef.current && !bellRef.current.contains(e.target as Node)) setBellOpen(false);
@@ -128,13 +140,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  function searchSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const q = search.trim();
-    const target = location.pathname === "/accounts" ? "/accounts" : "/agents";
-    navigate(q ? `${target}?q=${encodeURIComponent(q)}` : target);
-  }
-
   async function logout() {
     // Server-side logout: revoke access+refresh tokens and clear the
     // HttpOnly refresh cookie, then drop the local access token.
@@ -147,8 +152,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     navigate("/login");
   }
 
-  const searchPlaceholder =
-    location.pathname === "/accounts" ? "Cari akun Muse atau email…" : "Cari agent, akun, room…";
+  const searchPlaceholder = "Cari percakapan, task, workflow…";
 
   // A room conversation is a full-screen chat on mobile: it carries its
   // own header (back to the room list) and sticky composer, so the shell
@@ -163,7 +167,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setMoreOpen(false);
     setAccountOpen(false);
-    setMobileSearchOpen(false);
   }, [location.pathname]);
 
   return (
@@ -245,6 +248,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           ))}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-haspopup="dialog"
+              title="Cari Percakapan"
+              aria-label="Cari Percakapan"
+              className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 lg:justify-start"
+            >
+              <Search className="h-5 w-5 shrink-0 lg:h-4 lg:w-4" />
+              <span className="hidden lg:inline">Cari Percakapan</span>
+              <kbd className="ml-auto hidden shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] text-text-muted lg:block">⌘K</kbd>
+            </button>
+          </div>
         </nav>
 
       </aside>
@@ -274,9 +291,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span className="ml-auto flex items-center">
                 <button
                   type="button"
-                  aria-label="Cari"
-                  aria-expanded={mobileSearchOpen}
-                  onClick={() => setMobileSearchOpen((v) => !v)}
+                  aria-label="Cari percakapan"
+                  aria-haspopup="dialog"
+                  onClick={() => setPaletteOpen(true)}
                   className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
                 >
                   <Search className="h-5 w-5" />
@@ -303,21 +320,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </button>
               </span>
             </div>
-            {mobileSearchOpen && (
-              <form onSubmit={searchSubmit} className="px-4 pb-3">
-                <label className="flex min-h-[44px] items-center gap-2 rounded-full border border-border bg-surface-muted px-3.5">
-                  <Search className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
-                  <input
-                    autoFocus
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder={searchPlaceholder}
-                    aria-label="Cari agent, akun, atau room"
-                    className="w-full bg-transparent text-[14px] text-text placeholder:text-text-muted focus:outline-none"
-                  />
-                </label>
-              </form>
-            )}
           </header>
         )}
 
@@ -327,16 +329,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <ChevronRight className="h-3 w-3" />
             <span className="font-bold text-text">{(workspace?.name ?? "").toUpperCase()}</span>
           </p>
-          <form onSubmit={searchSubmit} className="ml-auto flex w-full max-w-sm items-center gap-2 rounded-full border border-border bg-surface-muted px-3.5 py-2">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-haspopup="dialog"
+            aria-label="Cari percakapan (⌘K)"
+            className="ml-auto flex w-full max-w-sm cursor-pointer items-center gap-2 rounded-full border border-border bg-surface-muted px-3.5 py-2 text-left transition-colors hover:border-brand-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+          >
             <Search className="h-4 w-4 shrink-0 text-text-muted" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={searchPlaceholder}
-              className="w-full bg-transparent text-[13px] text-text placeholder:text-text-muted focus:outline-none"
-            />
+            <span className="w-full truncate text-[13px] text-text-muted">{searchPlaceholder}</span>
             <kbd className="hidden shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] text-text-muted sm:block">⌘K</kbd>
-          </form>
+          </button>
           <div className="relative" ref={bellRef}>
             <button type="button" aria-label="Notifikasi" onClick={() => setBellOpen((v) => !v)} className="relative cursor-pointer rounded-lg border border-border p-2 text-text-muted hover:bg-surface-muted">
               <Bell className="h-4 w-4" />
@@ -481,6 +484,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <MobileSheet open={moreOpen} title="Semua Menu" onClose={() => setMoreOpen(false)}>
           <div className="grid grid-cols-3 gap-2 pb-2">
+            <button
+              type="button"
+              onClick={() => { setMoreOpen(false); setPaletteOpen(true); }}
+              aria-haspopup="dialog"
+              className="relative flex min-h-[76px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-3 text-center text-[12px] font-semibold text-text transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+            >
+              <Search className="h-6 w-6" aria-hidden="true" />
+              Cari Percakapan
+            </button>
             {MOBILE_MORE.map((item) => {
               const badge = item.badge === "approvals" ? pendingApprovals : item.badge === "unread" ? unread : 0;
               const active = item.end
@@ -543,6 +555,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </MobileSheet>
       </div>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
   );
 }

@@ -140,6 +140,10 @@ export function Dashboard() {
   }, [workspace]);
 
   const quotaByLabel = new Map((data?.accounts ?? []).map((a) => [a.label, a.quota?.percent_used ?? 0]));
+  const accountsAttention = (data?.accounts ?? []).filter((a) =>
+    a.connection_status === "degraded" || a.connection_status === "reconnect_required" ||
+    (a.cooldown_until != null && new Date(a.cooldown_until).getTime() > Date.now()),
+  ).length;
 
   const dailyRuns = (analytics?.runs.daily ?? []).map((d) => d.succeeded + d.failed + d.other);
   const wfRuns7d = analytics
@@ -154,7 +158,7 @@ export function Dashboard() {
   const kpis = data
     ? [
         { icon: Users, chip: "bg-brand-100 text-brand-800", value: String(data.counts.active_agents), label: "Agent Aktif", trend: `dari ${data.counts.total_agents} agent`, trendColor: "text-brand-800", spark: null as number[] | null },
-        { icon: UserRound, chip: "bg-warning/15 text-warning", value: String(data.counts.connected_accounts), label: "Akun Muse", trend: `${data.counts.healthy_accounts} sehat`, trendColor: "text-warning", spark: null as number[] | null },
+        { icon: UserRound, chip: "bg-warning/15 text-warning", value: String(data.counts.connected_accounts), label: "Akun Muse", trend: `${data.counts.healthy_accounts} sehat${accountsAttention > 0 ? ` · ${accountsAttention} perlu perhatian` : ""}`, trendColor: "text-warning", spark: null as number[] | null },
         { icon: Layers, chip: "bg-brand-100 text-brand-800", value: analytics ? String(analytics.runs.tasks_total) : "—", label: "Total Task (7 hari)", trend: analytics ? `${analytics.runs.total} run · sukses ${analytics.runs.success_rate_percent != null ? `${Math.round(analytics.runs.success_rate_percent)}%` : "—"}` : "memuat…", trendColor: "text-brand-800", spark: dailyRuns as number[] | null },
         { icon: Share2, chip: "bg-[#EDE9FE] text-[#7C3AED]", value: analytics ? String(analytics.rooms.total) : "—", label: "Agent Room", trend: analytics ? `${analytics.rooms.messages} pesan (7 hari)` : "memuat…", trendColor: "text-[#7C3AED]", spark: null as number[] | null },
       ]

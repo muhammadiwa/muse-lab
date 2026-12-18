@@ -203,6 +203,10 @@ export interface Account {
   email?: string;
   connection_status: string;
   health_checked_at?: string;
+  next_check_at?: string;
+  cooldown_until?: string;
+  consecutive_failures?: number;
+  last_health_error?: string;
   quota?: QuotaSnapshot;
   last_error?: string;
   masked_hint?: string;
@@ -971,6 +975,8 @@ export interface WorkspaceSettings {
   multi_account_strategy: string; mcp_destructive_approval: boolean;
   quota_alert_enabled: boolean; quota_alert_threshold: number;
   notification_retention_days: number;
+  health_check_light_seconds: number; health_check_full_seconds: number;
+  failover_max_accounts: number;
   profile?: { id: string; email: string; display_name: string; last_login_at?: string; created_at: string };
   status?: {
     accounts_total: number; accounts_connected: number;
@@ -980,4 +986,49 @@ export interface WorkspaceSettings {
   };
   push?: { configured: boolean; vapid_configured: boolean; sending_active: boolean; subscription_count: number };
   token_masking?: { enabled: boolean; locked: boolean };
+}
+
+
+// downloadFile fetches an authenticated file (Markdown export) and saves
+// it via a temporary anchor, honoring the server filename.
+export async function downloadFile(path: string, fallbackName: string): Promise<void> {
+  const res = await authedFetch(path);
+  if (!res.ok) throw await toApiError(res);
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="([^"]+)"/);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = match?.[1] ?? fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// --- Conversation search (M8-A) ---
+
+export interface SearchHit {
+  type: "message" | "run" | "task" | "workflow";
+  id: string;
+  title: string;
+  snippet: string;
+  score: number;
+  created_at: string;
+  room_id?: string;
+  room_name?: string;
+  task_id?: string;
+  task_title?: string;
+  message_id?: string;
+  agent_name?: string;
+  workflow_id?: string;
+  workflow_run_id?: string;
+  status?: string;
+  deep_link: string;
+}
+
+export interface SearchResponse {
+  results: SearchHit[];
+  next_cursor: string;
 }

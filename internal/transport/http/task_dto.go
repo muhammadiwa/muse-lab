@@ -51,6 +51,7 @@ type runResponse struct {
 	TaskID         uuid.UUID        `json:"task_id"`
 	AgentID        uuid.UUID        `json:"agent_id"`
 	AgentVersionID uuid.UUID        `json:"agent_version_id"`
+	AccountID      *uuid.UUID       `json:"account_id,omitempty"`
 	RunNo          int              `json:"run_no"`
 	Status         domain.RunStatus `json:"status"`
 	Attempt        int              `json:"attempt"`
@@ -66,7 +67,7 @@ type runResponse struct {
 
 func toRunResponse(r *domain.TaskRun) runResponse {
 	return runResponse{
-		ID: r.ID, TaskID: r.TaskID, AgentID: r.AgentID, AgentVersionID: r.AgentVersionID,
+		ID: r.ID, TaskID: r.TaskID, AgentID: r.AgentID, AgentVersionID: r.AgentVersionID, AccountID: r.AccountID,
 		RunNo: r.RunNo, Status: r.Status, Attempt: r.Attempt, TraceID: r.TraceID,
 		ResultSummary: r.ResultSummary, ErrorCode: r.ErrorCode, Usage: r.Usage,
 		InputSnapshot: r.InputSnapshot, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,

@@ -38,6 +38,9 @@ interface Form {
   quotaAlertEnabled: boolean;
   quotaAlertThreshold: string;
   retentionDays: string;
+  healthLightSeconds: string;
+  healthFullSeconds: string;
+  failoverMaxAccounts: string;
 }
 
 export function Settings() {
@@ -92,6 +95,9 @@ export function Settings() {
         quotaAlertEnabled: settings.quota_alert_enabled,
         quotaAlertThreshold: String(settings.quota_alert_threshold),
         retentionDays: String(settings.notification_retention_days),
+        healthLightSeconds: String(settings.health_check_light_seconds ?? 300),
+        healthFullSeconds: String(settings.health_check_full_seconds ?? 3600),
+        failoverMaxAccounts: String(settings.failover_max_accounts ?? 2),
       });
       setDisplayName(settings.profile?.display_name ?? "");
       api.get<{ enabled: boolean; pending: boolean; recovery_codes_left: number }>("/me/mfa")
@@ -124,6 +130,9 @@ export function Settings() {
         quota_alert_enabled: form.quotaAlertEnabled,
         quota_alert_threshold: Number(form.quotaAlertThreshold),
         notification_retention_days: Number(form.retentionDays),
+        health_check_light_seconds: Number(form.healthLightSeconds),
+        health_check_full_seconds: Number(form.healthFullSeconds),
+        failover_max_accounts: Number(form.failoverMaxAccounts),
       });
       setNotice("Pengaturan tersimpan dan langsung berlaku.");
       formDirty.current = false;
@@ -438,6 +447,34 @@ export function Settings() {
                 </div>
                 {policyRows}
               </Card>
+              <Card>
+                <h2 className="mb-1 text-[16px] font-bold text-text">Health-Check Berkala &amp; Failover</h2>
+                <p className="mb-3 text-[13px] text-text-muted">
+                  Akun dicek berkala: cek ringan (sesi saja) sering, cek penuh (kuota + profil) jarang.
+                  Kegagalan transient membuat akun degraded + cooldown; sesi mati menjadi reconnect required.
+                  Run yang akunnya gagal sebelum teks keluar berpindah ke akun terikat lain, maksimal sejumlah cap di bawah.
+                </p>
+                <div className="grid max-w-2xl gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="set-health-light" className={labelCls}>Cek ringan (detik)</label>
+                    <input id="set-health-light" type="number" min={10} max={86400} className={selectCls}
+                      value={form.healthLightSeconds}
+                      onChange={(e) => updateForm({ healthLightSeconds: e.target.value })} />
+                  </div>
+                  <div>
+                    <label htmlFor="set-health-full" className={labelCls}>Cek penuh (detik)</label>
+                    <input id="set-health-full" type="number" min={60} max={604800} className={selectCls}
+                      value={form.healthFullSeconds}
+                      onChange={(e) => updateForm({ healthFullSeconds: e.target.value })} />
+                  </div>
+                  <div>
+                    <label htmlFor="set-failover-cap" className={labelCls}>Maks akun per run</label>
+                    <input id="set-failover-cap" type="number" min={1} max={5} className={selectCls}
+                      value={form.failoverMaxAccounts}
+                      onChange={(e) => updateForm({ failoverMaxAccounts: e.target.value })} />
+                  </div>
+                </div>
+              </Card>
               <Card className="!p-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-5 pb-2 pt-4">
                   <h2 className="text-[16px] font-bold text-text">Akun Muse Terhubung</h2>
@@ -527,6 +564,34 @@ export function Settings() {
               <Card>
                 <h2 className="text-[16px] font-bold text-text">Kebijakan MCP</h2>
                 {policyRows}
+              </Card>
+              <Card>
+                <h2 className="mb-1 text-[16px] font-bold text-text">Health-Check Berkala &amp; Failover</h2>
+                <p className="mb-3 text-[13px] text-text-muted">
+                  Akun dicek berkala: cek ringan (sesi saja) sering, cek penuh (kuota + profil) jarang.
+                  Kegagalan transient membuat akun degraded + cooldown; sesi mati menjadi reconnect required.
+                  Run yang akunnya gagal sebelum teks keluar berpindah ke akun terikat lain, maksimal sejumlah cap di bawah.
+                </p>
+                <div className="grid max-w-2xl gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="set-health-light" className={labelCls}>Cek ringan (detik)</label>
+                    <input id="set-health-light" type="number" min={10} max={86400} className={selectCls}
+                      value={form.healthLightSeconds}
+                      onChange={(e) => updateForm({ healthLightSeconds: e.target.value })} />
+                  </div>
+                  <div>
+                    <label htmlFor="set-health-full" className={labelCls}>Cek penuh (detik)</label>
+                    <input id="set-health-full" type="number" min={60} max={604800} className={selectCls}
+                      value={form.healthFullSeconds}
+                      onChange={(e) => updateForm({ healthFullSeconds: e.target.value })} />
+                  </div>
+                  <div>
+                    <label htmlFor="set-failover-cap" className={labelCls}>Maks akun per run</label>
+                    <input id="set-failover-cap" type="number" min={1} max={5} className={selectCls}
+                      value={form.failoverMaxAccounts}
+                      onChange={(e) => updateForm({ failoverMaxAccounts: e.target.value })} />
+                  </div>
+                </div>
               </Card>
               <Card className="!p-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-5 pb-2 pt-4">

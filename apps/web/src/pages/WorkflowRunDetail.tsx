@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, RotateCcw, ShieldCheck, Square, Zap } from "lucide-react";
-import { api, type WorkflowRun, type WorkflowRunStep } from "../lib/api";
+import { ArrowLeft, Download, RotateCcw, ShieldCheck, Square, Zap } from "lucide-react";
+import { api, downloadFile, type WorkflowRun, type WorkflowRunStep } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, StatusPill } from "../components/ui";
 import { fmtDateTime, fmtDurationMs, fmtStepDuration, runDurationMs } from "./workflowShared";
@@ -170,6 +170,13 @@ export function WorkflowRunDetail() {
                 <Square className="h-4 w-4" /> Batalkan
               </Button>
             )}
+            <Button
+              variant="secondary"
+              onClick={() => void downloadFile(`/workflow-runs/${run.id}/export?format=md`, "workflow-run.md")
+                .catch((err) => setError(err instanceof Error ? err.message : "Ekspor gagal"))}
+            >
+              <Download className="h-4 w-4" /> Ekspor Markdown
+            </Button>
             <Button loading={busy} onClick={() => void retry()} disabled={!TERMINAL.has(run.status)}>
               <RotateCcw className="h-4 w-4" /> Retry Execution
             </Button>

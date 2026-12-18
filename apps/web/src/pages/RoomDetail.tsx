@@ -1,9 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { ArrowLeft, AtSign, BookOpen, Command, Copy, Download, FileText, MessagesSquare, Paperclip, Pin, Plus, RotateCcw, Search, Send, Settings as SettingsIcon, SlidersHorizontal, UserPlus, Users, X } from "lucide-react";
 import {
-  api, type Agent, type ApprovalRow, type Orchestration, type OrchestrationChild, type PaginationMeta, type RelayResult,
+  api, downloadFile, type Agent, type ApprovalRow, type Orchestration, type OrchestrationChild, type PaginationMeta, type RelayResult,
   type Room, type RoomAttachment, type RoomFileUpload, type RoomMessage, type RoomSharedSkill, type RunEventRow,
 } from "../lib/api";
 import { useSession } from "../lib/session";
@@ -240,6 +240,11 @@ export function RoomDetail({
 } = {}) {
   const params = useParams<{ roomId?: string }>();
   const roomId = roomIdProp ?? params.roomId;
+  const [searchParams] = useSearchParams();
+  // Deep-link anchor from conversation search (M8-A): ?message=<id>
+  const anchorMessageId = searchParams.get("message");
+  const [exportBusy, setExportBusy] = useState(false);
+  const anchorDoneRef = useRef<string>("");
   const { workspace, user } = useSession();
   const navigate = useNavigate();
 
@@ -421,6 +426,40 @@ export function RoomDetail({
       setLoadingOlder(false);
     }
   }
+
+
+  async function exportRoom() {
+    if (!roomId || exportBusy) return;
+    setExportBusy(true);
+    try {
+      await downloadFile(`/rooms/${roomId}/export?format=md`, "room-percakapan.md");
+      setNotice("Ekspor Markdown diunduh.");
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Ekspor gagal");
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  // Search deep-link: load older pages until the anchored message is in
+  // the timeline, then scroll to it and highlight it.
+  useEffect(() => {
+    if (!anchorMessageId || chatLoading || anchorDoneRef.current === anchorMessageId) return;
+    if (messages.some((m) => m.id === anchorMessageId)) {
+      anchorDoneRef.current = anchorMessageId;
+      forceScroll.current = false;
+      requestAnimationFrame(() => {
+        document.getElementById(`message-${anchorMessageId}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    } else if (hasOlder && !loadingOlder) {
+      void loadOlder();
+    } else if (!hasOlder && messages.length > 0) {
+      anchorDoneRef.current = anchorMessageId;
+      setNotice("Pesan hasil pencarian tidak ditemukan di room ini.");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchorMessageId, chatLoading, messages, hasOlder, loadingOlder]);
 
   // Poll for new messages from the last cursor while the chat tab is open.
   useEffect(() => {
@@ -1024,6 +1063,9 @@ export function RoomDetail({
               <Button variant="secondary" className="w-full" disabled={archived} onClick={() => { setInfoOpen(false); setSettingsOpen(true); }}>
                 <SettingsIcon className="h-4 w-4" /> Pengaturan Room
               </Button>
+              <Button variant="secondary" className="w-full" disabled={exportBusy} onClick={() => void exportRoom()}>
+                <Download className="h-4 w-4" /> {exportBusy ? "Mengekspor…" : "Ekspor Markdown"}
+              </Button>
             </div>
 
   </>);
@@ -1190,6 +1232,16 @@ export function RoomDetail({
                   )}
                   <button
                     type="button"
+                    aria-label="Ekspor percakapan Markdown"
+                    title="Ekspor percakapan Markdown"
+                    disabled={exportBusy}
+                    onClick={() => void exportRoom()}
+                    className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-md border border-border text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50 md:h-auto md:w-auto md:p-2"
+                  >
+                    <Download className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
                     aria-expanded={infoOpen}
                     onClick={() => setInfoOpen((v) => !v)}
                     className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 text-[12px] font-semibold text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-2 xl:hidden"
@@ -1277,6 +1329,10 @@ export function RoomDetail({
                                   <span className="h-px flex-1 bg-border" />
                                 </div>
                               )}
+                              <div
+                                id={`message-${m.id}`}
+                                className={anchorMessageId === m.id ? "rounded-xl ring-2 ring-brand-700/60 ring-offset-2" : undefined}
+                              >
                               <MessageBubble
                                 message={m}
                                 senderLabel={senderLabel(m)}
@@ -1302,6 +1358,7 @@ export function RoomDetail({
                                 onRetryTask={taskId && !archived ? () => void retryFailedRuns(taskId) : undefined}
                                 onOrchestration={taskId ? (tid) => setOrchestrationTaskId(tid) : undefined}
                               />
+                              </div>
                             </Fragment>
                           );
                         })

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ListTodo, Play, Plus, RotateCcw, Search, Square } from "lucide-react";
+import { Download, ListTodo, Play, Plus, RotateCcw, Search, Square } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import {
-  api, type Agent, type AgentTaskEntry, type RunEventRow, type Task, type TaskRun,
+  api, downloadFile, type Agent, type AgentTaskEntry, type RunEventRow, type Task, type TaskRun,
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, HeroBand, Input, Modal, Pagination, StatusPill } from "../components/ui";
@@ -21,6 +22,8 @@ function fmtDate(iso?: string): string {
 
 export function Tasks() {
   const { workspace } = useSession();
+  const [searchParams] = useSearchParams();
+  const deepLinkTaskId = searchParams.get("task");
   const [agents, setAgents] = useState<Agent[]>([]);
   const [rows, setRows] = useState<TaskRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,6 +66,20 @@ export function Tasks() {
   }, [workspace]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // Search deep-link (M8-A): /tasks?task=<id> opens that task's detail.
+  useEffect(() => {
+    if (!deepLinkTaskId || loading) return;
+    const row = rows.find((r) => r.id === deepLinkTaskId);
+    if (row && detail?.id !== row.id) {
+      setDetail(row);
+      setTask(null);
+      setRuns([]);
+      setEvents({});
+      void loadDetail(row);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deepLinkTaskId, loading, rows]);
   useEffect(() => { setPage(1); }, [status, query]);
 
   const statuses = useMemo(() => [...new Set(rows.map((r) => r.status))].sort(), [rows]);
@@ -295,9 +312,18 @@ export function Tasks() {
               {task?.completed_at && <span>· selesai {fmtDate(task.completed_at)}</span>}
             </div>
             {task?.description && <p className="text-sm text-text-muted">{task.description}</p>}
-            <Button variant="secondary" onClick={() => void runAction(() => api.post(`/tasks/${detail.id}/run`, {}))}>
-              <Play className="h-4 w-4" /> Jalankan Lagi
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => void runAction(() => api.post(`/tasks/${detail.id}/run`, {}))}>
+                <Play className="h-4 w-4" /> Jalankan Lagi
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => void downloadFile(`/tasks/${detail.id}/export?format=md`, "task-percakapan.md")
+                  .catch((err) => setActionError(err instanceof Error ? err.message : "Ekspor gagal"))}
+              >
+                <Download className="h-4 w-4" /> Ekspor Markdown
+              </Button>
+            </div>
 
             <h3 className="pt-1 text-[13px] font-bold uppercase tracking-wide text-text-muted">Riwayat Run</h3>
             {detailLoading ? (
@@ -345,9 +371,16 @@ export function Tasks() {
                       ) : (
                         <ol className="mt-2 space-y-1 border-t border-border pt-2">
                           {events[run.id].map((ev) => (
-                            <li key={ev.sequence_no} className="flex gap-2 text-[12px]">
+                            <li key={ev.sequence_no} className="flex flex-wrap gap-2 text-[12px]">
                               <span className="font-mono text-text-muted">#{ev.sequence_no}</span>
-                              <span className="font-mono font-semibold text-text">{ev.event_type}</span>
+                              {ev.event_type === "account_failover" ? (
+                                <span className="font-semibold text-warning">
+                                  Failover akun: {String(ev.payload.from_label ?? "")} → {String(ev.payload.to_label ?? "")}
+                                  {" "}({String(ev.payload.reason ?? "")})
+                                </span>
+                              ) : (
+                                <span className="font-mono font-semibold text-text">{ev.event_type}</span>
+                              )}
                               <span className="text-text-muted">{fmtDate(ev.created_at)}</span>
                             </li>
                           ))}
