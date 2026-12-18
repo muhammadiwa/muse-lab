@@ -53,3 +53,10 @@
 **Decision:** domain menyimpan reference, bukan secret; backend vault adapter dapat diganti.  
 **Reason:** rotasi key dan deployment self-host/cloud berbeda.  
 **Trade-off:** menambah komponen dan operational setup.
+
+## ADR-010: Failover antar akun terikat milik sendiri (M8-B)
+**Status:** Accepted (18 Desember 2026)
+**Decision:** run yang akunnya gagal permanen (auth), kuota habis, atau retry transient habis boleh berpindah ke akun lain yang sudah terikat (binding) ke agent yang sama, maksimal `failover_max_accounts` akun per run (default 2), dan hanya sebelum teks apa pun ter-emit ke pengguna. Sesudah teks keluar, run gagal jujur. Setiap pergantian tercatat di `run_events` (`account_failover`) + audit dan terlihat di UI. Akun yang gagal ditandai degraded+cooldown (transient), reconnect_required (auth), atau cooldown kuota.
+**Reason:** sesi mati/kuota habis pada satu akun tidak boleh menggagalkan run bila akun cadangan milik pemilik yang sama sehat; health-check berkala + cooldown membuat selector menghindari akun bermasalah sebelum run gagal.
+**Supersedes:** stance lama di `retry_policy.go` ("without any account or IP rotation") untuk retry transient — retry tetap akun yang sama dulu, failover hanya sesudah retry habis. ADR-007 tidak berubah: ini bukan rotasi IP/proxy untuk evasion ban/rate-limit; tidak ada pool, tidak ada penyamaran, akun yang dipakai adalah akun terikat yang terlihat pemilik.
+**Trade-off:** prompt yang memang gagal bisa mengonsumsi percobaan di akun cadangan; dibatasi cap akun per run dan larangan failover sesudah teks.

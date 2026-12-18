@@ -199,7 +199,8 @@ func (s *Store) ArchiveAccount(ctx context.Context, workspaceID, id uuid.UUID) e
 const accountSelect = `
 	SELECT id, workspace_id, provider_key, label, external_subject_hash, display_identity,
 	       secret_ref_id, connection_status, health_checked_at, last_error_code, last_error_at,
-	       quota_snapshot, created_by, archived_at, created_at, updated_at, email
+	       quota_snapshot, created_by, archived_at, created_at, updated_at, email,
+	       next_check_at, cooldown_until, consecutive_failures, last_health_error
 	FROM muse_accounts`
 
 func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
@@ -208,7 +209,8 @@ func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
 	var quota []byte
 	err := row.Scan(&a.ID, &a.WorkspaceID, &a.ProviderKey, &a.Label, &a.ExternalSubjectHash,
 		&a.DisplayIdentity, &a.SecretRefID, &status, &a.HealthCheckedAt, &a.LastErrorCode,
-		&a.LastErrorAt, &quota, &a.CreatedBy, &a.ArchivedAt, &a.CreatedAt, &a.UpdatedAt, &a.Email)
+		&a.LastErrorAt, &quota, &a.CreatedBy, &a.ArchivedAt, &a.CreatedAt, &a.UpdatedAt, &a.Email,
+		&a.NextCheckAt, &a.CooldownUntil, &a.ConsecutiveFailures, &a.LastHealthError)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -220,6 +222,72 @@ func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
 		_ = json.Unmarshal(quota, &a.QuotaSnapshot)
 	}
 	return &a, nil
+}
+
+// --- M8-B health scheduler ---
+
+func (s *Store) ListAccountsDueForHealthCheck(ctx context.Context, now time.Time, limit int) ([]domain.MuseAccount, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx, accountSelect+`
+		WHERE archived_at IS NULL
+		  AND connection_status IN ('connected','degraded','reconnect_required')
+		  AND (next_check_at IS NULL OR next_check_at <= $1)
+		ORDER BY next_check_at ASC NULLS FIRST, created_at ASC
+		LIMIT $2`, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.MuseAccount
+	for rows.Next() {
+		a, err := scanAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ClaimAccountHealthCheck(ctx context.Context, workspaceID, id uuid.UUID, claimedUntil time.Time) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE muse_accounts
+		SET next_check_at = $3, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL
+		  AND connection_status IN ('connected','degraded','reconnect_required')
+		  AND (next_check_at IS NULL OR next_check_at <= now())`,
+		workspaceID, id, claimedUntil)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (s *Store) UpdateAccountHealth(ctx context.Context, workspaceID, id uuid.UUID, up ports.AccountHealthUpdate) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE muse_accounts
+		SET connection_status = $3,
+		    last_error_code = $4::text,
+		    last_error_at = CASE WHEN $4::text IS NULL THEN last_error_at ELSE now() END,
+		    quota_snapshot = COALESCE($5, quota_snapshot),
+		    health_checked_at = now(),
+		    next_check_at = $6,
+		    cooldown_until = $7,
+		    consecutive_failures = $8,
+		    last_health_error = $9::text,
+		    updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		workspaceID, id, string(up.Status), up.ErrorCode, up.Quota,
+		up.NextCheckAt, up.CooldownUntil, up.ConsecutiveFailures, up.LastHealthError)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
 }
 
 var _ ports.AccountRepository = (*Store)(nil)

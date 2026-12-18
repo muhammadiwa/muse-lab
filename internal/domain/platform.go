@@ -24,6 +24,11 @@ type WorkspaceSettings struct {
 	QuotaAlertEnabled         bool
 	QuotaAlertThreshold       int // percent 1..100
 	NotificationRetentionDays int
+	// M8-B: periodic account health-check intervals (seconds) and the
+	// per-run failover account cap.
+	HealthCheckLightSeconds int // auth-only check, frequent
+	HealthCheckFullSeconds  int // quota+profile check, rare
+	FailoverMaxAccounts     int // total accounts one run may try
 }
 
 // DefaultWorkspaceSettings returns the defaults applied when a key has
@@ -38,6 +43,9 @@ func DefaultWorkspaceSettings() WorkspaceSettings {
 		QuotaAlertEnabled:         true,
 		QuotaAlertThreshold:       80,
 		NotificationRetentionDays: 90,
+		HealthCheckLightSeconds:   300,
+		HealthCheckFullSeconds:    3600,
+		FailoverMaxAccounts:       2,
 	}
 }
 
@@ -69,6 +77,15 @@ func SettingsFromWorkspace(w *Workspace) WorkspaceSettings {
 	if v, ok := m["notification_retention_days"].(float64); ok && v >= 1 && v <= 3650 {
 		s.NotificationRetentionDays = int(v)
 	}
+	if v, ok := m["health_check_light_seconds"].(float64); ok && v >= 10 && v <= 86400 {
+		s.HealthCheckLightSeconds = int(v)
+	}
+	if v, ok := m["health_check_full_seconds"].(float64); ok && v >= 60 && v <= 604800 {
+		s.HealthCheckFullSeconds = int(v)
+	}
+	if v, ok := m["failover_max_accounts"].(float64); ok && v >= 1 && v <= 5 {
+		s.FailoverMaxAccounts = int(v)
+	}
 	return s
 }
 
@@ -80,6 +97,9 @@ func (s WorkspaceSettings) SettingsMap() map[string]any {
 		"quota_alert_enabled":         s.QuotaAlertEnabled,
 		"quota_alert_threshold":       s.QuotaAlertThreshold,
 		"notification_retention_days": s.NotificationRetentionDays,
+		"health_check_light_seconds":  s.HealthCheckLightSeconds,
+		"health_check_full_seconds":   s.HealthCheckFullSeconds,
+		"failover_max_accounts":       s.FailoverMaxAccounts,
 	}
 }
 

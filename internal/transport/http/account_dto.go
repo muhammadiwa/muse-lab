@@ -24,6 +24,10 @@ type accountResponse struct {
 	Email            *string         `json:"email,omitempty"`
 	ConnectionStatus string          `json:"connection_status"`
 	HealthCheckedAt  *string         `json:"health_checked_at,omitempty"`
+	NextCheckAt      *string         `json:"next_check_at,omitempty"`
+	CooldownUntil    *string         `json:"cooldown_until,omitempty"`
+	ConsecutiveFails int             `json:"consecutive_failures"`
+	LastHealthError  *string         `json:"last_health_error,omitempty"`
 	Quota            map[string]any  `json:"quota,omitempty"`
 	LastError        *string         `json:"last_error,omitempty"`
 	MaskedHint       *string         `json:"masked_hint,omitempty"`
@@ -58,5 +62,15 @@ func toAccountResponse(a *domain.MuseAccount) accountResponse {
 		v := a.HealthCheckedAt.UTC().Format(time.RFC3339)
 		resp.HealthCheckedAt = &v
 	}
+	if a.NextCheckAt != nil {
+		v := a.NextCheckAt.UTC().Format(time.RFC3339)
+		resp.NextCheckAt = &v
+	}
+	if a.CooldownUntil != nil {
+		v := a.CooldownUntil.UTC().Format(time.RFC3339)
+		resp.CooldownUntil = &v
+	}
+	resp.ConsecutiveFails = a.ConsecutiveFailures
+	resp.LastHealthError = a.LastHealthError
 	return resp
 }

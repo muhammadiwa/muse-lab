@@ -70,6 +70,10 @@ type RuntimeRepository interface {
 	ListAgentRunEventsPaged(ctx context.Context, workspaceID, agentID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.RunEvent], error)
 	AgentRunMetrics(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.AgentRunMetrics, error)
 
+	// SetRunAccount records the account actually executing the run (M8-B
+	// failover + approval sentinel), guarded by lease owner.
+	SetRunAccount(ctx context.Context, workspaceID, runID uuid.UUID, owner string, accountID uuid.UUID) error
+
 	// ParkRunForApproval moves a leased run to waiting_approval and
 	// releases its lease so no worker claims it while approval is pending.
 	ParkRunForApproval(ctx context.Context, workspaceID, runID uuid.UUID, owner string) error

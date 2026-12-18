@@ -6,8 +6,11 @@ import (
 )
 
 // Provider retry policy (S403): only transient failures are retried, with
-// exponential backoff plus jitter and a hard cap. Provider-advised
-// Retry-After delays are honored without any account or IP rotation.
+// exponential backoff plus jitter and a hard cap, on the same account.
+// Provider-advised Retry-After delays are honored. When retries are
+// exhausted, M8-B failover may move the run to another bound account
+// before any text was emitted (ADR-010 supersedes the old
+// no-account-rotation stance; ADR-007 no-evasion still stands).
 
 const (
 	// maxProviderExecutions bounds provider executions per claimed run
@@ -30,7 +33,7 @@ var permanentErrorMarkers = []string{
 }
 
 var transientErrorMarkers = []string{
-	"timeout", "timed_out", "temporar", "unavailable", "rate_limit",
+	"timeout", "timed_out", "temporar", "unavailable", "unreachable", "rate_limit",
 	"ratelimit", "too_many_requests", "overloaded", "429", "500", "502", "503", "504",
 }
 

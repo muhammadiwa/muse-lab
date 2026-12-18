@@ -38,6 +38,7 @@ type RuntimeUseCase struct {
 	notifier         EventNotifier
 	settings         WorkspaceSettingsReader
 	knowledge        KnowledgeRetriever
+	accounts         ports.AccountRepository
 
 	toolMu       sync.RWMutex
 	toolHandlers map[string]ports.ToolHandler
@@ -84,6 +85,10 @@ func (u *RuntimeUseCase) SetKnowledgeRetriever(k KnowledgeRetriever) { u.knowled
 // SetNotifier wires M6 event notifications (approval pending, run
 // terminal). Nil disables notifications.
 func (u *RuntimeUseCase) SetNotifier(n EventNotifier) { u.notifier = n }
+
+// SetAccountRepository wires account health writes for M8-B failover
+// marking. Nil disables marking (failover itself still works).
+func (u *RuntimeUseCase) SetAccountRepository(r ports.AccountRepository) { u.accounts = r }
 
 // SetThreadBindingDisabled turns off provider node-lane reuse
 // (kill switch MUSE_THREAD_BINDING=0); every run then gets a fresh node.

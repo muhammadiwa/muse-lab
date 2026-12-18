@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -145,19 +146,15 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		}
 	}()
 
-	// Validation (S302): binding, account health/quota, concurrency cap.
-	_, acc, err := u.agents.ResolveBinding(ctx, run.WorkspaceID, run.AgentID)
-	if errors.Is(err, domain.ErrNotFound) {
-		return fail("no_binding", "")
-	}
-	if err != nil {
+	// Validation (S302): a binding must exist and the concurrency cap
+	// must allow execution. Account health/quota gating happens in the
+	// account loop below, where an unusable account can fail over to the
+	// next bound account (M8-B) instead of failing the run outright.
+	if _, _, err := u.agents.ResolveBinding(ctx, run.WorkspaceID, run.AgentID); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return fail("no_binding", "")
+		}
 		return fail("binding_error", "")
-	}
-	if acc.ConnectionStatus != domain.ConnConnected {
-		return fail("account_not_connected", "")
-	}
-	if p, ok := acc.QuotaSnapshot["percent_used"].(float64); ok && p >= 100 {
-		return fail("quota_exhausted", "")
 	}
 	running, err := u.runtime.CountRunningRunsForAgent(ctx, run.WorkspaceID, run.AgentID, run.ID)
 	if err != nil {
@@ -167,13 +164,24 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		// Cap reached: hand the run back to the queue untouched.
 		return u.runtime.RequeueRun(ctx, run.WorkspaceID, run.ID, owner)
 	}
-	provider, err := u.agents.providerFor(acc.ProviderKey)
-	if err != nil {
-		return fail("provider_unsupported", "")
-	}
+	// The executing provider can change on failover; the cancel poll and
+	// cancelledFinish read it through this holder.
+	var providerMu sync.Mutex
+	var currentProvider ports.ProviderAdapter
 	supportsCancel := false
-	if caps, cerr := provider.Capabilities(ctx); cerr == nil {
-		supportsCancel = caps.SupportsCancel
+	setProvider := func(p ports.ProviderAdapter) {
+		providerMu.Lock()
+		currentProvider = p
+		supportsCancel = false
+		if caps, cerr := p.Capabilities(ctx); cerr == nil {
+			supportsCancel = caps.SupportsCancel
+		}
+		providerMu.Unlock()
+	}
+	getProvider := func() (ports.ProviderAdapter, bool) {
+		providerMu.Lock()
+		defer providerMu.Unlock()
+		return currentProvider, supportsCancel
 	}
 
 	// Cancellation helpers (S403): a persisted cancel request ends the
@@ -194,7 +202,7 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 			ActorType:   "service", ActorID: owner, Action: "run.cancelled",
 			ResourceType: "task_run", ResourceID: run.ID.String(), Result: "success",
 			TraceID:  run.TraceID.String(),
-			Metadata: map[string]any{"provider_supports_cancel": supportsCancel},
+			Metadata: map[string]any{"provider_supports_cancel": func() bool { _, sc := getProvider(); return sc }()},
 		})
 		if u.notifier != nil {
 			u.notifier.NotifyRunTerminal(ctx, run, domain.RunCancelled, "")
@@ -251,11 +259,6 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		default:
 			return cancelledFinish()
 		}
-	}
-
-	plain, err := u.agents.credentialForAccount(ctx, acc)
-	if err != nil {
-		return fail("credential_error", "")
 	}
 
 	skillRefs := []string{}
@@ -358,18 +361,14 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 				if gerr != nil || cur.CancelRequestedAt == nil {
 					continue
 				}
-				if supportsCancel && cancelDelivered.CompareAndSwap(false, true) {
-					_ = provider.Cancel(pollCtx, run.ID.String())
+				if p, sc := getProvider(); sc && p != nil && cancelDelivered.CompareAndSwap(false, true) {
+					_ = p.Cancel(pollCtx, run.ID.String())
 				}
 				cancelExec()
 				return
 			}
 		}
 	}()
-	if plain != "" {
-		execCtx = ports.WithProviderCredential(execCtx, plain)
-	}
-
 	// Thread binding (§12.21): room runs reuse the bound gateway node
 	// lane per (agent, account). A failed attempt that produced no text
 	// invalidates the binding so the next attempt starts a fresh lane.
@@ -377,64 +376,148 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 	if task.RoomID != nil {
 		roomID = *task.RoomID
 	}
-	invalidateOnSilentFailure := func(o streamOutcome) {
-		if !o.sawText {
-			u.invalidateThreadBinding(ctx, run.WorkspaceID, roomID, run.AgentID, acc.ID)
-		}
-	}
 
-	// Execution loop (S403): transient provider failures retry within the
-	// same claimed run with backoff; permanent failures fail at once.
-	for execAttempt := 1; ; execAttempt++ {
-		nodeID, _ := u.nodeIDForRun(ctx, run.WorkspaceID, roomID, run.AgentID, acc.ID)
-		stream, serr := provider.Execute(execCtx, ports.ExecuteRequest{
-			AgentVersion:   version,
-			SystemPrompt:   built.SystemPrompt,
-			UserPrompt:     built.UserPrompt,
-			TimeoutSeconds: timeout,
-			NodeID:         nodeID,
-		})
-		var outcome streamOutcome
-		if serr != nil {
-			outcome = u.classifyStop(ctx, execCtx, run, &leaseLost, serr)
-		} else {
-			outcome = u.consumeStream(ctx, execCtx, owner, run, version, stream, &leaseLost)
+	// Account loop (M8-B): resolve an account, execute with transient
+	// retries, and on an account-attributable failure before any text
+	// was emitted, fail over to the next bound account (bounded by the
+	// workspace failover cap). After text, failures are final.
+	maxAccounts := u.failoverMaxAccounts(ctx, run.WorkspaceID)
+	tried := map[uuid.UUID]bool{}
+	accountsTried := 0
+	var lastFailCode, lastFailDetail string
+	for {
+		_, acc, rerr := u.agents.ResolveBindingExcluding(ctx, run.WorkspaceID, run.AgentID, tried)
+		if errors.Is(rerr, domain.ErrNotFound) {
+			if accountsTried == 0 {
+				return fail("no_binding", "")
+			}
+			return fail(lastFailCode, lastFailDetail)
 		}
-		switch outcome.kind {
-		case outcomeParked:
-			return u.runtime.ParkRunForApproval(ctx, run.WorkspaceID, run.ID, owner)
-		case outcomeDone:
-			if isCancelRequested() {
-				return cancelledFinish()
+		if rerr != nil {
+			return fail("binding_error", "")
+		}
+		tried[acc.ID] = true
+		accountsTried++
+
+		// Gate: unusable or quota-exhausted accounts fail over when an
+		// alternative may exist; otherwise the run fails honestly.
+		gateReason, gateCode := "", ""
+		if !acc.UsableForRun(time.Now()) {
+			gateReason, gateCode = "auth", "account_not_connected"
+			if acc.ConnectionStatus == domain.ConnDegraded || acc.InCooldown(time.Now()) {
+				gateReason = "transient"
 			}
-			return u.succeedRun(ctx, owner, run, outcome.usage)
-		case outcomeCancelled:
-			return cancelledFinish()
-		case outcomeLost:
-			return nil
-		case outcomeShutdown:
-			return releaseLease()
-		case outcomeRetryable:
-			invalidateOnSilentFailure(outcome)
-			if execAttempt >= maxProviderExecutions {
-				return fail(outcome.code, outcome.detail)
+		} else if acc.QuotaExhausted() {
+			gateReason, gateCode = "quota", "quota_exhausted"
+		}
+		if gateCode != "" {
+			lastFailCode, lastFailDetail = gateCode, ""
+			if accountsTried < maxAccounts {
+				if _, next, nerr := u.agents.ResolveBindingExcluding(ctx, run.WorkspaceID, run.AgentID, tried); nerr == nil && next.UsableForRun(time.Now()) && !next.QuotaExhausted() {
+					u.appendFailoverEvent(ctx, run, acc, next, gateReason, gateCode)
+					continue
+				}
 			}
-			wait := retryBackoff(execAttempt, outcome.retryAfter, rand.Float64())
-			select {
-			case <-execCtx.Done():
+			return fail(gateCode, "")
+		}
+
+		provider, perr := u.agents.providerFor(acc.ProviderKey)
+		if perr != nil {
+			return fail("provider_unsupported", "")
+		}
+		setProvider(provider)
+		plain, cerr := u.agents.credentialForAccount(ctx, acc)
+		if cerr != nil {
+			// Unreadable credential is an auth failure of this account.
+			lastFailCode, lastFailDetail = "credential_error", ""
+			u.markAccountAfterFailover(ctx, acc, "auth", "credential_unreadable")
+			if accountsTried < maxAccounts {
+				if _, next, nerr := u.agents.ResolveBindingExcluding(ctx, run.WorkspaceID, run.AgentID, tried); nerr == nil && next.UsableForRun(time.Now()) && !next.QuotaExhausted() {
+					u.appendFailoverEvent(ctx, run, acc, next, "auth", "credential_unreadable")
+					continue
+				}
+			}
+			return fail("credential_error", "")
+		}
+		_ = u.runtime.SetRunAccount(ctx, run.WorkspaceID, run.ID, owner, acc.ID)
+		run.AccountID = &acc.ID
+		attemptCtx := execCtx
+		if plain != "" {
+			attemptCtx = ports.WithProviderCredential(execCtx, plain)
+		}
+		invalidateOnSilentFailure := func(o streamOutcome) {
+			if !o.sawText {
+				u.invalidateThreadBinding(ctx, run.WorkspaceID, roomID, run.AgentID, acc.ID)
+			}
+		}
+
+		// Execution loop (S403): transient provider failures retry
+		// within the same account with backoff.
+		var outcome streamOutcome
+		for execAttempt := 1; ; execAttempt++ {
+			nodeID, _ := u.nodeIDForRun(ctx, run.WorkspaceID, roomID, run.AgentID, acc.ID)
+			stream, serr := provider.Execute(attemptCtx, ports.ExecuteRequest{
+				AgentVersion:   version,
+				SystemPrompt:   built.SystemPrompt,
+				UserPrompt:     built.UserPrompt,
+				TimeoutSeconds: timeout,
+				NodeID:         nodeID,
+			})
+			if serr != nil {
+				outcome = u.classifyStop(ctx, attemptCtx, run, &leaseLost, serr)
+			} else {
+				outcome = u.consumeStream(ctx, attemptCtx, owner, run, version, stream, &leaseLost)
+			}
+			switch outcome.kind {
+			case outcomeParked:
+				return u.runtime.ParkRunForApproval(ctx, run.WorkspaceID, run.ID, owner)
+			case outcomeDone:
 				if isCancelRequested() {
 					return cancelledFinish()
 				}
-				if ctx.Err() != nil {
-					return releaseLease()
+				return u.succeedRun(ctx, owner, run, outcome.usage)
+			case outcomeCancelled:
+				return cancelledFinish()
+			case outcomeLost:
+				return nil
+			case outcomeShutdown:
+				return releaseLease()
+			case outcomeRetryable:
+				invalidateOnSilentFailure(outcome)
+				if execAttempt >= maxProviderExecutions {
+					goto accountFailed
 				}
-				return fail("run_timeout", "")
-			case <-time.After(wait):
+				wait := retryBackoff(execAttempt, outcome.retryAfter, rand.Float64())
+				select {
+				case <-attemptCtx.Done():
+					if isCancelRequested() {
+						return cancelledFinish()
+					}
+					if ctx.Err() != nil {
+						return releaseLease()
+					}
+					return fail("run_timeout", "")
+				case <-time.After(wait):
+				}
+			default:
+				invalidateOnSilentFailure(outcome)
+				goto accountFailed
 			}
-		default:
-			invalidateOnSilentFailure(outcome)
+		}
+	accountFailed:
+		lastFailCode, lastFailDetail = outcome.code, outcome.detail
+		reason := failoverReason(outcome)
+		// Hard boundary: never fail over after text reached the user.
+		if reason == "" || outcome.sawText || accountsTried >= maxAccounts {
 			return fail(outcome.code, outcome.detail)
 		}
+		u.markAccountAfterFailover(ctx, acc, reason, outcome.code+" "+outcome.detail)
+		_, next, nerr := u.agents.ResolveBindingExcluding(ctx, run.WorkspaceID, run.AgentID, tried)
+		if nerr != nil || !next.UsableForRun(time.Now()) || next.QuotaExhausted() {
+			return fail(outcome.code, outcome.detail)
+		}
+		u.appendFailoverEvent(ctx, run, acc, next, reason, outcome.code)
+		// Loop: re-resolve (exclusion set guarantees a different account).
 	}
 }
 
@@ -513,7 +596,7 @@ func (u *RuntimeUseCase) consumeStream(ctx, execCtx context.Context, owner strin
 	seq := int64(len(existing))
 	var skipLeft int64
 	for _, e := range existing {
-		if e.EventType != "error" && e.EventType != "tool_result" {
+		if e.EventType != "error" && e.EventType != "tool_result" && e.EventType != "account_failover" {
 			skipLeft++
 		}
 	}

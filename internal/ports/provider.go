@@ -100,6 +100,14 @@ type ProviderAdapter interface {
 	Disconnect(ctx context.Context, account *domain.MuseAccount) error
 }
 
+// LightHealthChecker is implemented by adapters that can validate a
+// session cheaply (auth-check only, no quota/profile fetch) for the
+// frequent periodic sweep (M8-B). Adapters without it get the full
+// HealthCheck at the light cadence.
+type LightHealthChecker interface {
+	HealthCheckLight(ctx context.Context, account *domain.MuseAccount) (HealthResult, error)
+}
+
 type providerCredKey struct{}
 
 // WithProviderCredential attaches a decrypted credential to ctx for a single

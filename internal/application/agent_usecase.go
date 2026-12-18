@@ -521,34 +521,65 @@ func (u *AgentUseCase) Heartbeat(ctx context.Context, workspaceID, agentID uuid.
 // SetSettingsReader wires workspace settings (multi-account strategy).
 func (u *AgentUseCase) SetSettingsReader(r WorkspaceSettingsReader) { u.settings = r }
 
-// ResolveBinding picks the account to execute against. Manual strategy
-// (default, S201): enabled primary first, otherwise enabled fallback with
-// the smallest priority (then oldest). Quota-priority strategy (Settings):
-// usable accounts first, then lowest measured quota usage (unknown quota
-// last), then primary/priority — auto-failover away from a hot account.
+// ResolveBinding picks the account to execute against. One definition of
+// usable (M8-B): connected, or degraded past its cooldown; accounts in
+// cooldown or with exhausted quota are skipped while an alternative
+// exists. Manual strategy (default, S201): usable first, then enabled
+// primary, then fallback by priority. Quota-priority strategy (Settings):
+// usable first, then lowest measured quota usage (unknown quota last),
+// then primary/priority. When nothing is usable the best-ranked account
+// is still returned so the worker gate fails honestly
+// (account_not_connected / quota_exhausted) instead of no_binding.
 func (u *AgentUseCase) ResolveBinding(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.AccountBinding, *domain.MuseAccount, error) {
+	return u.ResolveBindingExcluding(ctx, workspaceID, agentID, nil)
+}
+
+// ResolveBindingExcluding is ResolveBinding with an exclusion set (M8-B
+// failover: accounts already tried in this run are never re-picked).
+func (u *AgentUseCase) ResolveBindingExcluding(ctx context.Context, workspaceID, agentID uuid.UUID, exclude map[uuid.UUID]bool) (*domain.AccountBinding, *domain.MuseAccount, error) {
 	all, err := u.agents.ListBindings(ctx, workspaceID, agentID)
 	if err != nil {
 		return nil, nil, err
 	}
-	enabled := make([]domain.AccountBinding, 0, len(all))
+	type candidate struct {
+		binding domain.AccountBinding
+		account *domain.MuseAccount
+		quota   float64
+		hasQ    bool
+		// rank: 0 usable, 1 usable but quota exhausted, 2 not usable
+		// (cooldown / degraded-in-cooldown / reconnect / disconnected).
+		rank int
+	}
+	now := time.Now()
+	cands := make([]candidate, 0, len(all))
 	for _, b := range all {
-		if b.Enabled {
-			enabled = append(enabled, b)
+		if !b.Enabled || exclude[b.AccountID] {
+			continue
 		}
+		acc, aerr := u.accounts.GetAccount(ctx, workspaceID, b.AccountID)
+		if aerr != nil {
+			continue
+		}
+		c := candidate{binding: b, account: acc, rank: 2}
+		if acc.UsableForRun(now) {
+			if acc.QuotaExhausted() {
+				c.rank = 1
+			} else {
+				c.rank = 0
+			}
+		}
+		if acc.QuotaSnapshot != nil {
+			switch v := acc.QuotaSnapshot["percent_used"].(type) {
+			case float64:
+				c.quota, c.hasQ = v, true
+			case int:
+				c.quota, c.hasQ = float64(v), true
+			}
+		}
+		cands = append(cands, c)
 	}
-	if len(enabled) == 0 {
+	if len(cands) == 0 {
 		return nil, nil, domain.ErrNotFound
-	}
-	manualLess := func(i, j int) bool {
-		pi, pj := enabled[i].Role == domain.BindingPrimary, enabled[j].Role == domain.BindingPrimary
-		if pi != pj {
-			return pi
-		}
-		if enabled[i].Priority != enabled[j].Priority {
-			return enabled[i].Priority < enabled[j].Priority
-		}
-		return enabled[i].CreatedAt.Before(enabled[j].CreatedAt)
 	}
 	strategy := "manual"
 	if u.settings != nil {
@@ -556,60 +587,31 @@ func (u *AgentUseCase) ResolveBinding(ctx context.Context, workspaceID, agentID 
 			strategy = st.MultiAccountStrategy
 		}
 	}
-	if strategy == "quota_priority" && len(enabled) > 1 {
-		type candidate struct {
-			binding domain.AccountBinding
-			account *domain.MuseAccount
-			quota   float64
-			hasQ    bool
-			usable  bool
+	manualLess := func(i, j int) bool {
+		pi, pj := cands[i].binding.Role == domain.BindingPrimary, cands[j].binding.Role == domain.BindingPrimary
+		if pi != pj {
+			return pi
 		}
-		cands := make([]candidate, 0, len(enabled))
-		for _, b := range enabled {
-			acc, aerr := u.accounts.GetAccount(ctx, workspaceID, b.AccountID)
-			if aerr != nil {
-				continue
-			}
-			c := candidate{binding: b, account: acc,
-				usable: acc.ConnectionStatus == domain.ConnConnected || acc.ConnectionStatus == domain.ConnDegraded}
-			if acc.QuotaSnapshot != nil {
-				switch v := acc.QuotaSnapshot["percent_used"].(type) {
-				case float64:
-					c.quota, c.hasQ = v, true
-				case int:
-					c.quota, c.hasQ = float64(v), true
-				}
-			}
-			cands = append(cands, c)
+		if cands[i].binding.Priority != cands[j].binding.Priority {
+			return cands[i].binding.Priority < cands[j].binding.Priority
 		}
-		if len(cands) > 0 {
-			sort.SliceStable(cands, func(i, j int) bool {
-				if cands[i].usable != cands[j].usable {
-					return cands[i].usable
-				}
-				if cands[i].hasQ != cands[j].hasQ {
-					return cands[i].hasQ
-				}
-				if cands[i].hasQ && cands[i].quota != cands[j].quota {
-					return cands[i].quota < cands[j].quota
-				}
-				pi := cands[i].binding.Role == domain.BindingPrimary
-				pj := cands[j].binding.Role == domain.BindingPrimary
-				if pi != pj {
-					return pi
-				}
-				return cands[i].binding.Priority < cands[j].binding.Priority
-			})
-			return &cands[0].binding, cands[0].account, nil
-		}
+		return cands[i].binding.CreatedAt.Before(cands[j].binding.CreatedAt)
 	}
-	sort.SliceStable(enabled, manualLess)
-	b := enabled[0]
-	acc, err := u.accounts.GetAccount(ctx, workspaceID, b.AccountID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &b, acc, nil
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].rank != cands[j].rank {
+			return cands[i].rank < cands[j].rank
+		}
+		if strategy == "quota_priority" {
+			if cands[i].hasQ != cands[j].hasQ {
+				return cands[i].hasQ
+			}
+			if cands[i].hasQ && cands[i].quota != cands[j].quota {
+				return cands[i].quota < cands[j].quota
+			}
+		}
+		return manualLess(i, j)
+	})
+	return &cands[0].binding, cands[0].account, nil
 }
 
 func (u *AgentUseCase) Bindings(ctx context.Context, workspaceID, agentID uuid.UUID) ([]domain.AccountBinding, error) {

@@ -41,6 +41,9 @@ type UpdateSettingsInput struct {
 	QuotaAlertEnabled         *bool
 	QuotaAlertThreshold       *int
 	NotificationRetentionDays *int
+	HealthCheckLightSeconds   *int
+	HealthCheckFullSeconds    *int
+	FailoverMaxAccounts       *int
 }
 
 // UpdateSettings validates and persists workspace settings. A timezone
@@ -98,6 +101,24 @@ func (u *OpsUseCase) UpdateSettings(ctx context.Context, workspaceID, userID uui
 			return nil, domain.ErrInvalidInput
 		}
 		next.NotificationRetentionDays = *in.NotificationRetentionDays
+	}
+	if in.HealthCheckLightSeconds != nil {
+		if *in.HealthCheckLightSeconds < 10 || *in.HealthCheckLightSeconds > 86400 {
+			return nil, domain.ErrInvalidInput
+		}
+		next.HealthCheckLightSeconds = *in.HealthCheckLightSeconds
+	}
+	if in.HealthCheckFullSeconds != nil {
+		if *in.HealthCheckFullSeconds < 60 || *in.HealthCheckFullSeconds > 604800 {
+			return nil, domain.ErrInvalidInput
+		}
+		next.HealthCheckFullSeconds = *in.HealthCheckFullSeconds
+	}
+	if in.FailoverMaxAccounts != nil {
+		if *in.FailoverMaxAccounts < 1 || *in.FailoverMaxAccounts > 5 {
+			return nil, domain.ErrInvalidInput
+		}
+		next.FailoverMaxAccounts = *in.FailoverMaxAccounts
 	}
 	if err := u.store.UpdateWorkspaceSettings(ctx, &next); err != nil {
 		return nil, err

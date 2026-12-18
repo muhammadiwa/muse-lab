@@ -26,7 +26,8 @@ func (s ConnectionStatus) CanTransition(next ConnectionStatus) bool {
 	}
 	switch s {
 	case ConnPendingAuth:
-		return next == ConnConnected || next == ConnDisconnected || next == ConnArchived
+		// Degraded: first health check failed transiently (M8-B).
+		return next == ConnConnected || next == ConnDegraded || next == ConnReconnectReq || next == ConnDisconnected || next == ConnArchived
 	case ConnConnected:
 		return next == ConnDegraded || next == ConnReconnectReq || next == ConnDisconnected || next == ConnArchived
 	case ConnDegraded:
@@ -34,9 +35,46 @@ func (s ConnectionStatus) CanTransition(next ConnectionStatus) bool {
 	case ConnReconnectReq:
 		return next == ConnConnected || next == ConnDisconnected || next == ConnArchived
 	case ConnDisconnected:
-		return next == ConnPendingAuth || next == ConnConnected || next == ConnReconnectReq || next == ConnArchived
+		return next == ConnPendingAuth || next == ConnConnected || next == ConnDegraded || next == ConnReconnectReq || next == ConnArchived
 	case ConnArchived:
 		return false
+	}
+	return false
+}
+
+// UsableForRun is the single definition of an account that may execute a
+// run (M8-B): connected, or degraded (transient failure) once its cooldown
+// has passed. The worker gate and every selector use this, ending the old
+// contradiction where quota_priority considered degraded usable but the
+// worker demanded exactly connected.
+func (a *MuseAccount) UsableForRun(now time.Time) bool {
+	if a == nil || a.ArchivedAt != nil {
+		return false
+	}
+	switch a.ConnectionStatus {
+	case ConnConnected:
+		return !a.InCooldown(now)
+	case ConnDegraded:
+		return !a.InCooldown(now)
+	}
+	return false
+}
+
+// InCooldown reports whether the account is inside its cooldown window.
+func (a *MuseAccount) InCooldown(now time.Time) bool {
+	return a != nil && a.CooldownUntil != nil && a.CooldownUntil.After(now)
+}
+
+// QuotaExhausted reports whether the measured quota snapshot is full.
+func (a *MuseAccount) QuotaExhausted() bool {
+	if a == nil || a.QuotaSnapshot == nil {
+		return false
+	}
+	switch v := a.QuotaSnapshot["percent_used"].(type) {
+	case float64:
+		return v >= 100
+	case int:
+		return v >= 100
 	}
 	return false
 }
@@ -73,6 +111,11 @@ type MuseAccount struct {
 	HealthCheckedAt     *time.Time
 	LastErrorCode       *string
 	LastErrorAt         *time.Time
+	// M8-B health scheduler state.
+	NextCheckAt         *time.Time
+	CooldownUntil       *time.Time
+	ConsecutiveFailures int
+	LastHealthError     *string
 	QuotaSnapshot       map[string]any
 	CreatedBy           *uuid.UUID
 	ArchivedAt          *time.Time

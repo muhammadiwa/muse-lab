@@ -193,7 +193,8 @@ const runColumns = `
 	workflow_run_id, run_no, status, started_at, finished_at, lease_owner,
 	lease_expires_at, attempt, input_snapshot, result_summary, error_code,
 	error_detail_redacted, provider_request_id, trace_id, usage,
-	idempotency_key, cancel_requested_at, cancel_requested_by, created_at, updated_at`
+	idempotency_key, cancel_requested_at, cancel_requested_by, created_at, updated_at,
+	account_id`
 
 const runSelect = `SELECT ` + runColumns + `
 	FROM task_runs`
@@ -206,7 +207,8 @@ func scanRun(row rowScanner) (*domain.TaskRun, error) {
 		&r.ParentRunID, &r.WorkflowRunID, &r.RunNo, &status, &r.StartedAt, &r.FinishedAt,
 		&r.LeaseOwner, &r.LeaseExpiresAt, &r.Attempt, &snap, &r.ResultSummary,
 		&r.ErrorCode, &r.ErrorDetailRedacted, &r.ProviderRequestID, &r.TraceID, &usage,
-		&r.IdempotencyKey, &r.CancelRequestedAt, &r.CancelRequestedBy, &r.CreatedAt, &r.UpdatedAt)
+		&r.IdempotencyKey, &r.CancelRequestedAt, &r.CancelRequestedBy, &r.CreatedAt, &r.UpdatedAt,
+		&r.AccountID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -246,6 +248,22 @@ func (s *Store) ClaimRun(ctx context.Context, owner string, leaseTTL time.Durati
 		return nil, domain.ErrNotFound
 	}
 	return r, err
+}
+
+// SetRunAccount records the executing account (M8-B), lease-guarded.
+func (s *Store) SetRunAccount(ctx context.Context, workspaceID, runID uuid.UUID, owner string, accountID uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE task_runs
+		SET account_id = $4, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND lease_owner = $3`,
+		workspaceID, runID, owner, accountID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrConflict
+	}
+	return nil
 }
 
 func (s *Store) HeartbeatRun(ctx context.Context, workspaceID, runID uuid.UUID, owner string, leaseTTL time.Duration) error {

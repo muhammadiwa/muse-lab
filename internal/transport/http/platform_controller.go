@@ -394,6 +394,9 @@ func settingsJSON(st *domain.WorkspaceSettings) map[string]any {
 		"quota_alert_enabled":         st.QuotaAlertEnabled,
 		"quota_alert_threshold":       st.QuotaAlertThreshold,
 		"notification_retention_days": st.NotificationRetentionDays,
+		"health_check_light_seconds":  st.HealthCheckLightSeconds,
+		"health_check_full_seconds":   st.HealthCheckFullSeconds,
+		"failover_max_accounts":       st.FailoverMaxAccounts,
 	}
 }
 
@@ -457,6 +460,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		QuotaAlertEnabled         *bool   `json:"quota_alert_enabled"`
 		QuotaAlertThreshold       *int    `json:"quota_alert_threshold"`
 		NotificationRetentionDays *int    `json:"notification_retention_days"`
+		HealthCheckLightSeconds   *int    `json:"health_check_light_seconds"`
+		HealthCheckFullSeconds    *int    `json:"health_check_full_seconds"`
+		FailoverMaxAccounts       *int    `json:"failover_max_accounts"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
@@ -468,6 +474,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		MCPDestructiveApproval: req.MCPDestructiveApproval,
 		QuotaAlertEnabled:      req.QuotaAlertEnabled, QuotaAlertThreshold: req.QuotaAlertThreshold,
 		NotificationRetentionDays: req.NotificationRetentionDays,
+		HealthCheckLightSeconds:   req.HealthCheckLightSeconds,
+		HealthCheckFullSeconds:    req.HealthCheckFullSeconds,
+		FailoverMaxAccounts:       req.FailoverMaxAccounts,
 	})
 	if err != nil {
 		writeError(w, r, err)

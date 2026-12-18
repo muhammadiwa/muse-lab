@@ -618,11 +618,19 @@ func (u *RuntimeUseCase) decideSentinelApprovalBestEffort(ctx context.Context, w
 	if err != nil {
 		return
 	}
-	_, acc, err := u.agents.ResolveBinding(ctx, ws, run.AgentID)
-	if err != nil || acc == nil {
-		return
+	// M8-B: the sentinel decision must go to the account that actually
+	// executed the run (recorded by the worker, incl. after failover),
+	// not a fresh resolve that could pick a different account. Legacy
+	// runs without a recorded account fall back to resolving.
+	accountID := run.AccountID
+	if accountID == nil {
+		_, acc, rerr := u.agents.ResolveBinding(ctx, ws, run.AgentID)
+		if rerr != nil || acc == nil {
+			return
+		}
+		accountID = &acc.ID
 	}
-	cred, err := u.agents.CredentialForAccount(ctx, ws, acc.ID)
+	cred, err := u.agents.CredentialForAccount(ctx, ws, *accountID)
 	if err != nil {
 		return
 	}

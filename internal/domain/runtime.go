@@ -124,6 +124,9 @@ type TaskRun struct {
 	TraceID             uuid.UUID
 	Usage               map[string]any
 	IdempotencyKey      *string
+	// AccountID is the account that actually executed (or last attempted)
+	// this run, recorded by the worker; nil until first claimed (M8-B).
+	AccountID           *uuid.UUID
 	CancelRequestedAt   *time.Time
 	CancelRequestedBy   *uuid.UUID
 	CreatedAt           time.Time

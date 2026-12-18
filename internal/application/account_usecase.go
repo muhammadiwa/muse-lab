@@ -162,21 +162,13 @@ func (u *AccountUseCase) Connect(ctx context.Context, in ConnectAccountInput) (*
 	}
 
 	// Health check decides `connected`; never inferred from token presence.
-	status, errCode, quota, health := u.runHealthCheck(ctx, provider, acc, in.Credential)
-	if uerr := u.accounts.UpdateAccountStatus(ctx, in.WorkspaceID, acc.ID, status, errCode, quota); uerr != nil {
-		return nil, uerr
+	// A transient failure lands in degraded+cooldown, an auth failure in
+	// reconnect_required (M8-B state machine).
+	checked, herr := u.checkAccountHealth(ctx, acc, in.Credential, false)
+	if herr != nil {
+		return nil, herr
 	}
-	acc.ConnectionStatus = status
-	acc.LastErrorCode = errCode
-	acc.QuotaSnapshot = quota
-	u.maybeQuotaAlert(ctx, acc)
-	if health != nil && health.DisplayIdentity != nil {
-		_ = u.accounts.UpdateAccountConnection(ctx, in.WorkspaceID, acc.ID, nil, health.DisplayIdentity, nil)
-		acc.DisplayIdentity = health.DisplayIdentity
-	}
-	u.applyFetchedProfile(ctx, in.WorkspaceID, acc, health)
-
-	acc.HealthCheckedAt = nowPtr()
+	acc = checked
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &in.WorkspaceID,
 		ActorType:   "user", ActorID: in.UserID.String(), Action: "account.connected",
@@ -204,54 +196,24 @@ func (u *AccountUseCase) Get(ctx context.Context, workspaceID, id uuid.UUID) (*d
 	return u.accounts.GetAccount(ctx, workspaceID, id)
 }
 
-// HealthCheck re-validates the connection and updates status accordingly.
+// HealthCheck re-validates the connection (full check: quota+profile)
+// and updates status accordingly. A successful manual check also clears
+// any cooldown (M8-B).
 func (u *AccountUseCase) HealthCheck(ctx context.Context, workspaceID, id uuid.UUID) (*domain.MuseAccount, error) {
 	acc, err := u.accounts.GetAccount(ctx, workspaceID, id)
 	if err != nil {
 		return nil, err
 	}
-	provider, err := u.providerFor(acc.ProviderKey)
+	if _, err := u.providerFor(acc.ProviderKey); err != nil {
+		return nil, err
+	}
+	checked, err := u.checkAccountHealth(ctx, acc, "", false)
 	if err != nil {
 		return nil, err
 	}
-	var plain string
-	if acc.SecretRefID != nil {
-		if secret, serr := u.secrets.GetSecretRef(ctx, *acc.SecretRefID); serr == nil {
-			dec, derr := u.vault.Decrypt(secret.EncryptedCiphertext, secret.WrappedDataKey)
-			if derr != nil {
-				_ = u.accounts.UpdateAccountStatus(ctx, workspaceID, id, domain.ConnReconnectReq, strPtr("credential_unreadable"), nil)
-				return nil, domain.ErrUnauthenticated
-			}
-			plain = string(dec)
-		}
-	}
-
-	previousStatus := acc.ConnectionStatus
-	status, errCode, quota, health := u.runHealthCheck(ctx, provider, acc, plain)
-	if !acc.ConnectionStatus.CanTransition(status) {
-		status = acc.ConnectionStatus
-	}
-	if err := u.accounts.UpdateAccountStatus(ctx, workspaceID, id, status, errCode, quota); err != nil {
-		return nil, err
-	}
-	acc.ConnectionStatus = status
-	acc.LastErrorCode = errCode
-	acc.QuotaSnapshot = quota
-	u.maybeQuotaAlert(ctx, acc)
-	if health != nil && health.DisplayIdentity != nil {
-		_ = u.accounts.UpdateAccountConnection(ctx, workspaceID, id, nil, health.DisplayIdentity, nil)
-		acc.DisplayIdentity = health.DisplayIdentity
-	}
-	u.applyFetchedProfile(ctx, workspaceID, acc, health)
-
 	auditResult := "success"
-	if status != domain.ConnConnected {
+	if checked.ConnectionStatus != domain.ConnConnected {
 		auditResult = "failed"
-	}
-	acc.HealthCheckedAt = nowPtr()
-	if u.notifier != nil && status != previousStatus &&
-		(status == domain.ConnReconnectReq || status == domain.ConnDegraded || status == domain.ConnDisconnected) {
-		u.notifier.NotifyAccountAttention(ctx, acc, status)
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &workspaceID,
@@ -259,7 +221,7 @@ func (u *AccountUseCase) HealthCheck(ctx context.Context, workspaceID, id uuid.U
 		ResourceType: "account", ResourceID: id.String(), Result: auditResult,
 		TraceID: TraceIDFrom(ctx),
 	})
-	return acc, nil
+	return checked, nil
 }
 
 // Reconnect re-validates an existing account against the provider and updates
@@ -344,28 +306,15 @@ func (u *AccountUseCase) Reconnect(ctx context.Context, workspaceID, userID, id 
 		acc.DisplayIdentity = meta.DisplayIdentity
 	}
 
-	status, errCode, quota, health := u.runHealthCheck(ctx, provider, acc, cred)
-	if !acc.ConnectionStatus.CanTransition(status) {
-		status = acc.ConnectionStatus
+	checked, herr := u.checkAccountHealth(ctx, acc, cred, false)
+	if herr != nil {
+		return nil, herr
 	}
-	if err := u.accounts.UpdateAccountStatus(ctx, workspaceID, id, status, errCode, quota); err != nil {
-		return nil, err
-	}
-	acc.ConnectionStatus = status
-	acc.LastErrorCode = errCode
-	acc.QuotaSnapshot = quota
-	u.maybeQuotaAlert(ctx, acc)
-	if health != nil && health.DisplayIdentity != nil {
-		_ = u.accounts.UpdateAccountConnection(ctx, workspaceID, id, nil, health.DisplayIdentity, nil)
-		acc.DisplayIdentity = health.DisplayIdentity
-	}
-	u.applyFetchedProfile(ctx, workspaceID, acc, health)
-
+	acc = checked
 	auditResult := "success"
-	if status != domain.ConnConnected {
+	if acc.ConnectionStatus != domain.ConnConnected {
 		auditResult = "failed"
 	}
-	acc.HealthCheckedAt = nowPtr()
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &workspaceID,
 		ActorType:   "user", ActorID: userID.String(), Action: "account.reconnected",
@@ -450,38 +399,6 @@ func (u *AccountUseCase) applyFetchedProfile(ctx context.Context, workspaceID uu
 	if labelPtr != nil || emailPtr != nil {
 		_ = u.accounts.UpdateAccountProfile(ctx, workspaceID, acc.ID, labelPtr, emailPtr)
 	}
-}
-
-func (u *AccountUseCase) runHealthCheck(ctx context.Context, provider ports.ProviderAdapter, acc *domain.MuseAccount, plain string) (domain.ConnectionStatus, *string, map[string]any, *ports.HealthResult) {
-	if plain != "" {
-		ctx = ports.WithProviderCredential(ctx, plain)
-	}
-	health, herr := provider.HealthCheck(ctx, acc)
-	if herr != nil {
-		e := herr.Error()
-		return domain.ConnReconnectReq, &e, nil, nil
-	}
-	if !health.Healthy {
-		code := health.ErrorCode
-		if code == "" {
-			code = "unhealthy"
-		}
-		return domain.ConnReconnectReq, &code, nil, nil
-	}
-	var quota map[string]any
-	if health.QuotaPercent != nil || health.QuotaText != nil || len(health.Detail) > 0 {
-		quota = map[string]any{}
-		if health.QuotaPercent != nil {
-			quota["percent_used"] = *health.QuotaPercent
-		}
-		if health.QuotaText != nil {
-			quota["text"] = *health.QuotaText
-		}
-		for k, v := range health.Detail {
-			quota[k] = v
-		}
-	}
-	return domain.ConnConnected, nil, quota, &health
 }
 
 // Usage returns the account's provider-reported usage (quota snapshot).

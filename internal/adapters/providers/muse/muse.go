@@ -149,27 +149,49 @@ func (a *Adapter) Connect(ctx context.Context, in ports.ConnectInput) (ports.Con
 	return meta, nil
 }
 
-func (a *Adapter) HealthCheck(ctx context.Context, acc *domain.MuseAccount) (ports.HealthResult, error) {
+// authHealth is the cheap session validation shared by the light and
+// full checks. It returns the auth payload when the session is alive.
+func (a *Adapter) authHealth(ctx context.Context, acc *domain.MuseAccount) (map[string]any, string, ports.HealthResult, error) {
 	if acc == nil {
-		return ports.HealthResult{}, errors.New("muse: nil account")
+		return nil, "", ports.HealthResult{}, errors.New("muse: nil account")
 	}
 	cred, ok := ports.ProviderCredential(ctx)
 	if !ok {
-		return ports.HealthResult{Healthy: false, ErrorCode: "missing_credential"}, nil
+		return nil, "", ports.HealthResult{Healthy: false, ErrorCode: "missing_credential"}, nil
 	}
-
 	info, status, err := a.authCheck(ctx, cred)
 	if err != nil {
-		return ports.HealthResult{Healthy: false, ErrorCode: "provider_unreachable"}, err
+		return nil, cred, ports.HealthResult{Healthy: false, ErrorCode: "provider_unreachable"}, err
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return ports.HealthResult{Healthy: false, ErrorCode: "session_expired"}, nil
+		return nil, cred, ports.HealthResult{Healthy: false, ErrorCode: "session_expired"}, nil
 	}
 	if status < 200 || status >= 300 {
-		return ports.HealthResult{Healthy: false, ErrorCode: fmt.Sprintf("http_%d", status)}, nil
+		return nil, cred, ports.HealthResult{Healthy: false, ErrorCode: fmt.Sprintf("http_%d", status)}, nil
 	}
 	if okVal, hasOK := info["ok"].(bool); hasOK && !okVal {
-		return ports.HealthResult{Healthy: false, ErrorCode: "session_expired"}, nil
+		return nil, cred, ports.HealthResult{Healthy: false, ErrorCode: "session_expired"}, nil
+	}
+	return info, cred, ports.HealthResult{Healthy: true}, nil
+}
+
+// HealthCheckLight validates the session only (M8-B frequent sweep): no
+// quota RSC discovery, no profile fetch.
+func (a *Adapter) HealthCheckLight(ctx context.Context, acc *domain.MuseAccount) (ports.HealthResult, error) {
+	info, _, res, err := a.authHealth(ctx, acc)
+	if err != nil || !res.Healthy {
+		return res, err
+	}
+	if identity := extractIdentity(info); identity != "" {
+		res.DisplayIdentity = &identity
+	}
+	return res, nil
+}
+
+func (a *Adapter) HealthCheck(ctx context.Context, acc *domain.MuseAccount) (ports.HealthResult, error) {
+	info, cred, res, err := a.authHealth(ctx, acc)
+	if err != nil || !res.Healthy {
+		return res, err
 	}
 
 	pct, txt, detail := a.fetchQuota(ctx, cred)
@@ -177,7 +199,7 @@ func (a *Adapter) HealthCheck(ctx context.Context, acc *domain.MuseAccount) (por
 		fallback := "Terhubung (kuota belum tersedia)"
 		txt = &fallback
 	}
-	res := ports.HealthResult{
+	res = ports.HealthResult{
 		Healthy:      true,
 		QuotaPercent: pct,
 		QuotaText:    txt,

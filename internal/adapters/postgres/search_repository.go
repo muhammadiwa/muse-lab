@@ -181,7 +181,7 @@ func (s *Store) RoomExportSnapshot(ctx context.Context, workspaceID, roomID uuid
 		       tr.attempt, tr.input_snapshot, tr.result_summary, tr.error_code,
 		       tr.error_detail_redacted, tr.provider_request_id, tr.trace_id, tr.usage,
 		       tr.idempotency_key, tr.cancel_requested_at, tr.cancel_requested_by,
-		       tr.created_at, tr.updated_at,
+		       tr.created_at, tr.updated_at, tr.account_id,
 		       COALESCE(a.display_name, ''),
 		       COALESCE(t.input->>'message_id', '')
 		FROM task_runs tr
@@ -296,7 +296,7 @@ func (s *Store) TaskExportSnapshot(ctx context.Context, workspaceID, taskID uuid
 		       tr.attempt, tr.input_snapshot, tr.result_summary, tr.error_code,
 		       tr.error_detail_redacted, tr.provider_request_id, tr.trace_id, tr.usage,
 		       tr.idempotency_key, tr.cancel_requested_at, tr.cancel_requested_by,
-		       tr.created_at, tr.updated_at,
+		       tr.created_at, tr.updated_at, tr.account_id,
 		       COALESCE(a.display_name, ''), ''
 		FROM task_runs tr
 		LEFT JOIN agents a ON a.id = tr.agent_id
@@ -337,7 +337,7 @@ func scanExportRun(row rowScanner) (*domain.TaskRun, string, string, error) {
 		&r.LeaseOwner, &r.LeaseExpiresAt, &r.Attempt, &snap, &r.ResultSummary,
 		&r.ErrorCode, &r.ErrorDetailRedacted, &r.ProviderRequestID, &r.TraceID, &usage,
 		&r.IdempotencyKey, &r.CancelRequestedAt, &r.CancelRequestedBy, &r.CreatedAt, &r.UpdatedAt,
-		&agentName, &msgID)
+		&r.AccountID, &agentName, &msgID)
 	if err != nil {
 		return nil, "", "", err
 	}

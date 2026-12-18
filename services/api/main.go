@@ -140,10 +140,16 @@ func run() error {
 	runtimeSvc.SetSettingsReader(store)
 	accountsSvc.SetSettingsReader(store)
 	runtimeSvc.SetKnowledgeRetriever(opsSvc)
+	runtimeSvc.SetAccountRepository(store)
 
 	// Durable in-process worker: claims runs under lease, recovers after
 	// restart via lease expiry (EP-03). Stops with the signal context.
 	go runtimeSvc.RunWorker(ctx, fmt.Sprintf("api-%d", os.Getpid()), 500*time.Millisecond)
+
+	// M8-B periodic account health-check: light (auth-only) and full
+	// (quota+profile) sweeps driven by next_check_at in Postgres, so a
+	// restart resumes the schedule instead of re-checking everything.
+	go accountsSvc.RunHealthChecker(ctx, 15*time.Second)
 
 	// M6 workflow reconciler: advances workflow runs as their step tasks
 	// reach terminal states. All state is in PostgreSQL, so a restart
