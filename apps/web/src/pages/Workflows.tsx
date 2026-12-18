@@ -103,10 +103,17 @@ export function Workflows() {
     if (!workspace) return;
     setLoading(true);
     try {
-      const [wf, ag] = await Promise.all([
-        api.get<{ workflows: Workflow[] }>("/workflows?per_page=100"),
-        api.get<{ agents: Agent[] }>("/agents?per_page=100"),
-      ]);
+      // Load every page: search/filter is client-side, so a single
+      // 100-row page would silently hide older/newer workflows.
+      const first = await api.get<{ workflows: Workflow[]; pagination?: { total_pages: number } }>(
+        "/workflows?per_page=100&page=1");
+      const allWorkflows = [...first.workflows];
+      for (let page = 2; page <= (first.pagination?.total_pages ?? 1); page++) {
+        const next = await api.get<{ workflows: Workflow[] }>(`/workflows?per_page=100&page=${page}`);
+        allWorkflows.push(...next.workflows);
+      }
+      const wf = { workflows: allWorkflows };
+      const ag = await api.get<{ agents: Agent[] }>("/agents?per_page=100");
       setRows(wf.workflows);
       setAgents(ag.agents);
       setError("");

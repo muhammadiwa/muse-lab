@@ -162,7 +162,7 @@ func (s *Store) AnalyticsSummary(ctx context.Context, workspaceID uuid.UUID, sin
 		LEFT JOIN task_runs r ON r.agent_id = a.id AND r.created_at >= $2
 		WHERE a.workspace_id = $1 AND a.archived_at IS NULL
 		GROUP BY a.id, a.display_name
-		ORDER BY count(r.id) DESC, a.display_name ASC
+		ORDER BY count(r.id) DESC, max(r.created_at) DESC NULLS LAST, a.display_name ASC
 		LIMIT 20`, workspaceID, since)
 	if err != nil {
 		return nil, err

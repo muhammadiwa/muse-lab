@@ -66,6 +66,9 @@ async function seedMockAgent(page: Page): Promise<string> {
 
 test.describe("M6 workflows/analytics/notifications/backup", () => {
   test("workflow lifecycle, analytics, notifications, backup round-trip", async ({ page }) => {
+    // Workspace test terakumulasi besar: backup DR penuh (definisi+riwayat)
+    // butuh waktu lebih dari timeout default.
+    test.setTimeout(240_000);
     await login(page);
     await seedMockAgent(page);
 
@@ -147,7 +150,7 @@ test.describe("M6 workflows/analytics/notifications/backup", () => {
     await page.setInputFiles("#backup-import-file", downloadPath!);
     await page.fill("#backup-import-password", "password-e2e-backup");
     await page.getByRole("button", { name: "Pulihkan ke Workspace Ini" }).click();
-    await expect(page.getByText("Laporan Restore")).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText("Laporan Restore")).toBeVisible({ timeout: 120000 });
     await expect(page.getByText(/Secret yang tidak diekspor/)).toBeVisible();
   });
 });

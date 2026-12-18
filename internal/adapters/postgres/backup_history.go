@@ -140,67 +140,142 @@ func historyValueIn(v any) any {
 	}
 }
 
-// ImportHistoryRows inserts rows one by one with ON CONFLICT DO
-// NOTHING (dedupe by preserved UUID/unique keys). A row that violates
-// a foreign key is counted failed, never aborting the rest.
+// ImportHistoryRows inserts rows in batches with ON CONFLICT DO
+// NOTHING (dedupe by preserved/derived UUID and unique keys). A batch
+// that hits a foreign-key violation falls back to row-by-row so only
+// the offending rows are counted failed, never the whole table.
 func (s *Store) ImportHistoryRows(ctx context.Context, table string, rows []map[string]any) (int, int, error) {
 	cols, err := s.historyColumns(ctx, table)
 	if err != nil {
 		return 0, 0, err
 	}
-	colSet := map[string]bool{}
-	for _, c := range cols {
-		colSet[c] = true
-	}
 	inserted, failed := 0, 0
-	for _, row := range rows {
-		var useCols []string
-		var args []any
-		for _, c := range cols {
-			if v, ok := row[c]; ok {
-				useCols = append(useCols, c)
-				args = append(args, historyValueIn(v))
-			}
+	const batchSize = 200
+	for start := 0; start < len(rows); start += batchSize {
+		end := start + batchSize
+		if end > len(rows) {
+			end = len(rows)
 		}
-		if len(useCols) == 0 {
-			failed++
+		batch := rows[start:end]
+		n, err := s.importHistoryBatch(ctx, table, cols, batch)
+		if err == nil {
+			inserted += n
 			continue
 		}
-		placeholders := make([]string, len(useCols))
-		quoted := make([]string, len(useCols))
-		for i, c := range useCols {
-			placeholders[i] = fmt.Sprintf("$%d", i+1)
-			quoted[i] = `"` + c + `"`
-		}
-		query := fmt.Sprintf(
-			`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING`,
-			table, strings.Join(quoted, ","), strings.Join(placeholders, ","))
-		if table == "audit_logs" {
-			// No natural unique key: dedupe on the full event identity so
-			// re-importing the same backup does not duplicate the trail.
-			idx := map[string]int{}
-			for i, c := range useCols {
-				idx[c] = i + 1
+		for _, row := range batch {
+			n, err := s.importHistoryBatch(ctx, table, cols, []map[string]any{row})
+			if err != nil {
+				failed++
+				continue
 			}
-			query = fmt.Sprintf(
-				`INSERT INTO audit_logs (%s) SELECT %s WHERE NOT EXISTS (
-					SELECT 1 FROM audit_logs WHERE workspace_id=$%d AND actor_type=$%d
-					  AND actor_id=$%d AND action=$%d AND resource_type=$%d
-					  AND resource_id=$%d AND created_at=$%d)`,
-				strings.Join(quoted, ","), strings.Join(placeholders, ","),
-				idx["workspace_id"], idx["actor_type"], idx["actor_id"],
-				idx["action"], idx["resource_type"], idx["resource_id"], idx["created_at"])
-		}
-		tag, err := s.pool.Exec(ctx, query, args...)
-		if err != nil {
-			failed++
-			continue
-		}
-		if tag.RowsAffected() > 0 {
-			inserted++
+			inserted += n
 		}
 	}
 	return inserted, failed, nil
+}
+
+func (s *Store) importHistoryBatch(ctx context.Context, table string, cols []string, rows []map[string]any) (int, error) {
+	// Column set = union of keys present, in table column order; rows
+	// missing a column get NULL.
+	present := map[string]bool{}
+	for _, row := range rows {
+		for c := range row {
+			present[c] = true
+		}
+	}
+	var useCols []string
+	for _, c := range cols {
+		if present[c] {
+			useCols = append(useCols, c)
+		}
+	}
+	if len(useCols) == 0 {
+		return 0, domain.ErrInvalidInput
+	}
+	quoted := make([]string, len(useCols))
+	for i, c := range useCols {
+		quoted[i] = `"` + c + `"`
+	}
+	var args []any
+	var tuples []string
+	for _, row := range rows {
+		placeholders := make([]string, len(useCols))
+		for i, c := range useCols {
+			args = append(args, historyValueIn(row[c]))
+			placeholders[i] = fmt.Sprintf("$%d", len(args))
+		}
+		tuples = append(tuples, "("+strings.Join(placeholders, ",")+")")
+	}
+	if table == "audit_logs" && len(rows) == 1 {
+		// No natural unique key: dedupe on the full event identity so
+		// re-importing the same backup does not duplicate the trail.
+		idx := map[string]int{}
+		for i, c := range useCols {
+			idx[c] = i + 1
+		}
+		placeholders := make([]string, len(useCols))
+		for i := range useCols {
+			placeholders[i] = fmt.Sprintf("$%d", i+1)
+		}
+		tag, err := s.pool.Exec(ctx, fmt.Sprintf(
+			`INSERT INTO audit_logs (%s) SELECT %s WHERE NOT EXISTS (
+				SELECT 1 FROM audit_logs WHERE workspace_id=$%d AND actor_type=$%d
+				  AND actor_id=$%d AND action=$%d AND resource_type=$%d
+				  AND resource_id=$%d AND created_at=$%d)`,
+			strings.Join(quoted, ","), strings.Join(placeholders, ","),
+			idx["workspace_id"], idx["actor_type"], idx["actor_id"],
+			idx["action"], idx["resource_type"], idx["resource_id"], idx["created_at"]), args...)
+		if err != nil {
+			return 0, err
+		}
+		return int(tag.RowsAffected()), nil
+	}
+	if table == "audit_logs" {
+		// Batch audit dedupe via anti-join on event identity.
+		colIdx := map[string]int{}
+		for i, c := range useCols {
+			colIdx[c] = i
+		}
+		selCols := make([]string, len(useCols))
+		for i := range useCols {
+			selCols[i] = fmt.Sprintf("v.c%d", i)
+		}
+		// Casts: workspace_id uuid, created_at timestamptz, rest text/jsonb
+		// inferred from the target columns by Postgres for the others via
+		// explicit casts on the identity columns only.
+		tag, err := s.pool.Exec(ctx, fmt.Sprintf(
+			`INSERT INTO audit_logs (%s)
+			 SELECT %s FROM (VALUES %s) AS v(%s)
+			 WHERE NOT EXISTS (
+				SELECT 1 FROM audit_logs a
+				WHERE a.workspace_id = v.c%d::uuid AND a.actor_type = v.c%d
+				  AND a.actor_id = v.c%d AND a.action = v.c%d
+				  AND a.resource_type = v.c%d AND a.resource_id = v.c%d
+				  AND a.created_at = v.c%d::timestamptz)`,
+			strings.Join(quoted, ","), strings.Join(selCols, ","),
+			strings.Join(tuples, ","),
+			strings.Join(func() []string {
+				names := make([]string, len(useCols))
+				for i := range useCols {
+					names[i] = fmt.Sprintf("c%d", i)
+				}
+				return names
+			}(), ","),
+			colIdx["workspace_id"], colIdx["actor_type"], colIdx["actor_id"],
+			colIdx["action"], colIdx["resource_type"], colIdx["resource_id"],
+			colIdx["created_at"]), args...)
+		if err != nil {
+			return 0, err
+		}
+		return int(tag.RowsAffected()), nil
+	}
+	tag, err := s.pool.Exec(ctx, fmt.Sprintf(
+		`INSERT INTO %s (%s) VALUES %s ON CONFLICT DO NOTHING`,
+		table, strings.Join(quoted, ","), strings.Join(tuples, ",")), args...)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 func (s *Store) ListActiveWorkspaces(ctx context.Context) ([]ports.BackupWorkspaceRef, error) {
