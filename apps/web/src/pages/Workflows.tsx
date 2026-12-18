@@ -301,15 +301,15 @@ export function Workflows() {
         <div className="flex flex-wrap gap-2">
           {["all", "draft", "published"].map((s) => (
             <button key={s} type="button" onClick={() => setStatus(s)}
-              className={`cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors ${status === s ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
+              className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-3 md:py-1.5 ${status === s ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
               {s === "all" ? `Semua (${rows.length})` : `${s === "draft" ? "Draft" : "Aktif"} (${rows.filter((r) => r.status === s).length})`}
             </button>
           ))}
         </div>
-        <label className="flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-2">
+        <label className="flex min-h-[48px] w-full items-center gap-2 rounded-full border border-border bg-surface px-3.5 md:min-h-0 md:w-auto md:py-2">
           <Search className="h-4 w-4 shrink-0 text-text-muted" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari workflow atau trigger…" aria-label="Cari workflow"
-            className="w-52 bg-transparent text-[13px] text-text placeholder:text-text-muted focus:outline-none" />
+            className="w-full bg-transparent text-[14px] text-text placeholder:text-text-muted focus:outline-none md:w-52 md:text-[13px]" />
         </label>
       </div>
 
@@ -321,7 +321,52 @@ export function Workflows() {
           {rows.length === 0 ? "Belum ada workflow. Klik \"Buat Workflow\" atau buka Template Unggulan di Visual Builder." : "Tidak ada workflow yang cocok dengan filter."}
         </Card>
       ) : (
-        <Card className="mt-4 overflow-x-auto p-0">
+        <>
+        <ul className="mt-4 flex flex-col gap-3 md:hidden">
+          {pageItems.map((wf) => (
+            <li key={wf.id}>
+              <Card className="p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <Link to={`/workflows/${wf.id}`} className="block truncate text-[15px] font-bold text-text">{wf.name}</Link>
+                    <p className="truncate text-[12px] text-text-muted">{wf.slug} · {wf.steps.length} step · {wf.run_count} run</p>
+                  </div>
+                  <WorkflowStatusPill workflow={wf} />
+                </div>
+                <dl className="mt-3 space-y-1.5 border-t border-border pt-3 text-[12px]">
+                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Trigger</dt><dd className="truncate text-right font-semibold text-text">{triggerLabel(wf)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Agents</dt><dd className="truncate text-right font-semibold text-text">{agentNames(wf)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Run terakhir</dt><dd className="font-semibold text-text">{fmtRelative(wf.last_run_at)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Success rate</dt><dd className="font-semibold text-text">{wf.success_rate_percent === undefined ? "—" : `${wf.success_rate_percent.toFixed(1).replace(".", ",")}%`}</dd></div>
+                </dl>
+                <div className="mt-3 flex gap-2">
+                  <Link
+                    to={`/workflows/${wf.id}/builder`}
+                    className="flex min-h-[44px] flex-1 items-center justify-center rounded-md bg-brand-100 px-3 text-[13px] font-semibold text-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                  >
+                    Builder
+                  </Link>
+                  <Link
+                    to={`/workflows/${wf.id}`}
+                    className="flex min-h-[44px] flex-1 items-center justify-center rounded-md border border-border px-3 text-[13px] font-semibold text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                  >
+                    Detail
+                  </Link>
+                  {wf.status === "published" && (
+                    <button
+                      type="button"
+                      onClick={() => { setRunTarget(wf); setRunInput(""); }}
+                      className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-md bg-brand-700 px-3 text-[13px] font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                    >
+                      <Play className="h-4 w-4" aria-hidden="true" /> Jalankan
+                    </button>
+                  )}
+                </div>
+              </Card>
+            </li>
+          ))}
+        </ul>
+        <Card className="mt-4 hidden overflow-x-auto p-0 md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted"><tr>
               <th className="px-4 py-3">Workflow</th>
@@ -399,6 +444,7 @@ export function Workflows() {
             </tbody>
           </table>
         </Card>
+        </>
       )}
 
       {visible.length > 0 && (

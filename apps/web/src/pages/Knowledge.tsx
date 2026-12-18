@@ -164,7 +164,7 @@ export function Knowledge() {
       <div className="mb-4 flex flex-wrap gap-1.5" role="group" aria-label="Filter tipe sumber">
         {chips.map((c) => (
           <button key={c.key} type="button" onClick={() => setFilter(c.key)}
-            className={`cursor-pointer rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition-colors ${filter === c.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
+            className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-1.5 ${filter === c.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
             {c.label}{c.count !== undefined ? ` (${c.count})` : ""}
           </button>
         ))}
@@ -202,7 +202,64 @@ export function Knowledge() {
         </Card>
       </div>
 
-      <Card className="mt-4 overflow-x-auto !p-0">
+      <ul className="mt-4 flex flex-col gap-3 md:hidden">
+        {loading && !data ? (
+          <Card className="py-10 text-center text-sm text-text-muted">Memuat knowledge…</Card>
+        ) : (data?.sources.length ?? 0) === 0 ? (
+          <Card className="py-10 text-center text-sm text-text-muted">
+            <BookOpen className="mx-auto mb-2 h-6 w-6" aria-hidden="true" />
+            Belum ada sumber knowledge. Tambah dokumen, playbook, SOP, atau dataset teks pertama.
+          </Card>
+        ) : (data?.sources ?? []).map((src) => (
+          <li key={src.id}>
+            <Card className="p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <button type="button" onClick={() => navigate(`/knowledge/${src.id}`)} className="block max-w-full cursor-pointer truncate text-left text-[15px] font-bold text-text">
+                    {src.name}
+                  </button>
+                  {src.description && <p className="mt-0.5 line-clamp-2 text-[12px] text-text-muted">{src.description}</p>}
+                </div>
+                <span className={`shrink-0 rounded-full px-2.5 py-1 text-[12px] font-semibold ${src.status === "indexed" ? "bg-brand-50 text-brand-800" : "bg-surface-muted text-text-muted"}`}>
+                  {src.status === "indexed" ? "Indexed" : "Arsip"}
+                </span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <span className={`rounded-full px-2.5 py-1 text-[12px] font-semibold ${TYPE_CLS[src.source_type] ?? TYPE_CLS.document}`}>
+                  {TYPE_LABEL[src.source_type] ?? src.source_type}
+                </span>
+                <span className="rounded-full bg-surface-muted px-2.5 py-1 text-[12px] font-semibold text-text-muted">{src.collection}</span>
+                <span className="rounded-full bg-surface-muted px-2.5 py-1 text-[12px] font-semibold text-text-muted">{src.chunk_count} chunks</span>
+              </div>
+              <p className="mt-2 truncate text-[12px] text-text-muted">
+                {src.agent_names.length ? src.agent_names.join(", ") : "Belum di-assign ke agent"} · {fmtDate(src.updated_at)}
+              </p>
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigate(`/knowledge/${src.id}`)}
+                  className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-md bg-brand-100 px-3 text-[13px] font-semibold text-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                >
+                  Detail
+                </button>
+                {src.status === "indexed" ? (
+                  <button type="button" aria-label={`Arsipkan ${src.name}`} onClick={() => void setStatus(src, "archived")}
+                    className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-border px-3 text-[13px] font-semibold text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+                    <Archive className="h-4 w-4" aria-hidden="true" /> Arsipkan
+                  </button>
+                ) : (
+                  <button type="button" aria-label={`Aktifkan ${src.name}`} onClick={() => void setStatus(src, "indexed")}
+                    className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-border px-3 text-[13px] font-semibold text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+                    <RotateCcw className="h-4 w-4" aria-hidden="true" /> Aktifkan
+                  </button>
+                )}
+              </div>
+            </Card>
+          </li>
+        ))}
+      </ul>
+
+      <Card className="mt-4 hidden overflow-x-auto !p-0 md:block">
         <table className="w-full min-w-[820px] text-left text-[13px]">
           <thead>
             <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">

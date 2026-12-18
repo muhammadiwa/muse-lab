@@ -131,7 +131,7 @@ export function Notifications() {
         title="Notifikasi"
         description="Event nyata workspace: persetujuan menunggu, run dan workflow selesai/gagal, serta sesi akun yang perlu perhatian."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:items-center">
             {unread > 0 && (
               <Button variant="secondary" onClick={() => void markAll()}>
                 <CheckCheck className="h-4 w-4" /> Tandai Semua Dibaca ({unread})
@@ -169,7 +169,7 @@ export function Notifications() {
       <div className="mb-3 flex gap-2">
         {[{ key: false, label: "Semua" }, { key: true, label: `Belum Dibaca (${unread})` }].map((f) => (
           <button key={String(f.key)} type="button" onClick={() => setUnreadOnly(f.key)}
-            className={`cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors ${unreadOnly === f.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
+            className={`flex min-h-[44px] cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-3 md:py-1.5 ${unreadOnly === f.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
             {f.label}
           </button>
         ))}
@@ -186,28 +186,30 @@ export function Notifications() {
         <Card className="p-0">
           <ul className="divide-y divide-border">
             {rows.map((n) => (
-              <li key={n.id} className={`flex items-start gap-3 px-4 py-3 ${n.read_at ? "" : "bg-brand-50/60"}`}>
+              <li key={n.id} className={`flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:gap-3 ${n.read_at ? "" : "bg-brand-50/60"}`}>
+                <div className="flex min-w-0 flex-1 items-start gap-3">
                 <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.read_at ? "bg-border" : "bg-brand-700"}`} />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-text">
                     {n.title}
-                    <span className="ml-2 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-text-muted">
+                    <span className="ml-2 rounded-full bg-surface-muted px-2 py-0.5 text-[12px] font-semibold text-text-muted">
                       {TYPE_LABEL[n.type] ?? n.type}
                     </span>
                   </p>
                   {n.body && <p className="mt-0.5 break-words text-[13px] text-text-muted">{n.body}</p>}
-                  <p className="mt-0.5 text-[11px] text-text-muted">{fmtDate(n.created_at)}{n.read_at ? " · dibaca" : ""}</p>
+                  <p className="mt-0.5 text-[12px] text-text-muted">{fmtDate(n.created_at)}{n.read_at ? " · dibaca" : ""}</p>
                 </div>
-                <div className="flex shrink-0 gap-1">
+                </div>
+                <div className="flex shrink-0 gap-2 pl-5 sm:pl-0">
                   {n.link && (
                     <Link to={n.link} onClick={() => void markRead(n)}
-                      className="rounded-lg border border-border px-2.5 py-1.5 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text">
+                      className="flex min-h-[44px] items-center rounded-lg border border-border px-3.5 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2.5 md:py-1.5">
                       Buka
                     </Link>
                   )}
                   {!n.read_at && (
                     <button type="button" onClick={() => void markRead(n)}
-                      className="cursor-pointer rounded-lg border border-border px-2.5 py-1.5 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text">
+                      className="flex min-h-[44px] cursor-pointer items-center rounded-lg border border-border px-3.5 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2.5 md:py-1.5">
                       Tandai Dibaca
                     </button>
                   )}

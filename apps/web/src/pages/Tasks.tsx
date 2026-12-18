@@ -167,12 +167,12 @@ export function Tasks() {
             </Pill>
           ))}
         </div>
-        <label className="flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-2">
+        <label className="flex min-h-[48px] w-full items-center gap-2 rounded-full border border-border bg-surface px-3.5 md:min-h-0 md:w-auto md:py-2">
           <Search className="h-4 w-4 shrink-0 text-text-muted" />
           <input
             value={query} onChange={(e) => setQuery(e.target.value)}
             placeholder="Cari task atau agent…" aria-label="Cari task"
-            className="w-48 bg-transparent text-[13px] text-text placeholder:text-text-muted focus:outline-none"
+            className="w-full bg-transparent text-[14px] text-text placeholder:text-text-muted focus:outline-none md:w-48 md:text-[13px]"
           />
         </label>
       </div>
@@ -189,7 +189,31 @@ export function Tasks() {
             : "Tidak ada task yang cocok dengan filter saat ini."}
         </Card>
       ) : (
-        <Card className="mt-4 overflow-x-auto p-0">
+        <>
+        <ul className="mt-4 flex flex-col gap-3 md:hidden">
+          {pageItems.map((r) => (
+            <li key={r.id}>
+              <button
+                type="button"
+                onClick={() => openDetail(r)}
+                aria-label={`Detail task ${r.title}`}
+                className="w-full cursor-pointer rounded-lg border border-border bg-surface p-4 text-left shadow-card focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+              >
+                <span className="flex items-start justify-between gap-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-bold text-text">{r.title}</span>
+                    <span className="block text-[12px] capitalize text-text-muted">{r.execution_mode.replace(/_/g, " ")} · {r.agent_name}</span>
+                  </span>
+                  <StatusPill status={r.status} />
+                </span>
+                <span className="mt-2 block text-[12px] text-text-muted">
+                  {r.run_count} run{r.latest_run_status ? ` · terakhir ${r.latest_run_status.replace(/_/g, " ")}` : ""} · {fmtDate(r.created_at)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <Card className="mt-4 hidden overflow-x-auto p-0 md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-[11px] uppercase text-text-muted"><tr>
               <th className="px-4 py-3">Task</th><th className="px-4 py-3">Agent</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Run</th><th className="px-4 py-3">Dibuat</th>
@@ -214,6 +238,7 @@ export function Tasks() {
             </tbody>
           </table>
         </Card>
+        </>
       )}
 
       {visible.length > 0 && (
@@ -342,7 +367,7 @@ export function Tasks() {
 
 function Pill({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className={`cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
+    <button type="button" onClick={onClick} className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-3 md:py-1.5 ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
   );
 }
 

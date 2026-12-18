@@ -274,7 +274,7 @@ export function Settings() {
   const revokeCard = (
     <Card className="mt-4 border-danger/40 bg-danger/5">
       <div className="flex flex-wrap items-center gap-3">
-        <div className="min-w-[240px] flex-1">
+        <div className="min-w-0 flex-1 sm:min-w-[240px]">
           <p className="flex items-center gap-1.5 text-[15px] font-bold text-danger">
             <ShieldAlert className="h-4 w-4" /> Revoke All Gateway Sessions
           </p>
@@ -299,11 +299,11 @@ export function Settings() {
         actions={<Button onClick={() => void save()} loading={saving}><Save className="h-4 w-4" /> Simpan Perubahan</Button>}
       />
 
-      <div className="mb-4 flex flex-wrap gap-1.5" role="tablist" aria-label="Tab pengaturan">
+      <div className="no-scrollbar -mx-4 mb-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0" role="tablist" aria-label="Tab pengaturan">
         {TABS.map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
             onClick={() => setTab(t.key)}
-            className={`cursor-pointer rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition-colors ${tab === t.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
+            className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-1.5 ${tab === t.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
             {t.label}
           </button>
         ))}

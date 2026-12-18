@@ -65,7 +65,7 @@ export function Audit() {
   useEffect(() => { setPage(1); }, [action, resourceType, result, perPage]);
 
   const selectClass =
-    "cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30";
+    "min-h-[44px] cursor-pointer rounded-md border border-border bg-surface px-2 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30 md:min-h-0 md:py-1.5";
 
   return (
     <div>
@@ -99,7 +99,7 @@ export function Audit() {
             onChange={(e) => setResourceType(e.target.value)}
             placeholder="mis. skill, agent, room"
             aria-label="Filter tipe resource"
-            className="w-48 rounded-md border border-border bg-surface px-2.5 py-1.5 text-[13px] text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/30"
+            className="min-h-[44px] w-full min-w-0 flex-1 rounded-md border border-border bg-surface px-2.5 text-[13px] text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/30 md:min-h-0 md:w-48 md:flex-none md:py-1.5"
           />
         </label>
       </div>
@@ -112,7 +112,25 @@ export function Audit() {
           Tidak ada event audit yang cocok dengan filter saat ini.
         </Card>
       ) : (
-        <Card className="mt-4 overflow-x-auto p-0">
+        <>
+        <ul className="mt-4 flex flex-col gap-3 md:hidden">
+          {items.map((a) => (
+            <li key={a.id}>
+              <Card className="p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="min-w-0 break-all font-mono text-[13px] font-semibold text-text">{a.action}</p>
+                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-[12px] font-semibold capitalize ${resultClass(a.result)}`}>{a.result}</span>
+                </div>
+                <p className="mt-1 text-[12px] text-text-muted">{fmtDate(a.created_at)}</p>
+                <dl className="mt-2 space-y-1 text-[12px]">
+                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Resource</dt><dd className="min-w-0 truncate text-right font-semibold text-text">{a.resource_type} · {a.resource_id}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Aktor</dt><dd className="min-w-0 truncate text-right font-semibold capitalize text-text">{a.actor_type} · {a.actor_id}</dd></div>
+                </dl>
+              </Card>
+            </li>
+          ))}
+        </ul>
+        <Card className="mt-4 hidden overflow-x-auto p-0 md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-[11px] uppercase text-text-muted"><tr>
               <th className="px-4 py-3">Waktu</th><th className="px-4 py-3">Aksi</th><th className="px-4 py-3">Resource</th><th className="px-4 py-3">Aktor</th><th className="px-4 py-3">Hasil</th>
@@ -138,6 +156,7 @@ export function Audit() {
             </tbody>
           </table>
         </Card>
+        </>
       )}
 
       {meta && meta.total_items > 0 && (

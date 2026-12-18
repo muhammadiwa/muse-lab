@@ -505,9 +505,66 @@ export function WorkflowBuilder() {
     });
   }
 
+  const pinchRef = useRef<{ pointers: Map<number, { x: number; y: number }>; dist: number; view: Viewport; mid: { x: number; y: number } } | null>(null);
+
   // Background pointer: drag = pan, shift+drag = marquee multi-select,
-  // plain click clears selection.
+  // plain click clears selection, two fingers = pinch zoom (touch).
   function onBackgroundPointerDown(e: React.PointerEvent) {
+    if (e.pointerType === "touch") {
+      const el = canvasRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const existing = pinchRef.current;
+      const pointers = existing?.pointers ?? new Map<number, { x: number; y: number }>();
+      pointers.set(e.pointerId, { x: e.clientX - rect.left, y: e.clientY - rect.top });
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        pinchRef.current = {
+          pointers,
+          dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+          view: viewRef.current,
+          mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+        };
+        const onPinchMove = (ev: PointerEvent) => {
+          const pinch = pinchRef.current;
+          if (!pinch || !pinch.pointers.has(ev.pointerId)) return;
+          pinch.pointers.set(ev.pointerId, { x: ev.clientX - rect.left, y: ev.clientY - rect.top });
+          if (pinch.pointers.size !== 2) return;
+          const [p1, p2] = [...pinch.pointers.values()];
+          const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y) || 1;
+          const zoom = Math.max(0.25, Math.min(2, pinch.view.zoom * (dist / pinch.dist)));
+          const wx = (pinch.mid.x - pinch.view.x) / pinch.view.zoom;
+          const wy = (pinch.mid.y - pinch.view.y) / pinch.view.zoom;
+          const midNow = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+          setView({ zoom, x: midNow.x - wx * zoom, y: midNow.y - wy * zoom });
+        };
+        const onPinchUp = (ev: PointerEvent) => {
+          pinchRef.current?.pointers.delete(ev.pointerId);
+          if (!pinchRef.current || pinchRef.current.pointers.size === 0) {
+            pinchRef.current = null;
+            window.removeEventListener("pointermove", onPinchMove);
+            window.removeEventListener("pointerup", onPinchUp);
+            window.removeEventListener("pointercancel", onPinchUp);
+          }
+        };
+        window.addEventListener("pointermove", onPinchMove);
+        window.addEventListener("pointerup", onPinchUp);
+        window.addEventListener("pointercancel", onPinchUp);
+        return;
+      }
+      // First touch finger falls through to the pan handler below; make
+      // sure the pointer is forgotten when it lifts without a pinch.
+      const forget = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId) return;
+        pinchRef.current?.pointers.delete(ev.pointerId);
+        if (pinchRef.current && pinchRef.current.pointers.size === 0) pinchRef.current = null;
+        window.removeEventListener("pointerup", forget);
+        window.removeEventListener("pointercancel", forget);
+      };
+      pinchRef.current = { pointers, dist: 1, view: viewRef.current, mid: { x: 0, y: 0 } };
+      window.addEventListener("pointerup", forget);
+      window.addEventListener("pointercancel", forget);
+    }
     if (e.button !== 0) return;
     const startView = viewRef.current;
     const startX = e.clientX;
@@ -516,6 +573,7 @@ export function WorkflowBuilder() {
     const startWorld = worldPoint(e.clientX, e.clientY);
     let moved = false;
     const onMove = (ev: PointerEvent) => {
+      if (pinchRef.current && pinchRef.current.pointers.size >= 2) return;
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
       if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
@@ -1008,7 +1066,7 @@ export function WorkflowBuilder() {
   return (
     <div>
       <style>{`@keyframes muse-flow { to { stroke-dashoffset: -28; } } .muse-flow-line { stroke-dasharray: 7 7; animation: muse-flow 0.7s linear infinite; }`}</style>
-      <Link to="/workflows" className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-semibold text-text-muted hover:text-brand-700">
+      <Link to="/workflows" className="mb-1 inline-flex min-h-[44px] items-center gap-1.5 text-[13px] font-semibold text-text-muted hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:mb-3 md:min-h-0">
         <ArrowLeft className="h-4 w-4" /> Kembali ke Workflows
       </Link>
 
@@ -1031,7 +1089,7 @@ export function WorkflowBuilder() {
                     if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                     if (e.key === "Escape") setEditingName(null);
                   }}
-                  className="h-9 min-w-[240px] rounded-md border border-brand-700 bg-surface px-2 text-[18px] font-bold text-text focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+                  className="h-11 w-full min-w-0 rounded-md border border-brand-700 bg-surface px-2 text-[18px] font-bold text-text focus:outline-none focus:ring-2 focus:ring-brand-700/20 md:h-9 md:min-w-[240px]"
                 />
               ) : (
                 <h1
@@ -1065,8 +1123,8 @@ export function WorkflowBuilder() {
               {wf.slug} · {triggerLabel(wf)}
             </p>
           </div>
-          <div className="relative flex shrink-0 flex-wrap items-center gap-2">
-            <Button variant="secondary" onClick={() => void toggleHistory()} className="h-10 text-[13px]">
+          <div className="relative grid shrink-0 grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
+            <Button variant="secondary" onClick={() => void toggleHistory()} className="h-11 text-[13px] md:h-10">
               <History className="h-3.5 w-3.5" /> v{wf.version} · History
               <ChevronDown className="h-3.5 w-3.5" />
             </Button>
@@ -1088,13 +1146,13 @@ export function WorkflowBuilder() {
                 )}
               </div>
             )}
-            <Button variant="secondary" loading={busy === "validate"} onClick={() => void doValidate()} className="h-10 text-[13px]">
+            <Button variant="secondary" loading={busy === "validate"} onClick={() => void doValidate()} className="h-11 text-[13px] md:h-10">
               Validate
             </Button>
-            <Button variant="secondary" loading={busy === "test"} onClick={() => void doTestRun()} className="h-10 text-[13px]">
+            <Button variant="secondary" loading={busy === "test"} onClick={() => void doTestRun()} className="h-11 text-[13px] md:h-10">
               <Play className="h-3.5 w-3.5" /> Test Run
             </Button>
-            <Button loading={busy === "publish"} onClick={() => void doPublish()} className="h-10 text-[13px]">
+            <Button loading={busy === "publish"} onClick={() => void doPublish()} className="h-11 text-[13px] md:h-10">
               {wf.has_unpublished_changes ? "Publish Ulang" : "Publish"}
             </Button>
           </div>
@@ -1116,14 +1174,14 @@ export function WorkflowBuilder() {
             <h2 className="text-[15px] font-bold text-text">Node Library</h2>
             <button type="button" data-testid="open-node-picker" title="Cari dan tambah node"
               onClick={() => setPicker({ fromKey: null })}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-brand-700 text-white hover:bg-brand-800">
+              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-brand-700 text-white hover:bg-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-7 md:w-7">
               <Plus className="h-4 w-4" />
             </button>
           </div>
           <p className="mt-0.5 text-[11px] leading-snug text-text-muted">
             Seret item ke canvas, klik untuk menambah, atau klik + di port
-            node. Seret latar untuk pan, roda mouse untuk zoom, Shift+seret
-            untuk memilih banyak node.
+            node. Seret latar untuk pan, roda mouse atau cubit (pinch) untuk
+            zoom, Shift+seret untuk memilih banyak node.
           </p>
           {libraryGroups.map((group) => (
             <div key={group.title} className="mt-4">
@@ -1140,7 +1198,7 @@ export function WorkflowBuilder() {
                       }
                     }}
                     onClick={item.action}
-                    className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-left text-[13px] font-medium text-text transition-colors hover:border-brand-700/50 hover:bg-brand-50 active:cursor-grabbing">
+                    className="flex min-h-[44px] w-full cursor-grab items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-left text-[13px] font-medium text-text transition-colors hover:border-brand-700/50 hover:bg-brand-50 active:cursor-grabbing">
                     <item.icon className="h-4 w-4 shrink-0 text-brand-700" />
                     {item.label}
                   </button>
@@ -1181,7 +1239,7 @@ export function WorkflowBuilder() {
               const p = worldPoint(e.clientX, e.clientY);
               setPicker({ fromKey: null, at: { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 } });
             }}
-            className="relative h-[640px] cursor-grab touch-none overflow-hidden active:cursor-grabbing"
+            className="relative h-[520px] cursor-grab touch-none overflow-hidden active:cursor-grabbing md:h-[640px]"
             style={{
               backgroundImage: "radial-gradient(circle, rgba(23,37,29,0.16) 1px, transparent 1px)",
               backgroundSize: `${GRID * view.zoom}px ${GRID * view.zoom}px`,
@@ -1466,7 +1524,7 @@ export function WorkflowBuilder() {
                       className="h-8 w-full bg-transparent text-[14px] text-text focus:outline-none"
                     />
                     <button type="button" aria-label="Tutup node picker" onClick={() => setPicker(null)}
-                      className="cursor-pointer rounded-full p-1 text-text-muted hover:bg-surface-muted hover:text-text">
+                      className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-auto md:w-auto md:p-1">
                       <X className="h-4 w-4" />
                     </button>
                   </div>
@@ -1502,41 +1560,41 @@ export function WorkflowBuilder() {
           <div className="flex flex-wrap items-center justify-center gap-2 border-t border-border px-4 py-3">
             <div className="flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1">
               <button type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={undoStack.length === 0} onClick={undo}
-                className="cursor-pointer rounded-full p-1.5 text-text-muted hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-35">
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-35 md:h-auto md:w-auto md:p-1.5">
                 <Undo2 className="h-3.5 w-3.5" />
               </button>
               <button type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={redoStack.length === 0} onClick={redo}
-                className="cursor-pointer rounded-full p-1.5 text-text-muted hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-35">
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-35 md:h-auto md:w-auto md:p-1.5">
                 <Redo2 className="h-3.5 w-3.5" />
               </button>
               <span className="mx-1 h-4 w-px bg-border" />
               <button type="button" aria-label="Perkecil canvas" onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.25, +(v.zoom - 0.1).toFixed(2)) }))}
-                className="cursor-pointer rounded-full p-1 text-text-muted hover:bg-surface-muted hover:text-text">
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-auto md:w-auto md:p-1">
                 <Minus className="h-3.5 w-3.5" />
               </button>
               <span className="w-12 text-center text-[12px] font-semibold text-text">{Math.round(view.zoom * 100)}%</span>
               <button type="button" aria-label="Perbesar canvas" onClick={() => setView((v) => ({ ...v, zoom: Math.min(2, +(v.zoom + 0.1).toFixed(2)) }))}
-                className="cursor-pointer rounded-full p-1 text-text-muted hover:bg-surface-muted hover:text-text">
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-auto md:w-auto md:p-1">
                 <Plus className="h-3.5 w-3.5" />
               </button>
               <button type="button" onClick={() => setView((v) => ({ ...v, zoom: 1 }))}
-                className="cursor-pointer rounded-full px-2 py-1 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text">
+                className="flex min-h-[44px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-1">
                 Reset 100%
               </button>
               <button type="button" aria-label="Fit view" title="Fit view" data-testid="fit-view" onClick={fitView}
-                className="cursor-pointer rounded-full p-1.5 text-text-muted hover:bg-surface-muted hover:text-text">
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-auto md:w-auto md:p-1.5">
                 <Maximize className="h-3.5 w-3.5" />
               </button>
             </div>
             <button type="button" onClick={() => setPicker({ fromKey: selectedKey })}
-              className="flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-brand-700/50 hover:bg-brand-50">
+              className="flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-brand-700/50 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-10">
               <Plus className="h-3.5 w-3.5" /> Tambah Node
             </button>
             <button type="button" data-testid="add-sticky-note" onClick={() => addNote()}
-              className="flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-warning/60 hover:bg-warning/10">
+              className="flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-warning/60 hover:bg-warning/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-10">
               <StickyNote className="h-3.5 w-3.5" /> Catatan
             </button>
-            <Button loading={busy === "execute"} onClick={() => void doExecute()} className="h-10 text-[13px]">
+            <Button loading={busy === "execute"} onClick={() => void doExecute()} className="h-11 text-[13px] md:h-10">
               <Play className="h-3.5 w-3.5" /> Execute Workflow
             </Button>
           </div>

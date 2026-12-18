@@ -108,3 +108,19 @@ body {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+input,
+select,
+textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  /* Grid/flex children must be allowed to shrink below content size so
+     long select options or labels cannot push cards past the viewport. */
+  .grid > *,
+  .flex > * {
+    min-width: 0;
+  }
+}

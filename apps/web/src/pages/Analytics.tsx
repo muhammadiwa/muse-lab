@@ -203,7 +203,7 @@ export function Analytics() {
                 <tbody>
                   {data.mcp.top_tools.map((t) => (
                     <tr key={t.tool_name} className="border-b border-border last:border-0">
-                      <td className="px-4 py-2.5 font-mono text-[13px] text-text">{t.tool_name}</td>
+                      <td className="break-all px-4 py-2.5 font-mono text-[12px] text-text md:text-[13px]">{t.tool_name}</td>
                       <td className="px-4 py-2.5 text-text-muted">{t.total}</td>
                       <td className="px-4 py-2.5 text-brand-800">{t.succeeded}</td>
                       <td className="px-4 py-2.5 text-danger">{t.failed}</td>
@@ -223,7 +223,7 @@ export function Analytics() {
 function StatCard({ label, value, sub }: { label: string; value: string; sub: string }) {
   return (
     <Card>
-      <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">{label}</p>
+      <p className="text-[12px] font-bold uppercase tracking-wide text-text-muted">{label}</p>
       <p className="mt-1 text-[28px] font-extrabold leading-none text-text">{value}</p>
       <p className="mt-1.5 text-[12px] capitalize text-text-muted">{sub}</p>
     </Card>
