@@ -49,7 +49,7 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 12*1024*1024)
+	r.Body = http.MaxBytesReader(w, r.Body, 72*1024*1024) // DR history backups are larger
 	var req struct {
 		Password string `json:"password"`
 		Content  string `json:"content"`

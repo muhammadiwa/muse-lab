@@ -11,6 +11,8 @@ function fmtDate(iso: string): string {
 }
 
 function reportLines(r: BackupReport): string[] {
+  const h = r.history_rows ?? {};
+  const historyTotal = Object.values(h).reduce((a, b) => a + b, 0);
   return [
     `Skill: ${r.skills_created} dibuat, ${r.skills_updated} diperbarui`,
     `Agent: ${r.agents_created} dibuat, ${r.agents_updated} diperbarui, ${r.agents_unchanged} tidak berubah`,
@@ -18,6 +20,9 @@ function reportLines(r: BackupReport): string[] {
     `MCP: ${r.mcp_servers_upserted} server, ${r.mcp_tools_upserted} tool`,
     `Workflow: ${r.workflows_created} dibuat, ${r.workflows_updated} diperbarui`,
     `Secret yang tidak diekspor/dipulihkan: ${r.secrets_skipped}`,
+    `Riwayat dipulihkan: ${historyTotal} baris (knowledge ${h.knowledge_sources ?? 0}, room ${h.rooms ?? 0}, pesan ${h.messages ?? 0}, run workflow ${h.workflow_runs ?? 0}, run task ${h.task_runs ?? 0}, audit ${h.audit_logs ?? 0})`,
+    ...(r.history_skipped ? [`Riwayat dilewati karena referensi tidak utuh: ${r.history_skipped} baris`] : []),
+    ...(r.room_files ? [`Byte file room dipulihkan: ${r.room_files} file`] : []),
   ];
 }
 
@@ -99,7 +104,7 @@ export function Backup() {
     <div>
       <HeroBand
         title="Backup & Restore"
-        description="Ekspor definisi workspace (skill, agent, server MCP, workflow, metadata akun) sebagai file terenkripsi AES-256-GCM dengan kunci dari password (Argon2id). Impor menggabungkan data tanpa menghapus yang sudah ada."
+        description="Backup disaster-recovery workspace: definisi (skill, agent, server MCP, workflow termasuk draft-vs-live, pengaturan) plus riwayat lengkap (knowledge, room & pesan, run, approval, audit) sebagai file terenkripsi AES-256-GCM dengan kunci dari password (Argon2id). Impor menggabungkan data tanpa menghapus yang sudah ada; run yang sedang aktif saat backup diparkir terminal agar tidak mengeksekusi ulang."
       />
 
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}

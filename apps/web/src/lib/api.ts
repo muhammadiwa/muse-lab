@@ -896,6 +896,9 @@ export interface BackupReport {
   workflows_created: number;
   workflows_updated: number;
   secrets_skipped: number;
+  history_rows?: Record<string, number>;
+  history_skipped?: number;
+  room_files?: number;
   warnings: string[];
 }
 

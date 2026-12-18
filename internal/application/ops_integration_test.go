@@ -582,8 +582,12 @@ func TestBackupRoundTripIntegration(t *testing.T) {
 		report.WorkflowsCreated != 1 || report.MCPServersUpsert != 1 || report.MCPToolsUpsert != 1 {
 		t.Fatalf("import report = %+v", report)
 	}
-	if len(report.Warnings) > 0 {
-		t.Fatalf("import warnings = %v", report.Warnings)
+	// The only expected warning is the honest note that workspace
+	// identity/settings were restored from the backup (M7 DR).
+	for _, w := range report.Warnings {
+		if !strings.Contains(w, "pengaturan workspace dipulihkan") {
+			t.Fatalf("unexpected import warning: %v", report.Warnings)
+		}
 	}
 
 	agentsB, err := h.store.ListAgents(h.ctx, wsB)

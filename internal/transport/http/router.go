@@ -242,8 +242,9 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 	})
 
 	// Global request-body ceiling (largest legitimate body is the
-	// 12 MiB backup import / 11 MiB room upload, capped tighter there).
-	return http.MaxBytesHandler(r, 16<<20)
+	// 72 MiB DR backup import, capped tighter there; room uploads
+	// have their own tighter cap).
+	return http.MaxBytesHandler(r, 80<<20)
 }
 
 // --- Health ---

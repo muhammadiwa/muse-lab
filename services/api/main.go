@@ -102,9 +102,10 @@ func run() error {
 	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, extraProviders...)
 	agentsSvc := application.NewAgentUseCase(store, store, store, vaultAdapter, audit, providers...)
 	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, store, store, store, audit, log)
+	var fileStore ports.FileStore
 	switch cfg.FileStorageBackend {
 	case "local":
-		runtimeSvc.SetFileStore(filestore.NewLocal(cfg.FileStorageDir))
+		fileStore = filestore.NewLocal(cfg.FileStorageDir)
 	case "r2":
 		r2Store, ferr := filestore.NewR2(
 			filestore.R2Endpoint(cfg.R2AccountID), cfg.R2Bucket,
@@ -112,15 +113,22 @@ func run() error {
 		if ferr != nil {
 			return ferr
 		}
-		runtimeSvc.SetFileStore(r2Store)
+		fileStore = r2Store
 	default:
 		return fmt.Errorf("FILE_STORAGE_BACKEND %q tidak dikenal (pakai local atau r2)", cfg.FileStorageBackend)
 	}
+	runtimeSvc.SetFileStore(fileStore)
 	runtimeSvc.SetThreadBindingDisabled(os.Getenv("MUSE_THREAD_BINDING") == "0")
 	runtimeSvc.SetSecretVault(vaultAdapter, store)
 	runtimeSvc.SetMCPClient(mcpclient.New())
 	dashSvc := application.NewDashboardUseCase(store, store, store)
 	opsSvc := application.NewOpsUseCase(store, agentsSvc, accountsSvc, runtimeSvc, audit, log)
+	opsSvc.SetFileStore(fileStore)
+	if cfg.BackupScheduleHours > 0 {
+		opsSvc.StartScheduledBackup(ctx, cfg.BackupDir, cfg.BackupPassword, cfg.BackupKeep,
+			time.Duration(cfg.BackupScheduleHours)*time.Hour, time.Minute)
+		log.Info("scheduled backup enabled", "every_hours", cfg.BackupScheduleHours, "dir", cfg.BackupDir, "keep", cfg.BackupKeep)
+	}
 	opsSvc.SetVAPIDKeys(os.Getenv("VAPID_PUBLIC_KEY"), os.Getenv("VAPID_PRIVATE_KEY"))
 	opsSvc.SetSecretVault(vaultAdapter, store)
 	runtimeSvc.SetNotifier(opsSvc)

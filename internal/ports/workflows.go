@@ -101,6 +101,9 @@ type WorkflowRepository interface {
 	SetWorkflowStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.WorkflowStatus) error
 	// PublishWorkflow snapshots the draft as the live definition.
 	PublishWorkflow(ctx context.Context, w *domain.Workflow) error
+	// RestoreWorkflowLiveState writes draft version + published snapshot
+	// exactly (backup DR restore of draft-vs-live state).
+	RestoreWorkflowLiveState(ctx context.Context, workspaceID, workflowID uuid.UUID, version int, publishedVersion *int, publishedName *string, publishedSteps []domain.WorkflowStep) error
 	UpdateWorkflowTrigger(ctx context.Context, workspaceID, id uuid.UUID, up WorkflowTriggerUpdate) error
 	// UpdateWorkflowStepPositions persists canvas positions without
 	// bumping the workflow version or snapshotting a revision.

@@ -1,6 +1,7 @@
 package application
 
 import (
+	"os"
 	"strings"
 
 	"github.com/google/uuid"
@@ -268,5 +269,207 @@ func TestWorkflowMCPNodeAgentPolicyIntegration(t *testing.T) {
 	}
 	if handler.calls != 2 {
 		t.Fatalf("over-limit tool executed: calls=%d", handler.calls)
+	}
+}
+
+// M7 backup DR drill: export a workspace with knowledge, rooms,
+// messages, runs and audit, restore into a fresh empty workspace, and
+// verify the data is actually back (search works, history counts,
+// draft-vs-live dirty state preserved, secrets absent, re-import
+// dedupes history).
+func TestBackupDRRestoreDrillIntegration(t *testing.T) {
+	h := setupOps(t)
+	a := h.makeMockAgent(t, "dr-a-"+h.suffix)
+
+	// Knowledge assigned to the agent.
+	if _, err := h.ops.CreateKnowledgeSource(h.ctx, h.wsID, h.userID, CreateKnowledgeInput{
+		Name: "SOP Kopi " + h.suffix, SourceType: "sop", Collection: "Operasional",
+		Description: "Prosedur seduh", Content: "Seduh kopi tubruk dengan air 92 derajat selama empat menit.",
+		AgentIDs: []uuid.UUID{a.ID},
+	}); err != nil {
+		t.Fatalf("create knowledge: %v", err)
+	}
+
+	// Room + member + message.
+	room, _, err := h.runtime.CreateRoom(h.ctx, CreateRoomInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Name: "Ruang DR " + h.suffix,
+		Slug: "dr-room-" + h.suffix, Visibility: "private",
+		MemberAgentIDs: []uuid.UUID{a.ID},
+	})
+	if err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	if _, err := h.pool.Exec(h.ctx, `
+		INSERT INTO messages (workspace_id, room_id, sender_type, sender_user_id, content, correlation_id)
+		VALUES ($1,$2,'user',$3,'Halo dari sebelum backup',$4)`,
+		h.wsID, room.ID, h.userID, uuid.New()); err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+
+	// Published workflow, one succeeded run, then a dirty draft edit.
+	wf := h.makeWorkflow(t, "dr-wf-"+h.suffix, []WorkflowStepInput{
+		{StepKey: "kerja", Name: "Kerja V1", AgentID: a.ID, PromptTemplate: "Versi satu"},
+	}, true)
+	run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	if final := h.driveWorkflow(t, run.ID); final.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("source run status = %s", final.Status)
+	}
+	if _, err := h.ops.UpdateWorkflow(h.ctx, wf.ID, WorkflowInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: wf.Slug, Name: wf.Name,
+		Steps: []WorkflowStepInput{
+			{StepKey: "kerja", Name: "Kerja V2 draft", AgentID: a.ID, PromptTemplate: "Versi dua"},
+		},
+	}); err != nil {
+		t.Fatalf("dirty edit: %v", err)
+	}
+
+	envelope, _, exportReport, err := h.ops.ExportWorkspace(h.ctx, h.wsID, h.userID, "password-dr-drill")
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	for _, table := range []string{"knowledge_sources", "rooms", "messages", "workflow_runs", "task_runs", "audit_logs"} {
+		if exportReport.HistoryRows[table] == 0 {
+			t.Fatalf("export history %s = 0 rows", table)
+		}
+	}
+	if strings.Contains(string(envelope), "m6-credential") {
+		t.Fatal("envelope leaks account credential")
+	}
+
+	// Fresh empty workspace B (the DR target).
+	suffixB := uuid.NewString()[:8]
+	var userB, wsB uuid.UUID
+	if err := h.pool.QueryRow(h.ctx, `INSERT INTO users (email, display_name) VALUES ($1,$2) RETURNING id`,
+		"dr-b-"+suffixB+"@test.local", "DR B").Scan(&userB); err != nil {
+		t.Fatalf("seed user B: %v", err)
+	}
+	if err := h.pool.QueryRow(h.ctx, `INSERT INTO workspaces (name, slug, created_by) VALUES ($1,$2,$3) RETURNING id`,
+		"DR WS B", "dr-b-"+suffixB, userB).Scan(&wsB); err != nil {
+		t.Fatalf("seed workspace B: %v", err)
+	}
+	if _, err := h.pool.Exec(h.ctx, `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,'owner')`,
+		wsB, userB); err != nil {
+		t.Fatalf("seed membership B: %v", err)
+	}
+
+	report, err := h.ops.ImportWorkspace(h.ctx, wsB, userB, envelope, "password-dr-drill")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	for _, table := range []string{"knowledge_sources", "knowledge_chunks", "rooms", "messages", "workflow_runs", "workflow_run_steps", "tasks", "task_runs", "audit_logs"} {
+		if report.HistoryRows[table] == 0 {
+			t.Fatalf("restored history %s = 0 (warnings=%v)", table, report.Warnings)
+		}
+	}
+
+	count := func(query string, args ...any) int {
+		var n int
+		if err := h.pool.QueryRow(h.ctx, query, args...).Scan(&n); err != nil {
+			t.Fatalf("count %q: %v", query, err)
+		}
+		return n
+	}
+	if n := count(`SELECT count(*) FROM messages WHERE workspace_id=$1 AND content LIKE 'Halo dari sebelum%'`, wsB); n != 1 {
+		t.Fatalf("restored messages = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM room_members WHERE workspace_id=$1`, wsB); n != 1 {
+		t.Fatalf("restored room members = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM knowledge_source_agents WHERE workspace_id=$1`, wsB); n != 1 {
+		t.Fatalf("restored knowledge bindings = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM workflow_runs WHERE workspace_id=$1 AND status='succeeded'`, wsB); n != 1 {
+		t.Fatalf("restored succeeded workflow runs = %d", n)
+	}
+	auditBefore := count(`SELECT count(*) FROM audit_logs WHERE workspace_id=$1`, wsB)
+	if auditBefore == 0 {
+		t.Fatal("audit trail not restored")
+	}
+
+	// Knowledge search works on restored chunks.
+	agentsB, err := h.store.ListAgents(h.ctx, wsB)
+	if err != nil || len(agentsB) != 1 {
+		t.Fatalf("agents B = %v err=%v", agentsB, err)
+	}
+	chunks, err := h.ops.RetrieveForAgent(h.ctx, wsB, agentsB[0].ID, "kopi tubruk", 5)
+	if err != nil || len(chunks) == 0 {
+		t.Fatalf("restored knowledge retrieval chunks=%d err=%v", len(chunks), err)
+	}
+
+	// Draft-vs-live dirty state preserved: draft V2, live V1.
+	wfB, err := h.store.GetWorkflowBySlug(h.ctx, wsB, wf.Slug)
+	if err != nil {
+		t.Fatalf("workflow B: %v", err)
+	}
+	if !wfB.HasUnpublishedChanges() {
+		t.Fatal("restored workflow lost its unpublished-changes state")
+	}
+	if len(wfB.LiveSteps()) != 1 || wfB.LiveSteps()[0].Name != "Kerja V1" {
+		t.Fatalf("restored live steps = %+v", wfB.LiveSteps())
+	}
+	if len(wfB.Steps) != 1 || wfB.Steps[0].Name != "Kerja V2 draft" {
+		t.Fatalf("restored draft steps = %+v", wfB.Steps)
+	}
+
+	// Accounts restored without secrets.
+	accountsB, _ := h.store.ListAccounts(h.ctx, wsB)
+	for _, acc := range accountsB {
+		if acc.SecretRefID != nil {
+			t.Fatal("restored account carries a secret reference")
+		}
+	}
+
+	// Re-import dedupes history (no duplicate messages/audit).
+	report2, err := h.ops.ImportWorkspace(h.ctx, wsB, userB, envelope, "password-dr-drill")
+	if err != nil {
+		t.Fatalf("re-import: %v", err)
+	}
+	if report2.HistoryRows["messages"] != 0 || report2.HistoryRows["audit_logs"] != 0 {
+		t.Fatalf("re-import duplicated history: %+v", report2.HistoryRows)
+	}
+	if n := count(`SELECT count(*) FROM messages WHERE workspace_id=$1`, wsB); n != 1 {
+		t.Fatalf("messages after re-import = %d", n)
+	}
+}
+
+// Scheduled backup writes an encrypted file per workspace and prunes.
+func TestScheduledBackupIntegration(t *testing.T) {
+	h := setupOps(t)
+	// The shared test DB accumulates hundreds of workspaces; archive the
+	// others for this test so scheduled backup only exports ours.
+	rows, err := h.pool.Query(h.ctx, `UPDATE workspaces SET archived_at=now() WHERE id<>$1 AND archived_at IS NULL RETURNING id`, h.wsID)
+	if err != nil {
+		t.Fatalf("archive others: %v", err)
+	}
+	var archived []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err == nil {
+			archived = append(archived, id)
+		}
+	}
+	rows.Close()
+	defer func() {
+		_, _ = h.pool.Exec(h.ctx, `UPDATE workspaces SET archived_at=NULL WHERE id=ANY($1)`, archived)
+	}()
+	dir := t.TempDir()
+	written, err := h.ops.RunScheduledBackup(h.ctx, dir, "password-jadwal-backup", 2)
+	if err != nil {
+		t.Fatalf("scheduled backup: %v", err)
+	}
+	if len(written) == 0 {
+		t.Fatal("scheduled backup wrote no files")
+	}
+	for _, path := range written {
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) == 0 {
+			t.Fatalf("backup file %s unreadable: %v", path, err)
+		}
+		if strings.Contains(string(data), "m6-credential") {
+			t.Fatal("scheduled backup leaks credential")
+		}
 	}
 }

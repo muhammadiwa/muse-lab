@@ -21,6 +21,7 @@ type OpsUseCase struct {
 	// encrypted (same pattern as MCP server credentials).
 	vault     ports.Vault
 	secrets   ports.SecretRepository
+	files     ports.FileStore
 	log       *slog.Logger
 	vapidPub  string
 	vapidPriv string
@@ -55,3 +56,7 @@ func (u *OpsUseCase) SetVAPIDKeys(publicKey, privateKey string) {
 	u.vapidPub = publicKey
 	u.vapidPriv = privateKey
 }
+
+// SetFileStore wires the room attachment byte store for backup DR
+// (nil exports room file metadata without bytes, with a warning).
+func (u *OpsUseCase) SetFileStore(fs ports.FileStore) { u.files = fs }

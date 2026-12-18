@@ -2,9 +2,12 @@ package application
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +31,12 @@ import (
 // warning, and the workflow stays draft until reactivated. The report
 // counts how many secrets were skipped so this is never silent.
 
+// backupPayloadVersion is the payload schema version. Version 1 was
+// definitions only; version 2 adds workspace settings, workflow
+// draft-vs-live state, and full history (knowledge/rooms/runs/audit).
+// Import accepts both.
+const backupPayloadVersion = 2
+
 type backupPayload struct {
 	Format     string           `json:"format"`
 	Version    int              `json:"version"`
@@ -38,11 +47,19 @@ type backupPayload struct {
 	Agents     []backupAgent    `json:"agents"`
 	MCPServers []backupMCP      `json:"mcp_servers"`
 	Workflows  []backupWorkflow `json:"workflows"`
+	// History holds allowlisted table rows (original UUIDs preserved).
+	History map[string][]map[string]any `json:"history,omitempty"`
+	// RoomFileBytes maps room_files.id -> base64 bytes (capped; skipped
+	// files are named in the export report warnings).
+	RoomFileBytes map[string]string `json:"room_file_bytes,omitempty"`
 }
 
 type backupWorkspace struct {
-	Name string `json:"name"`
-	Slug string `json:"slug"`
+	Name     string         `json:"name"`
+	Slug     string         `json:"slug"`
+	Timezone string         `json:"timezone,omitempty"`
+	Locale   string         `json:"locale,omitempty"`
+	Settings map[string]any `json:"settings,omitempty"`
 }
 
 type backupSkill struct {
@@ -99,6 +116,7 @@ type backupAgentBinding struct {
 }
 
 type backupAgent struct {
+	ID          string               `json:"id,omitempty"`
 	Slug        string               `json:"slug"`
 	DisplayName string               `json:"display_name"`
 	Description *string              `json:"description,omitempty"`
@@ -110,6 +128,7 @@ type backupAgent struct {
 }
 
 type backupMCPTool struct {
+	ID           string         `json:"id,omitempty"`
 	ToolName     string         `json:"tool_name"`
 	Description  *string        `json:"description,omitempty"`
 	InputSchema  map[string]any `json:"input_schema,omitempty"`
@@ -181,31 +200,43 @@ type backupPinnedData struct {
 }
 
 type backupWorkflow struct {
-	Slug        string                 `json:"slug"`
-	Name        string                 `json:"name"`
-	Description *string                `json:"description,omitempty"`
-	Status      string                 `json:"status"`
-	Steps       []backupWorkflowStep   `json:"steps"`
-	Trigger     *backupWorkflowTrigger `json:"trigger,omitempty"`
-	StickyNotes []backupStickyNote     `json:"sticky_notes,omitempty"`
-	PinnedData  []backupPinnedData     `json:"pinned_data,omitempty"`
+	ID          string               `json:"id,omitempty"`
+	Slug        string               `json:"slug"`
+	Name        string               `json:"name"`
+	Description *string              `json:"description,omitempty"`
+	Status      string               `json:"status"`
+	Version     int                  `json:"version,omitempty"`
+	Steps       []backupWorkflowStep `json:"steps"`
+	// Draft-vs-live snapshot (nil when never published).
+	PublishedVersion *int                   `json:"published_version,omitempty"`
+	PublishedName    *string                `json:"published_name,omitempty"`
+	PublishedSteps   []backupWorkflowStep   `json:"published_steps,omitempty"`
+	Trigger          *backupWorkflowTrigger `json:"trigger,omitempty"`
+	StickyNotes      []backupStickyNote     `json:"sticky_notes,omitempty"`
+	PinnedData       []backupPinnedData     `json:"pinned_data,omitempty"`
 }
 
 // BackupReport summarizes an export or import for the UI/audit.
 type BackupReport struct {
-	SkillsCreated    int      `json:"skills_created"`
-	SkillsUpdated    int      `json:"skills_updated"`
-	AccountsCreated  int      `json:"accounts_created"`
-	AccountsExisting int      `json:"accounts_existing"`
-	AgentsCreated    int      `json:"agents_created"`
-	AgentsUpdated    int      `json:"agents_updated"`
-	AgentsUnchanged  int      `json:"agents_unchanged"`
-	MCPServersUpsert int      `json:"mcp_servers_upserted"`
-	MCPToolsUpsert   int      `json:"mcp_tools_upserted"`
-	WorkflowsCreated int      `json:"workflows_created"`
-	WorkflowsUpdated int      `json:"workflows_updated"`
-	SecretsSkipped   int      `json:"secrets_skipped"`
-	Warnings         []string `json:"warnings"`
+	SkillsCreated    int `json:"skills_created"`
+	SkillsUpdated    int `json:"skills_updated"`
+	AccountsCreated  int `json:"accounts_created"`
+	AccountsExisting int `json:"accounts_existing"`
+	AgentsCreated    int `json:"agents_created"`
+	AgentsUpdated    int `json:"agents_updated"`
+	AgentsUnchanged  int `json:"agents_unchanged"`
+	MCPServersUpsert int `json:"mcp_servers_upserted"`
+	MCPToolsUpsert   int `json:"mcp_tools_upserted"`
+	WorkflowsCreated int `json:"workflows_created"`
+	WorkflowsUpdated int `json:"workflows_updated"`
+	SecretsSkipped   int `json:"secrets_skipped"`
+	// HistoryRows counts exported (export) or newly inserted (import)
+	// rows per history table; HistorySkipped counts rows that could
+	// not be restored (unresolvable reference / FK failure).
+	HistoryRows    map[string]int `json:"history_rows,omitempty"`
+	HistorySkipped int            `json:"history_skipped,omitempty"`
+	RoomFiles      int            `json:"room_files,omitempty"`
+	Warnings       []string       `json:"warnings"`
 }
 
 func (r *BackupReport) counts() map[string]any {
@@ -249,6 +280,39 @@ func (u *OpsUseCase) ExportWorkspace(ctx context.Context, workspaceID, userID uu
 	return envelope, filename, report, nil
 }
 
+// backupStepOf converts one workflow step (draft or published snapshot)
+// to its portable backup form: agent by slug, MCP server by name.
+func backupStepOf(st domain.WorkflowStep, wfSlug string, agentSlugByID map[uuid.UUID]string, serverNameByID map[uuid.UUID]string, report *BackupReport) backupWorkflowStep {
+	agentSlug := ""
+	if st.AgentID != nil {
+		agentSlug = agentSlugByID[*st.AgentID]
+	}
+	config := map[string]any{}
+	for k, v := range st.Config {
+		config[k] = v
+	}
+	if rawID := configString(config, "server_id"); rawID != "" {
+		if serverID, perr := uuid.Parse(rawID); perr == nil {
+			if name, ok := serverNameByID[serverID]; ok {
+				config["server_name"] = name
+				delete(config, "server_id")
+			} else {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"workflow %s step %s: server MCP %s tidak ditemukan saat export; config server_id dipertahankan apa adanya",
+					wfSlug, st.StepKey, rawID))
+			}
+		}
+	}
+	return backupWorkflowStep{
+		StepKey: st.StepKey, Name: st.Name, Kind: string(st.Kind), AgentSlug: agentSlug,
+		PromptTemplate: st.PromptTemplate, DependsOn: st.DependsOn,
+		TimeoutSeconds: st.TimeoutSeconds, MaxRetry: st.MaxRetry,
+		OnError: string(st.OnError), OutputArtifact: st.OutputArtifact,
+		Config: config, PosX: st.PosX, PosY: st.PosY,
+		RetryBackoffSeconds: st.RetryBackoffSeconds, EscalateTo: st.EscalateTo,
+	}
+}
+
 func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UUID) (*backupPayload, *BackupReport, error) {
 	report := &BackupReport{Warnings: []string{}}
 	ws, err := u.store.GetWorkspaceByID(ctx, workspaceID)
@@ -256,9 +320,10 @@ func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UU
 		return nil, nil, err
 	}
 	payload := &backupPayload{
-		Format: backupFormat, Version: backupVersion, ExportedAt: time.Now(),
-		Workspace: backupWorkspace{Name: ws.Name, Slug: ws.Slug},
-		Skills:    []backupSkill{}, Accounts: []backupAccount{},
+		Format: backupFormat, Version: backupPayloadVersion, ExportedAt: time.Now(),
+		Workspace: backupWorkspace{Name: ws.Name, Slug: ws.Slug,
+			Timezone: ws.Timezone, Locale: ws.Locale, Settings: ws.Settings},
+		Skills: []backupSkill{}, Accounts: []backupAccount{},
 		Agents: []backupAgent{}, MCPServers: []backupMCP{}, Workflows: []backupWorkflow{},
 	}
 
@@ -311,7 +376,7 @@ func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UU
 		for _, tool := range tools {
 			toolByID[tool.ID] = struct{ server, tool string }{srv.Name, tool.ToolName}
 			bm.Tools = append(bm.Tools, backupMCPTool{
-				ToolName: tool.ToolName, Description: tool.Description,
+				ID: tool.ID.String(), ToolName: tool.ToolName, Description: tool.Description,
 				InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema,
 				Enabled: tool.Enabled, RiskLevel: string(tool.RiskLevel),
 			})
@@ -325,7 +390,7 @@ func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UU
 	}
 	for _, agent := range agents {
 		ba := backupAgent{
-			Slug: agent.Slug, DisplayName: agent.DisplayName,
+			ID: agent.ID.String(), Slug: agent.Slug, DisplayName: agent.DisplayName,
 			Description: agent.Description, RoleKey: agent.RoleKey,
 			Skills: []backupAgentSkill{}, Tools: []backupAgentTool{}, Bindings: []backupAgentBinding{},
 		}
@@ -411,37 +476,14 @@ func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UU
 				StickyNotes: []backupStickyNote{}, PinnedData: []backupPinnedData{},
 			}
 			for _, st := range wf.Steps {
-				agentSlug := ""
-				if st.AgentID != nil {
-					agentSlug = agentSlugByID[*st.AgentID]
-				}
-				config := map[string]any{}
-				for k, v := range st.Config {
-					config[k] = v
-				}
-				// A server_id is workspace-local; export the portable
-				// server_name instead so the node resolves after restore
-				// into another workspace (servers restore by name).
-				if rawID := configString(config, "server_id"); rawID != "" {
-					if serverID, perr := uuid.Parse(rawID); perr == nil {
-						if name, ok := serverNameByID[serverID]; ok {
-							config["server_name"] = name
-							delete(config, "server_id")
-						} else {
-							report.Warnings = append(report.Warnings, fmt.Sprintf(
-								"workflow %s step %s: server MCP %s tidak ditemukan saat export; config server_id dipertahankan apa adanya",
-								wf.Slug, st.StepKey, rawID))
-						}
-					}
-				}
-				bw.Steps = append(bw.Steps, backupWorkflowStep{
-					StepKey: st.StepKey, Name: st.Name, Kind: string(st.Kind), AgentSlug: agentSlug,
-					PromptTemplate: st.PromptTemplate, DependsOn: st.DependsOn,
-					TimeoutSeconds: st.TimeoutSeconds, MaxRetry: st.MaxRetry,
-					OnError: string(st.OnError), OutputArtifact: st.OutputArtifact,
-					Config: config, PosX: st.PosX, PosY: st.PosY,
-					RetryBackoffSeconds: st.RetryBackoffSeconds, EscalateTo: st.EscalateTo,
-				})
+				bw.Steps = append(bw.Steps, backupStepOf(st, wf.Slug, agentSlugByID, serverNameByID, report))
+			}
+			bw.ID = wf.ID.String()
+			bw.Version = wf.Version
+			bw.PublishedVersion = wf.PublishedVersion
+			bw.PublishedName = wf.PublishedName
+			for _, st := range wf.PublishedSteps {
+				bw.PublishedSteps = append(bw.PublishedSteps, backupStepOf(st, wf.Slug, agentSlugByID, serverNameByID, report))
 			}
 			trigger := &backupWorkflowTrigger{
 				Type: string(wf.TriggerType), ScheduleKind: wf.ScheduleKind,
@@ -473,13 +515,82 @@ func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UU
 			break
 		}
 	}
+	// Full history (M7 DR): knowledge, rooms + messages, tasks/runs,
+	// workflow runs, approvals, tool invocations, audit, notifications.
+	// Secret tables are never exported (vault, push keys, MFA, tokens).
+	payload.History = map[string][]map[string]any{}
+	report.HistoryRows = map[string]int{}
+	for _, table := range backupHistoryOrder {
+		rows, err := u.store.ExportHistoryRows(ctx, workspaceID, table)
+		if err != nil {
+			return nil, nil, err
+		}
+		payload.History[table] = rows
+		report.HistoryRows[table] = len(rows)
+	}
+	// Room file bytes ride along up to a total cap; anything beyond is
+	// named in warnings, never silently dropped.
+	if u.files != nil {
+		payload.RoomFileBytes = map[string]string{}
+		total := 0
+		for _, row := range payload.History["room_files"] {
+			id, _ := row["id"].(string)
+			storedName, _ := row["stored_name"].(string)
+			size := int64(0)
+			switch v := row["size_bytes"].(type) {
+			case int64:
+				size = v
+			case float64:
+				size = int64(v)
+			}
+			if id == "" || storedName == "" {
+				continue
+			}
+			if total+int(size) > backupRoomFileBytesCap {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"file room %s (%d byte) tidak ikut backup: total byte file melewati batas %d; metadata tetap diekspor",
+					row["original_name"], size, backupRoomFileBytesCap))
+				continue
+			}
+			rc, err := u.files.Open(ctx, workspaceID, storedName)
+			if err != nil {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"file room %s tidak terbaca saat export: %v", row["original_name"], err))
+				continue
+			}
+			data, err := io.ReadAll(io.LimitReader(rc, backupRoomFileBytesCap))
+			_ = rc.Close()
+			if err != nil {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"file room %s gagal dibaca saat export: %v", row["original_name"], err))
+				continue
+			}
+			payload.RoomFileBytes[id] = base64.StdEncoding.EncodeToString(data)
+			total += len(data)
+			report.RoomFiles++
+		}
+	} else if len(payload.History["room_files"]) > 0 {
+		report.Warnings = append(report.Warnings,
+			"file store tidak tersedia: metadata file room diekspor tanpa byte-nya")
+	}
 	return payload, report, nil
 }
+
+// backupHistoryOrder is the FK-safe restore order for history tables.
+var backupHistoryOrder = []string{
+	"knowledge_sources", "knowledge_chunks", "rooms", "tasks",
+	"messages", "room_members", "knowledge_source_agents",
+	"workflow_revisions", "workflow_runs", "approvals", "task_runs",
+	"run_events", "workflow_run_steps", "tool_invocations",
+	"room_relays", "room_files", "notifications", "audit_logs",
+}
+
+const backupRoomFileBytesCap = 16 * 1024 * 1024
 
 // ImportWorkspace decrypts and merge-imports a backup envelope into the
 // workspace. Existing data is upserted by natural key; nothing is deleted.
 func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uuid.UUID, envelope []byte, password string) (*BackupReport, error) {
-	if len(envelope) == 0 || len(envelope) > 10*1024*1024 {
+	if len(envelope) == 0 || len(envelope) > 64*1024*1024 {
 		return nil, domain.ErrInvalidInput
 	}
 	plain, err := decryptBackup(envelope, password)
@@ -490,10 +601,41 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 	if err := json.Unmarshal(plain, &payload); err != nil {
 		return nil, domain.ErrInvalidInput
 	}
-	if payload.Format != backupFormat || payload.Version != backupVersion {
+	if payload.Format != backupFormat || (payload.Version != 1 && payload.Version != backupPayloadVersion) {
 		return nil, domain.ErrInvalidInput
 	}
 	report := &BackupReport{Warnings: []string{}}
+
+	// 0. Workspace identity/settings (v2): name, timezone, locale and
+	// the settings map are restored so a DR restore into an empty
+	// workspace reproduces the original configuration.
+	if payload.Version >= 2 && (payload.Workspace.Settings != nil || payload.Workspace.Timezone != "") {
+		if ws, err := u.store.GetWorkspaceByID(ctx, workspaceID); err == nil {
+			st := domain.SettingsFromWorkspace(ws)
+			if payload.Workspace.Name != "" {
+				st.Name = payload.Workspace.Name
+			}
+			if payload.Workspace.Timezone != "" {
+				st.Timezone = payload.Workspace.Timezone
+			}
+			if payload.Workspace.Locale != "" {
+				st.Locale = payload.Workspace.Locale
+			}
+			parsed := domain.SettingsFromWorkspace(&domain.Workspace{Settings: payload.Workspace.Settings})
+			st.MultiAccountStrategy = parsed.MultiAccountStrategy
+			st.MCPDestructiveApproval = parsed.MCPDestructiveApproval
+			st.QuotaAlertEnabled = parsed.QuotaAlertEnabled
+			st.QuotaAlertThreshold = parsed.QuotaAlertThreshold
+			st.NotificationRetentionDays = parsed.NotificationRetentionDays
+			before := domain.SettingsFromWorkspace(ws)
+			if err := u.store.UpdateWorkspaceSettings(ctx, &st); err != nil {
+				report.Warnings = append(report.Warnings, "pengaturan workspace: "+err.Error())
+			} else if st != before {
+				report.Warnings = append(report.Warnings,
+					"nama/timezone/locale/pengaturan workspace dipulihkan dari backup")
+			}
+		}
+	}
 
 	// 1. Skills (natural key: slug).
 	existingSkills, err := u.store.ListSkills(ctx, workspaceID)
@@ -546,6 +688,7 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 
 	// 2. MCP servers + tools (natural keys: server name, tool name).
 	toolIDByRef := map[string]uuid.UUID{} // "server\x00tool" -> id
+	toolIDRemap := map[string]string{}    // old tool id -> new tool id (history)
 	for _, bm := range payload.MCPServers {
 		if bm.HasSecret {
 			report.SecretsSkipped++
@@ -597,6 +740,9 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 				_ = u.store.UpdateMCPTool(ctx, workspaceID, existing.ID, &enabled, &risk, bt.Description)
 				_ = u.store.UpdateMCPToolSchemas(ctx, workspaceID, existing.ID, bt.Description, bt.InputSchema, bt.OutputSchema)
 				toolIDByRef[bm.Name+"\x00"+bt.ToolName] = existing.ID
+				if bt.ID != "" {
+					toolIDRemap[bt.ID] = existing.ID.String()
+				}
 			} else {
 				tool := &domain.MCPTool{
 					ID: uuid.New(), WorkspaceID: workspaceID, ServerID: srv.ID,
@@ -609,6 +755,9 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 					continue
 				}
 				toolIDByRef[bm.Name+"\x00"+bt.ToolName] = tool.ID
+				if bt.ID != "" {
+					toolIDRemap[bt.ID] = tool.ID.String()
+				}
 			}
 			report.MCPToolsUpsert++
 		}
@@ -665,6 +814,8 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 		return nil, err
 	}
 	agentBySlug := map[string]domain.Agent{}
+	agentIDRemap := map[string]string{}      // old agent id -> new (history)
+	agentVersionRemap := map[string]string{} // old agent id -> new active version id
 	for _, agent := range existingAgents {
 		agentBySlug[agent.Slug] = agent
 	}
@@ -785,8 +936,17 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 		}
 		if fresh, err := u.store.GetAgent(ctx, workspaceID, agent.ID); err == nil {
 			agentBySlug[ba.Slug] = *fresh
+			agent = *fresh
+		}
+		if ba.ID != "" {
+			agentIDRemap[ba.ID] = agent.ID.String()
+			if agent.ActiveVersionID != nil {
+				agentVersionRemap[ba.ID] = agent.ActiveVersionID.String()
+			}
 		}
 	}
+
+	workflowIDRemap := map[string]string{} // old workflow id -> new (history)
 
 	// 5. Workflows (natural key: slug), steps resolved by agent slug.
 	// A workflow is imported whole or skipped whole with an explicit
@@ -893,6 +1053,9 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 			}
 			wf = fresh
 		}
+		if bw.ID != "" {
+			workflowIDRemap[bw.ID] = wf.ID.String()
+		}
 		u.restoreWorkflowCanvas(ctx, workspaceID, userID, wf, bw, report)
 		triggerInactive := u.restoreWorkflowTrigger(ctx, workspaceID, wf, bw, report)
 		switch {
@@ -915,6 +1078,44 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 			report.Warnings = append(report.Warnings, fmt.Sprintf(
 				"workflow %s: backup berstatus draft tetapi workflow existing published; status tidak diubah", bw.Slug))
 		}
+		// Draft-vs-live: restore exact version + published snapshot so
+		// unpublished draft edits stay unpublished after DR restore.
+		if bw.PublishedVersion != nil || bw.Version > 0 {
+			var publishedSteps []domain.WorkflowStep
+			for _, bs := range bw.PublishedSteps {
+				st := domain.WorkflowStep{
+					StepKey: bs.StepKey, Name: bs.Name, Kind: domain.WorkflowStepKind(bs.Kind),
+					PromptTemplate: bs.PromptTemplate, DependsOn: bs.DependsOn,
+					TimeoutSeconds: bs.TimeoutSeconds, MaxRetry: bs.MaxRetry,
+					OnError: domain.WorkflowOnError(bs.OnError), OutputArtifact: bs.OutputArtifact,
+					Config: bs.Config, PosX: bs.PosX, PosY: bs.PosY,
+					RetryBackoffSeconds: bs.RetryBackoffSeconds, EscalateTo: bs.EscalateTo,
+				}
+				if bs.AgentSlug != "" {
+					if agent, ok := agentBySlug[bs.AgentSlug]; ok {
+						aid := agent.ID
+						st.AgentID = &aid
+						st.AgentName = agent.DisplayName
+					}
+				}
+				publishedSteps = append(publishedSteps, st)
+			}
+			version := bw.Version
+			if version <= 0 {
+				version = wf.Version
+			}
+			if err := u.store.RestoreWorkflowLiveState(ctx, workspaceID, wf.ID,
+				version, bw.PublishedVersion, bw.PublishedName, publishedSteps); err != nil {
+				report.Warnings = append(report.Warnings, "workflow live state "+bw.Slug+": "+err.Error())
+			}
+		}
+	}
+
+	// 6. History (v2): knowledge/rooms/runs/audit with ID remapping and
+	// active states parked terminal so nothing re-executes after restore.
+	if len(payload.History) > 0 {
+		u.restoreHistory(ctx, workspaceID, userID, &payload, report,
+			agentIDRemap, agentVersionRemap, workflowIDRemap, toolIDRemap)
 	}
 
 	run := &ports.BackupRun{WorkspaceID: workspaceID, CreatedBy: &userID, Kind: "import", Counts: report.counts()}
@@ -1132,4 +1333,224 @@ func strVal(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// restoreHistory imports v2 history rows with reference remapping.
+// Original row UUIDs are preserved (dedupe on re-import); workspace,
+// user, agent, agent-version, workflow and tool references are remapped
+// to the restored definitions. Rows whose agent/workflow did not
+// restore are skipped and counted. Active execution states are parked
+// terminal so a restored run never re-executes external effects.
+func (u *OpsUseCase) restoreHistory(ctx context.Context, workspaceID, userID uuid.UUID, payload *backupPayload, report *BackupReport, agentRemap, agentVersionRemap, workflowRemap, toolRemap map[string]string) {
+	report.HistoryRows = map[string]int{}
+	userCols := map[string]bool{
+		"created_by": true, "sender_user_id": true, "decided_by": true,
+		"uploader_user_id": true, "user_id": true, "cancel_requested_by": true,
+	}
+	agentCols := map[string]bool{
+		"agent_id": true, "assigned_agent_id": true, "sender_agent_id": true,
+		"recipient_agent_id": true, "requested_by_agent_id": true,
+	}
+	// History row IDs are remapped deterministically (UUIDv5 of target
+	// workspace + original ID): restoring into another workspace of the
+	// same database cannot collide with the source rows, while
+	// re-importing the same backup dedupes on the same derived IDs.
+	deriveID := func(old string) string {
+		h := sha1.New()
+		h.Write(workspaceID[:])
+		h.Write([]byte(old))
+		sum := h.Sum(nil)
+		var id uuid.UUID
+		copy(id[:], sum[:16])
+		id[6] = (id[6] & 0x0f) | 0x50
+		id[8] = (id[8] & 0x3f) | 0x80
+		return id.String()
+	}
+	idRemap := map[string]string{}
+	for _, rows := range payload.History {
+		for _, row := range rows {
+			if old, ok := row["id"].(string); ok && old != "" {
+				idRemap[old] = deriveID(old)
+			}
+		}
+	}
+	refCols := []string{
+		"id", "source_id", "room_id", "thread_id", "message_id",
+		"room_message_id", "task_id", "run_id", "parent_run_id",
+		"workflow_run_id", "task_run_id", "approval_id", "retry_of_id",
+		"workflow_run_step_id", "correlation_id",
+	}
+	parked := 0
+	for _, table := range backupHistoryOrder {
+		rows := payload.History[table]
+		if len(rows) == 0 {
+			continue
+		}
+		prepared := make([]map[string]any, 0, len(rows))
+		for _, orig := range rows {
+			row := make(map[string]any, len(orig))
+			for k, v := range orig {
+				row[k] = v
+			}
+			row["workspace_id"] = workspaceID.String()
+			for _, col := range refCols {
+				if v, ok := row[col]; ok && v != nil {
+					if old, ok := v.(string); ok {
+						if mapped, ok := idRemap[old]; ok {
+							row[col] = mapped
+						} else if col == "correlation_id" || col == "message_id" {
+							row[col] = deriveID(old)
+						}
+					}
+				}
+			}
+			if v, ok := row["resource_id"]; ok {
+				if old, ok := v.(string); ok {
+					if mapped, ok := idRemap[old]; ok {
+						row["resource_id"] = mapped
+					} else if mapped, ok := workflowRemap[old]; ok {
+						row["resource_id"] = mapped
+					} else if mapped, ok := agentRemap[old]; ok {
+						row["resource_id"] = mapped
+					}
+				}
+			}
+			skip := false
+			for col := range userCols {
+				if v, ok := row[col]; ok && v != nil {
+					row[col] = userID.String()
+				}
+			}
+			for col := range agentCols {
+				v, ok := row[col]
+				if !ok || v == nil {
+					continue
+				}
+				old, _ := v.(string)
+				if mapped, ok := agentRemap[old]; ok {
+					row[col] = mapped
+				} else if table == "messages" || table == "approvals" || table == "tasks" || table == "tool_invocations" || table == "workflow_run_steps" {
+					row[col] = nil // nullable reference: keep the history row
+				} else {
+					skip = true // NOT NULL agent reference (members, relays, runs, knowledge bindings)
+				}
+			}
+			if v, ok := row["workflow_id"]; ok && v != nil {
+				old, _ := v.(string)
+				if mapped, ok := workflowRemap[old]; ok {
+					row["workflow_id"] = mapped
+				} else {
+					skip = true
+				}
+			}
+			if v, ok := row["agent_version_id"]; ok && v != nil {
+				// Map via the row's (old) agent to its new active version.
+				oldAgent, _ := orig["agent_id"].(string)
+				if mapped, ok := agentVersionRemap[oldAgent]; ok {
+					row["agent_version_id"] = mapped
+				} else {
+					skip = true
+				}
+			}
+			if v, ok := row["tool_id"]; ok && v != nil {
+				old, _ := v.(string)
+				if mapped, ok := toolRemap[old]; ok {
+					row["tool_id"] = mapped
+				} else {
+					row["tool_id"] = nil
+				}
+			}
+			// Park active states terminal.
+			status, _ := row["status"].(string)
+			switch table {
+			case "tasks":
+				if status == "queued" || status == "running" || status == "waiting_approval" {
+					row["status"] = "cancelled"
+					parked++
+				}
+			case "task_runs":
+				if status != "succeeded" && status != "failed" && status != "cancelled" {
+					row["status"] = "cancelled"
+					row["lease_owner"] = nil
+					row["lease_expires_at"] = nil
+					parked++
+				}
+			case "workflow_runs":
+				if status == "queued" || status == "running" {
+					row["status"] = "cancelled"
+					parked++
+				}
+			case "workflow_run_steps":
+				if status == "pending" || status == "running" {
+					row["status"] = "cancelled"
+					row["next_attempt_at"] = nil
+					parked++
+				}
+			case "approvals":
+				if status == "pending" {
+					row["status"] = "expired"
+					parked++
+				}
+			case "tool_invocations":
+				if status == "pending" || status == "approved" || status == "running" {
+					row["status"] = "failed"
+					row["error_code"] = "restored_incomplete"
+					parked++
+				}
+			case "messages":
+				if status == "queued" || status == "streaming" {
+					row["status"] = "failed"
+					parked++
+				}
+			}
+			if skip {
+				report.HistorySkipped++
+				continue
+			}
+			prepared = append(prepared, row)
+		}
+		inserted, failed, err := u.store.ImportHistoryRows(ctx, table, prepared)
+		if err != nil {
+			report.Warnings = append(report.Warnings, "history "+table+": "+err.Error())
+			continue
+		}
+		report.HistoryRows[table] = inserted
+		if failed > 0 {
+			report.HistorySkipped += failed
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"history %s: %d baris gagal dipulihkan (referensi tidak utuh)", table, failed))
+		}
+	}
+	if parked > 0 {
+		report.Warnings = append(report.Warnings, fmt.Sprintf(
+			"%d baris berstatus aktif saat backup diparkir terminal (cancelled/expired/failed) agar tidak mengeksekusi ulang setelah restore", parked))
+	}
+	// Room file bytes back into the file store under the same stored name.
+	if u.files != nil && len(payload.RoomFileBytes) > 0 {
+		storedByID := map[string]string{}
+		for _, row := range payload.History["room_files"] {
+			id, _ := row["id"].(string)
+			name, _ := row["stored_name"].(string)
+			storedByID[id] = name
+		}
+		for id, encoded := range payload.RoomFileBytes {
+			name := storedByID[id]
+			if name == "" {
+				continue
+			}
+			data, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				report.Warnings = append(report.Warnings, "file room "+id+": byte tidak valid")
+				continue
+			}
+			if err := u.files.Save(ctx, workspaceID, name, strings.NewReader(string(data))); err != nil {
+				report.Warnings = append(report.Warnings, "file room "+name+": "+err.Error())
+				continue
+			}
+			report.RoomFiles++
+		}
+	} else if len(payload.RoomFileBytes) > 0 {
+		report.Warnings = append(report.Warnings,
+			"file store tidak tersedia: byte file room di backup tidak dipulihkan")
+	}
 }
