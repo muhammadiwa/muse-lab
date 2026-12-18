@@ -24,13 +24,31 @@ const (
 	runMaxAttempts = 3
 	// runResultMaxRunes caps the stored result summary.
 	runResultMaxRunes = 20000
+	// outboxDrainEvery/outboxRetention bound the transactional outbox
+	// audit log: pending rows are marked published and terminal rows
+	// older than the retention are purged. The work queue is the
+	// task_runs claim lease, not the outbox.
+	outboxDrainEvery = time.Minute
+	outboxRetention  = 7 * 24 * time.Hour
 )
+
+// DrainOutboxOnce runs one outbox drain/purge pass.
+func (u *RuntimeUseCase) DrainOutboxOnce(ctx context.Context) (published, purged int64, err error) {
+	return u.runtime.DrainOutbox(ctx, outboxRetention)
+}
 
 // RunWorker polls for claimable runs until ctx is cancelled. A cancelled
 // worker stops claiming; an in-flight run releases its lease so another
 // worker can reclaim it (restart recovery, QA-005/QA-006).
 func (u *RuntimeUseCase) RunWorker(ctx context.Context, owner string, poll time.Duration) {
+	var lastDrain time.Time
 	for {
+		if time.Since(lastDrain) >= outboxDrainEvery {
+			lastDrain = time.Now()
+			if _, _, err := u.DrainOutboxOnce(ctx); err != nil && ctx.Err() == nil && u.log != nil {
+				u.log.Error("outbox drain failed", "err", err)
+			}
+		}
 		processed, err := u.ProcessNext(ctx, owner)
 		if err != nil && ctx.Err() == nil && u.log != nil {
 			u.log.Error("runtime worker iteration failed", "err", err)

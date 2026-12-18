@@ -696,4 +696,33 @@ func (s *Store) CancelWaitingRun(ctx context.Context, workspaceID, runID uuid.UU
 	return s.guardedRunTransition(ctx, workspaceID, runID, string(domain.RunWaitingApproval), string(domain.RunCancelled), string(domain.TaskCancelled), nil)
 }
 
+// DrainOutbox publishes due pending outbox rows and purges old terminal
+// rows so the table cannot grow unbounded. Publishing here only records
+// that the transition was observed by the worker loop; consumers read
+// run state/events from task_runs/run_events, and the work queue itself
+// is the claim lease on task_runs.
+func (s *Store) DrainOutbox(ctx context.Context, retention time.Duration) (int64, int64, error) {
+	if retention <= 0 {
+		retention = 7 * 24 * time.Hour
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE outbox_events
+		SET status = 'published', published_at = now(), attempts = attempts + 1,
+		    locked_until = NULL
+		WHERE status = 'pending' AND available_at <= now()`)
+	if err != nil {
+		return 0, 0, err
+	}
+	published := tag.RowsAffected()
+	tag, err = s.pool.Exec(ctx, `
+		DELETE FROM outbox_events
+		WHERE status IN ('published', 'failed')
+		  AND created_at < now() - (($1::double precision) * interval '1 second')`,
+		retention.Seconds())
+	if err != nil {
+		return published, 0, err
+	}
+	return published, tag.RowsAffected(), nil
+}
+
 var _ ports.RuntimeRepository = (*Store)(nil)

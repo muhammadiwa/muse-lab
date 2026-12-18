@@ -84,4 +84,10 @@ type RuntimeRepository interface {
 	// CancelQueuedRun terminally cancels a still-queued run in one tx
 	// (task sync + outbox). ErrConflict when the run is no longer queued.
 	CancelQueuedRun(ctx context.Context, workspaceID, runID uuid.UUID) error
+
+	// DrainOutbox marks due pending outbox rows published and purges
+	// published/failed rows older than retention. The outbox is a
+	// transactional audit log of run transitions, not the work queue:
+	// the real queue is the claim lease on task_runs (ClaimRun).
+	DrainOutbox(ctx context.Context, retention time.Duration) (published, purged int64, err error)
 }
