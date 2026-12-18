@@ -225,10 +225,15 @@ export function WorkflowRunDetail() {
                     </span>
                     <span className="block truncate text-[12px] text-text-muted">
                       {[
-                        st.agent_name,
+                        st.agent_name || (st.kind === "mcp" ? "MCP Tool"
+                          : st.kind === "adapter" ? "Platform Adapter"
+                          : st.kind === "condition" ? "QA Loop/Branch" : null),
+                        st.branch_result !== undefined ? `cabang ${st.branch_result ? "benar" : "salah"}` : null,
+                        st.iteration > 0 ? `iterasi loop ${st.iteration}` : null,
                         st.tokens !== undefined ? `${st.tokens.toLocaleString("id-ID")} tokens` : null,
                         st.tool_calls.length > 0 ? `${st.tool_calls.length} MCP tool call` : null,
                         st.attempt > 1 ? `attempt ${st.attempt}` : null,
+                        st.last_backoff_seconds > 0 ? `backoff ${st.last_backoff_seconds}d` : null,
                         st.error_code,
                       ].filter(Boolean).join(" · ") || st.status}
                     </span>
@@ -282,7 +287,10 @@ export function WorkflowRunDetail() {
               )}
               <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12px]">
                 <dt className="text-text-muted">Agent</dt>
-                <dd className="text-text">{selected.agent_name || (selected.kind === "approval" ? "Human Approval" : "—")}</dd>
+                <dd className="text-text">{selected.agent_name || (selected.kind === "approval" ? "Human Approval"
+                  : selected.kind === "mcp" ? "MCP Tool Node"
+                  : selected.kind === "adapter" ? "Platform Adapter"
+                  : selected.kind === "condition" ? "QA Loop / Branch" : "—")}</dd>
                 <dt className="text-text-muted">Assigned Account</dt>
                 <dd className="text-text">{selected.account_label || "—"}</dd>
                 <dt className="text-text-muted">Mulai</dt>
@@ -291,6 +299,34 @@ export function WorkflowRunDetail() {
                 <dd className="text-text">{fmtDateTime(selected.finished_at)}</dd>
                 <dt className="text-text-muted">Attempt</dt>
                 <dd className="text-text">{selected.attempt} dari {selected.max_retry + 1} maks</dd>
+                {selected.branch_result !== undefined && (
+                  <>
+                    <dt className="text-text-muted">Hasil Kondisi</dt>
+                    <dd className="text-text">Cabang {selected.branch_result ? "benar (true)" : "salah (false)"}</dd>
+                  </>
+                )}
+                {selected.iteration > 0 && (
+                  <>
+                    <dt className="text-text-muted">Iterasi QA Loop</dt>
+                    <dd className="text-text">{selected.iteration}</dd>
+                  </>
+                )}
+                {selected.last_backoff_seconds > 0 && (
+                  <>
+                    <dt className="text-text-muted">Retry Backoff</dt>
+                    <dd className="text-text">
+                      {selected.last_backoff_seconds} detik
+                      {selected.next_attempt_at && selected.status === "pending"
+                        ? ` · attempt berikutnya ${fmtDateTime(selected.next_attempt_at)}` : ""}
+                    </dd>
+                  </>
+                )}
+                {selected.escalate_to && (
+                  <>
+                    <dt className="text-text-muted">Eskalasi ke</dt>
+                    <dd className="text-text">{selected.escalate_to}</dd>
+                  </>
+                )}
                 {selected.approval_id && (
                   <>
                     <dt className="text-text-muted">Approval</dt>

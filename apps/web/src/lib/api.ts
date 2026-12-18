@@ -664,7 +664,7 @@ export interface WorkflowStep {
   step_key: string;
   position: number;
   name: string;
-  kind: string; // agent | approval
+  kind: string; // agent | approval | mcp | adapter | condition
   agent_id?: string;
   agent_name?: string;
   account_label?: string;
@@ -672,12 +672,17 @@ export interface WorkflowStep {
   depends_on: string[];
   timeout_seconds: number;
   max_retry: number;
-  on_error: string; // stop | continue
+  on_error: string; // stop | continue | escalate
   output_artifact?: string;
+  config: Record<string, unknown>;
+  pos_x: number;
+  pos_y: number;
+  retry_backoff_seconds: number;
+  escalate_to?: string;
 }
 
 export interface WorkflowTrigger {
-  type: string; // manual | schedule | webhook
+  type: string; // manual | schedule | webhook | github
   schedule_kind?: string; // daily | interval
   schedule_time?: string;
   schedule_interval_minutes?: number;
@@ -686,6 +691,9 @@ export interface WorkflowTrigger {
   last_triggered_at?: string;
   webhook_secret_hint?: string;
   webhook_path?: string;
+  github_events?: string[];
+  github_secret_hint?: string;
+  github_path?: string;
 }
 
 export interface Workflow {
@@ -733,8 +741,15 @@ export interface WorkflowRunStep {
   max_retry: number;
   on_error: string;
   output_artifact?: string;
+  config: Record<string, unknown>;
+  retry_backoff_seconds: number;
+  escalate_to?: string;
   status: string; // pending | running | succeeded | failed | skipped | cancelled
   attempt: number;
+  branch_result?: boolean;
+  iteration: number;
+  next_attempt_at?: string;
+  last_backoff_seconds: number;
   approval_id?: string;
   task_id?: string;
   task_run_id?: string;
@@ -752,7 +767,7 @@ export interface WorkflowRun {
   workflow_id: string;
   workflow_name?: string;
   status: string; // queued | running | succeeded | failed | cancelled
-  trigger_source: string; // manual | schedule | webhook | test
+  trigger_source: string; // manual | schedule | webhook | test | github
   input: Record<string, unknown>;
   error_code?: string;
   retry_of_id?: string;

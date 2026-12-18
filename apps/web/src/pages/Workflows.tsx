@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  Archive, ArrowDown, Blocks, Bot, CheckCircle2, GitBranch, Play, Plus,
+  Archive, ArrowDown, Blocks, Bot, CheckCircle2, GitBranch, Network, Play, Plus,
   Search, Send, ShieldCheck, Trash2, Workflow as WorkflowIcon, Zap,
 } from "lucide-react";
 import { api, type Agent, type Workflow, type WorkflowRun } from "../lib/api";
@@ -10,7 +10,8 @@ import { Button, Card, HeroBand, Input, Modal, Pagination } from "../components/
 import {
   StepPropertiesFields, TriggerEditor, WorkflowStatusPill, agentNames,
   fmtDateTime, fmtDurationMs, fmtRelative, runDurationMs, saveWorkflowDrafts,
-  slugify, triggerLabel, validateWorkflow, workflowToDrafts, type StepDraft,
+  configStr, newStepDraft, slugify, triggerLabel, validateWorkflow,
+  workflowToDrafts, type StepDraft,
 } from "./workflowShared";
 
 const PAGE_SIZE = 10;
@@ -492,32 +493,9 @@ function EmbeddedBuilder({
   }
 
   function addStep(kind: string) {
-    const base = kind === "approval" ? "approval-gate" : "agent-node";
-    let key = base;
-    let n = 2;
-    while (drafts.some((d) => d.step_key === key)) {
-      key = `${base}-${n}`;
-      n += 1;
-    }
-    const prev = drafts[drafts.length - 1];
-    const draft: StepDraft = {
-      step_key: key,
-      name: kind === "approval" ? "Approval Gate" : "Agent Node",
-      kind,
-      agent_id: agents[0]?.id ?? "",
-      agent_name: agents[0]?.display_name ?? "",
-      account_label: agents[0]?.account_label ?? "",
-      prompt_template: kind === "approval"
-        ? "Setujui langkah ini untuk melanjutkan workflow."
-        : "Instruksi untuk agent. Pakai {{input}} dan {{previous_result}} bila perlu.",
-      depends_on: prev ? [prev.step_key] : [],
-      timeout_seconds: 60,
-      max_retry: kind === "approval" ? 0 : 2,
-      on_error: "stop",
-      output_artifact: "",
-    };
+    const draft = newStepDraft(kind, drafts, agents, selectedKey);
     setDrafts([...drafts, draft]);
-    setSelectedKey(key);
+    setSelectedKey(draft.step_key);
     setDirty(true);
     setValidated(null);
   }
@@ -582,11 +560,12 @@ function EmbeddedBuilder({
   }
 
   const library = [
-    { label: "Start Trigger", icon: Zap, action: () => setSelectedKey("__trigger"), disabled: false, hint: "" },
-    { label: "Agent Node", icon: Bot, action: () => addStep("agent"), disabled: false, hint: "" },
-    { label: "MCP Tool Node", icon: Blocks, action: undefined, disabled: true, hint: "Tool MCP dipanggil agent lewat gateway; node tool terpisah belum didukung engine" },
-    { label: "Condition / Branch", icon: GitBranch, action: undefined, disabled: true, hint: "Branching kondisional belum didukung engine (fan-out paralel sudah)" },
-    { label: "Approval Gate", icon: ShieldCheck, action: () => addStep("approval"), disabled: false, hint: "" },
+    { label: "Start Trigger", icon: Zap, action: () => setSelectedKey("__trigger") },
+    { label: "Agent Node", icon: Bot, action: () => addStep("agent") },
+    { label: "MCP Tool Node", icon: Blocks, action: () => addStep("mcp") },
+    { label: "Platform Adapter", icon: Network, action: () => addStep("adapter") },
+    { label: "Condition / Branch", icon: GitBranch, action: () => addStep("condition") },
+    { label: "Approval Gate", icon: ShieldCheck, action: () => addStep("approval") },
   ];
 
   return (
@@ -631,12 +610,11 @@ function EmbeddedBuilder({
           <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-text-muted">Node Library</p>
           <div className="space-y-2">
             {library.map((item) => (
-              <button key={item.label} type="button" disabled={item.disabled} title={item.hint || item.label}
+              <button key={item.label} type="button" title={item.label}
                 onClick={item.action}
-                className={`flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-left text-[13px] font-medium transition-colors ${item.disabled ? "cursor-not-allowed text-text-muted/60" : "cursor-pointer text-text hover:border-brand-700/50 hover:bg-brand-50"}`}>
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-left text-[13px] font-medium text-text transition-colors hover:border-brand-700/50 hover:bg-brand-50">
                 <item.icon className="h-4 w-4 shrink-0 text-brand-700" />
                 {item.label}
-                {item.disabled && <span className="ml-auto text-[10px] font-semibold uppercase">Segera</span>}
               </button>
             ))}
           </div>
@@ -682,7 +660,13 @@ function EmbeddedBuilder({
                     <span className="block truncate text-[11px] text-text-muted">
                       {draft.kind === "approval"
                         ? "Human Approval · pause sampai disetujui"
-                        : `${draft.agent_name || "Agent belum dipilih"}${draft.output_artifact ? ` · ${draft.output_artifact}` : ""}`}
+                        : draft.kind === "mcp"
+                          ? `MCP Tool · ${configStr(draft, "tool_name") || "tool belum dipilih"}`
+                          : draft.kind === "adapter"
+                            ? `Adapter ${configStr(draft, "platform")} · ${configStr(draft, "tool_name") || "tool belum dipilih"}`
+                            : draft.kind === "condition"
+                              ? `Kondisi atas ${configStr(draft, "source_step") || "—"}${configStr(draft, "loop_target") ? " · QA loop" : ""}`
+                              : `${draft.agent_name || "Agent belum dipilih"}${draft.output_artifact ? ` · ${draft.output_artifact}` : ""}`}
                       {draft.depends_on.length > 1 ? ` · setelah ${draft.depends_on.join(", ")}` : ""}
                     </span>
                   </span>
@@ -724,6 +708,7 @@ function EmbeddedBuilder({
                 <StepPropertiesFields
                   draft={selectedDraft}
                   agents={agents}
+                  allDrafts={drafts}
                   onChange={updateDraft}
                   idPrefix="embedded"
                 />
