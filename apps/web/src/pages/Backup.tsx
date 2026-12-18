@@ -149,8 +149,8 @@ export function Backup() {
               <label htmlFor="backup-import-file" className="mb-0.5 block text-[13px] font-semibold text-text">File backup (.json)</label>
               <input id="backup-import-file" ref={fileRef} type="file" accept=".json,application/json"
                 onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
-                className="w-full cursor-pointer rounded-md border border-border bg-surface px-3 py-2.5 text-sm text-text file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-brand-50 file:px-3 file:py-1.5 file:text-[13px] file:font-semibold file:text-brand-800" />
-              {importFile && <p className="mt-1 text-[12px] text-text-muted">{importFile.name} · {Math.round(importFile.size / 1024)} KB</p>}
+                className="min-h-[48px] w-full cursor-pointer rounded-md border border-border bg-surface px-3 py-2.5 text-sm text-text file:mr-3 file:min-h-[36px] file:cursor-pointer file:rounded-md file:border-0 file:bg-brand-50 file:px-3 file:py-1.5 file:text-[13px] file:font-semibold file:text-brand-800" />
+              {importFile && <p className="mt-1 break-all text-[12px] text-text-muted">{importFile.name} · {Math.round(importFile.size / 1024)} KB</p>}
             </div>
             <Input id="backup-import-password" label="Password backup" type="password" required
               value={importPassword} onChange={setImportPassword}
@@ -178,11 +178,29 @@ export function Backup() {
         </Card>
       </div>
 
-      <Card className="mt-4 overflow-x-auto p-0">
+      <Card className="mt-4 p-0">
         <h2 className="px-4 pt-4 text-[13px] font-bold uppercase tracking-wide text-text-muted">Riwayat Backup & Restore</h2>
         {history.length === 0 ? (
           <p className="px-4 py-6 text-sm text-text-muted">Belum ada ekspor/impor tercatat.</p>
         ) : (
+          <>
+          <ul className="mt-2 divide-y divide-border md:hidden">
+            {history.map((item) => (
+              <li key={item.id} className="px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold capitalize text-text">{item.kind === "export" ? "Ekspor" : "Impor"} <span className="font-normal capitalize text-text-muted">· {item.status}</span></p>
+                  <p className="text-[12px] text-text-muted">{fmtDate(item.created_at)}</p>
+                </div>
+                <p className="mt-0.5 break-words text-[12px] text-text-muted">
+                  {Object.entries(item.counts)
+                    .filter(([k, v]) => k !== "warnings" && typeof v === "number" && (v as number) > 0)
+                    .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`)
+                    .join(" · ") || "—"}
+                </p>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden overflow-x-auto md:block">
           <table className="mt-2 w-full text-left text-sm">
             <thead className="border-y border-border text-[11px] uppercase text-text-muted"><tr>
               <th className="px-4 py-2.5">Waktu</th><th className="px-4 py-2.5">Jenis</th>
@@ -204,6 +222,8 @@ export function Backup() {
               ))}
             </tbody>
           </table>
+          </div>
+          </>
         )}
       </Card>
     </div>

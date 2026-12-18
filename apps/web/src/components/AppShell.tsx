@@ -202,24 +202,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </svg>
 
       {/* Sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-20 hidden w-[264px] flex-col overflow-hidden border-r border-border/70 bg-gradient-to-b from-surface via-surface/95 to-surface/15 md:flex">
+      <aside className="fixed inset-y-0 left-0 z-20 hidden w-[72px] flex-col overflow-hidden border-r border-border/70 bg-gradient-to-b from-surface via-surface/95 to-surface/15 md:flex lg:w-[264px]">
 
-        <div className="relative z-10 flex h-16 items-center gap-2.5 px-5">
+        <div className="relative z-10 flex h-16 items-center justify-center gap-2.5 px-2 lg:justify-start lg:px-5">
           <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-700">
             <svg viewBox="0 0 28 24" className="h-5 w-6" aria-hidden="true">
               <path d="M4 20 L9.5 5 L14 13 L18.5 5 L24 20" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </span>
-          <span className="leading-tight">
+          <span className="hidden leading-tight lg:block">
             <span className="block text-[15px] font-extrabold text-text">Muse Lab</span>
             <span className="block text-[11px] text-text-muted">Muse Agent Platform</span>
           </span>
         </div>
 
-        <nav className="relative z-10 flex-1 space-y-4 overflow-y-auto px-3 py-3">
+        <nav className="relative z-10 flex-1 space-y-4 overflow-y-auto px-2 py-3 lg:px-3">
           {NAV_SECTIONS.map((section) => (
             <div key={section.label}>
-              <p className="mb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-text-muted">
+              <p className="mb-1 hidden px-2 text-[10px] font-bold uppercase tracking-wider text-text-muted lg:block">
                 {section.label}
               </p>
               <div className="space-y-0.5">
@@ -228,16 +228,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={item.to}
                     to={item.to}
                     end={item.end}
+                    title={item.label}
+                    aria-label={item.label}
                     className={({ isActive }) =>
-                      `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                      `flex min-h-[44px] items-center justify-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors lg:justify-start ${
                         isActive
                           ? "bg-brand-700 text-white shadow-sm"
                           : "text-text-muted hover:bg-surface-muted hover:text-text"
                       }`
                     }
                   >
-                    <item.icon className="h-4 w-4" />
-                    {item.label}
+                    <item.icon className="h-5 w-5 shrink-0 lg:h-4 lg:w-4" />
+                    <span className="hidden lg:inline">{item.label}</span>
                   </NavLink>
                 ))}
               </div>
@@ -248,7 +250,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main column */}
-      <div className="relative z-10 flex min-w-0 flex-1 flex-col md:ml-[264px]">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col md:ml-[72px] lg:ml-[264px]">
         {/* Mobile top bar: logo, search, bell with real unread badge, avatar menu */}
         {!isRoomChat && (
           <header className="sticky top-0 z-30 border-b border-border bg-surface/95 backdrop-blur md:hidden">
@@ -319,8 +321,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </header>
         )}
 
-        <header className="sticky top-0 z-30 hidden h-14 items-center gap-3 border-b border-border bg-surface px-5 sm:px-8 md:flex">
-          <p className="hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted sm:flex">
+        <header className="sticky top-0 z-30 hidden h-14 items-center gap-3 border-b border-border bg-surface px-5 md:flex lg:px-8">
+          <p className="hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted lg:flex">
             AI AGENT PLATFORM
             <ChevronRight className="h-3 w-3" />
             <span className="font-bold text-text">{(workspace?.name ?? "").toUpperCase()}</span>
@@ -426,8 +428,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div
             className={
               isRoomChat
-                ? "relative p-0 md:p-7"
-                : "relative px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-4 md:p-7"
+                ? "relative p-0 md:p-5 lg:p-7"
+                : "relative px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-4 md:p-5 lg:p-7"
             }
           >
             {children}
@@ -560,7 +562,7 @@ export function PageHeader({
         <h1 className="text-[22px] font-extrabold tracking-tight text-text md:text-[26px]">{title}</h1>
         {description && <p className="mt-1 max-w-xl text-[13px] text-text-muted md:text-sm">{description}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 max-md:w-full max-md:[&>*]:flex-1">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 max-lg:w-full max-lg:[&>*]:flex-1">{actions}</div>}
     </div>
   );
 }

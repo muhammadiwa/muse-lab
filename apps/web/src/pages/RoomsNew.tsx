@@ -117,7 +117,7 @@ export function RoomsNew() {
 
   return (
     <div>
-      <button type="button" onClick={() => navigate("/rooms")} className="mb-4 flex cursor-pointer items-center gap-1 text-[13px] font-semibold text-text-muted hover:text-text">
+      <button type="button" onClick={() => navigate("/rooms")} className="mb-4 flex min-h-[44px] md:min-h-0 cursor-pointer items-center gap-1 pr-2 text-[13px] font-semibold text-text-muted hover:text-text">
         <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Kembali ke daftar room
       </button>
       <div className="mb-6">
@@ -129,11 +129,11 @@ export function RoomsNew() {
       <nav aria-label="Langkah pembuatan room" className="mb-6 grid grid-cols-3 gap-2">
         {STEPS.map((s, i) => (
           <button key={s.key} type="button" onClick={() => goStep(i)} aria-current={stepIdx === i ? "step" : undefined}
-            className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${stepIdx === i ? "border-brand-700 bg-brand-50" : "border-border bg-surface hover:bg-surface-muted"}`}>
+            className={`flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${stepIdx === i ? "border-brand-700 bg-brand-50" : "border-border bg-surface hover:bg-surface-muted"}`}>
             <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${stepIdx === i ? "bg-brand-700 text-white" : i < stepIdx ? "bg-brand-100 text-brand-800" : "bg-surface-muted text-text-muted"}`}>
               {i < stepIdx ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : i + 1}
             </span>
-            <span className={`text-[13px] font-semibold ${stepIdx === i ? "text-brand-800" : "text-text"}`}>{s.label}</span>
+            <span className={`text-[13px] font-semibold ${stepIdx === i ? "text-brand-800" : "text-text max-[479px]:hidden"}`}>{s.label}</span>
           </button>
         ))}
       </nav>
@@ -144,8 +144,8 @@ export function RoomsNew() {
         </Card>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void create(); } }} className="min-w-0 lg:col-span-2">
+      <div className="grid gap-6 xl:grid-cols-3">
+        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void create(); } }} className="min-w-0 xl:col-span-2">
         {stepIdx === 0 && (
           <Card className="space-y-4">
             <h2 className="text-[15px] font-bold text-text">Identitas &amp; Tujuan</h2>
@@ -167,7 +167,7 @@ export function RoomsNew() {
             </div>
             <div>
               <span className="mb-1.5 block text-[13px] font-semibold text-text" id="room-workflow-label">Mode Orkestrasi</span>
-              <div role="radiogroup" aria-labelledby="room-workflow-label" className="grid gap-2 sm:grid-cols-3">
+              <div role="radiogroup" aria-labelledby="room-workflow-label" className="grid gap-2 md:grid-cols-3">
                 {WORKFLOW_MODES.map((m) => {
                   const active = workflowMode === m.value;
                   return (

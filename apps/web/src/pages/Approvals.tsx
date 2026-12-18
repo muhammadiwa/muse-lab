@@ -171,7 +171,7 @@ export function Approvals() {
                     </span>
                     <span className="text-[11px] uppercase tracking-wide text-text-muted">{a.resource_type.replace(/_/g, " ")}</span>
                   </div>
-                  <p className="mt-2 text-sm font-semibold text-text">{a.action_summary}</p>
+                  <p className="mt-2 break-words text-sm font-semibold text-text">{a.action_summary}</p>
                   <p className="mt-1 text-[12px] text-text-muted">
                     {a.requested_by_agent_id
                       ? `Diminta agent ${agentNames[a.requested_by_agent_id] ?? a.requested_by_agent_id.slice(0, 8)}`
@@ -181,18 +181,18 @@ export function Approvals() {
                     {a.decided_at ? ` · diputuskan ${fmtDate(a.decided_at)}` : ""}
                   </p>
                   {a.decision_note && (
-                    <p className="mt-1 text-[12px] italic text-text-muted">Catatan: {a.decision_note}</p>
+                    <p className="mt-1 break-words text-[12px] italic text-text-muted">Catatan: {a.decision_note}</p>
                   )}
                 </div>
                 {a.status === "pending" && (
-                  <div className="flex w-full shrink-0 gap-2 sm:w-auto">
-                    <Button className="flex-1 sm:flex-none" onClick={() => setReviewing(a)}>
+                  <div className="flex w-full shrink-0 gap-2 lg:w-auto">
+                    <Button className="flex-1 lg:flex-none" onClick={() => setReviewing(a)}>
                       Tinjau Detail
                     </Button>
-                    <Button variant="secondary" className="hidden sm:inline-flex" onClick={() => { setDeciding({ approval: a, decision: "approved" }); setNote(""); setDecideError(""); }}>
+                    <Button variant="secondary" className="hidden lg:inline-flex" onClick={() => { setDeciding({ approval: a, decision: "approved" }); setNote(""); setDecideError(""); }}>
                       <Check className="h-4 w-4" /> Setujui
                     </Button>
-                    <Button variant="secondary" className="hidden sm:inline-flex" onClick={() => { setDeciding({ approval: a, decision: "rejected" }); setNote(""); setDecideError(""); }}>
+                    <Button variant="secondary" className="hidden lg:inline-flex" onClick={() => { setDeciding({ approval: a, decision: "rejected" }); setNote(""); setDecideError(""); }}>
                       <X className="h-4 w-4" /> Tolak
                     </Button>
                   </div>
@@ -228,7 +228,7 @@ export function Approvals() {
               </span>
               <span className="text-[12px] uppercase tracking-wide text-text-muted">{reviewing.resource_type.replace(/_/g, " ")}</span>
             </div>
-            <p className="text-[15px] font-semibold leading-[22px] text-text">{reviewing.action_summary}</p>
+            <p className="break-words text-[15px] font-semibold leading-[22px] text-text">{reviewing.action_summary}</p>
             <dl className="space-y-1.5 rounded-lg bg-surface-muted p-3 text-[13px]">
               <div className="flex justify-between gap-3"><dt className="text-text-muted">Diminta oleh</dt><dd className="text-right font-semibold text-text">{reviewing.requested_by_agent_id ? (agentNames[reviewing.requested_by_agent_id] ?? reviewing.requested_by_agent_id.slice(0, 8)) : "Sistem"}</dd></div>
               <div className="flex justify-between gap-3"><dt className="text-text-muted">Dibuat</dt><dd className="font-semibold text-text">{fmtDate(reviewing.created_at)}</dd></div>

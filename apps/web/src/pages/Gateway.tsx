@@ -467,11 +467,11 @@ function PolicyPanel({ data }: { data: GatewayOverview }) {
         {rows.map((r) => (
           <div key={r.name} className="flex flex-wrap items-center gap-3 py-3">
             <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${r.on ? "bg-brand-700" : "bg-text-muted/40"}`} />
-            <div className="min-w-0 flex-1 sm:min-w-[220px]">
+            <div className="min-w-[200px] flex-1">
               <p className="text-[14px] font-semibold text-text">{r.name}</p>
               <p className="text-[12px] leading-5 text-text-muted">{r.desc}</p>
             </div>
-            <span className="rounded-full bg-brand-50 px-3 py-1 text-[12px] font-semibold text-brand-800">{r.value}</span>
+            <span className="max-w-full break-words rounded-full bg-brand-50 px-3 py-1 text-[12px] font-semibold text-brand-800">{r.value}</span>
           </div>
         ))}
       </div>

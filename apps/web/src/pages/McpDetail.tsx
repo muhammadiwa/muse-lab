@@ -531,7 +531,7 @@ export function McpDetail() {
         <StatCard label="Disabled" value={String(toolsTotal - enabledCount)} />
       </section>
 
-      <div className="mt-4 grid items-start gap-4 lg:grid-cols-[380px,1fr]">
+      <div className="mt-4 grid min-w-0 items-start gap-4 xl:grid-cols-[380px_minmax(0,1fr)]">
         <Card className="p-0">
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
             <h2 className="text-[15px] font-bold text-text">Katalog (server :: tool)</h2>

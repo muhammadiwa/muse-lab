@@ -123,4 +123,18 @@ textarea {
   .flex > * {
     min-width: 0;
   }
+  /* Form controls: 16px font stops iOS Safari auto-zoom on focus, and a
+     44px floor gives every input/select/textarea an honest touch target
+     without restyling each page's compact desktop classes. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+    min-height: 44px;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    min-width: 20px;
+    min-height: 20px;
+  }
 }

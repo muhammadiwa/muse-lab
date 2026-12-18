@@ -100,3 +100,37 @@ export function Privacy() {
     </StaticPage>
   );
 }
+
+// Halaman 404 untuk route tak dikenal di area terproteksi (sebelumnya
+// diam-diam diarahkan ke Dashboard). Responsif: kartu tengah, tombol
+// aksi bertumpuk penuh di mobile.
+export function NotFound() {
+  return (
+    <div className="flex min-h-[60dvh] items-center justify-center px-1 py-10">
+      <Card className="w-full max-w-md text-center">
+        <p className="text-[13px] font-bold uppercase tracking-widest text-brand-700">404</p>
+        <h1 className="mt-2 text-[22px] font-extrabold tracking-tight text-text md:text-2xl">
+          Halaman Tidak Ditemukan
+        </h1>
+        <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-text-muted">
+          Alamat yang Anda buka tidak ada di Muse Lab. Periksa kembali tautannya,
+          atau kembali ke Dashboard untuk melanjutkan.
+        </p>
+        <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
+          <Link
+            to="/"
+            className="flex min-h-[46px] flex-1 items-center justify-center rounded-md bg-gradient-to-r from-brand-700 to-brand-800 px-4 text-[14px] font-semibold text-white transition-opacity hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 sm:flex-none sm:px-6"
+          >
+            Ke Dashboard
+          </Link>
+          <Link
+            to="/agents"
+            className="flex min-h-[46px] flex-1 items-center justify-center rounded-md border border-border bg-surface px-4 text-[14px] font-semibold text-text transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 sm:flex-none sm:px-6"
+          >
+            Lihat Agent
+          </Link>
+        </div>
+      </Card>
+    </div>
+  );
+}

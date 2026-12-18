@@ -35,7 +35,22 @@ export function Analytics() {
 
   useEffect(() => { void load(); }, [load]);
 
-  const maxDaily = data ? Math.max(1, ...data.runs.daily.map((d) => d.succeeded + d.failed + d.other)) : 1;
+  // Agregasi adaptif: >14 hari digabung per beberapa hari agar batang &
+  // label tetap terbaca (90 batang harian di kartu mobile = label 1,6px).
+  const bucketSize = data ? Math.max(1, Math.ceil(data.runs.daily.length / 14)) : 1;
+  const buckets: { label: string; succeeded: number; failed: number; other: number }[] = [];
+  if (data) {
+    for (let i = 0; i < data.runs.daily.length; i += bucketSize) {
+      const slice = data.runs.daily.slice(i, i + bucketSize);
+      buckets.push({
+        label: slice[0].day,
+        succeeded: slice.reduce((s, d) => s + d.succeeded, 0),
+        failed: slice.reduce((s, d) => s + d.failed, 0),
+        other: slice.reduce((s, d) => s + d.other, 0),
+      });
+    }
+  }
+  const maxDaily = Math.max(1, ...buckets.map((d) => d.succeeded + d.failed + d.other));
 
   return (
     <div>
@@ -43,10 +58,10 @@ export function Analytics() {
         title="Analytics"
         description="Pemakaian workspace dari data nyata: akun & kuota, agent, run sukses/gagal, workflow, invokasi MCP, dan persetujuan."
         actions={
-          <div className="flex gap-1" role="group" aria-label="Rentang hari">
+          <div className="flex w-full gap-1 lg:w-auto" role="group" aria-label="Rentang hari">
             {[7, 30, 90].map((d) => (
               <button key={d} type="button" onClick={() => setDays(d)}
-                className={`cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors ${days === d ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
+                className={`min-h-[44px] flex-1 cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors md:min-h-0 md:flex-none ${days === d ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
                 {d} hari
               </button>
             ))}
@@ -83,25 +98,28 @@ export function Analytics() {
                 <span className="mr-3"><span className="mr-1 inline-block h-2 w-2 rounded-sm bg-danger" />Gagal</span>
                 <span><span className="mr-1 inline-block h-2 w-2 rounded-sm bg-text-muted/40" />Lainnya</span>
               </p>
-              <svg viewBox={`0 0 ${Math.max(data.runs.daily.length * 18, 180)} 140`} className="w-full" role="img" aria-label="Grafik run per hari">
-                {data.runs.daily.map((d, i) => {
+              {bucketSize > 1 && (
+                <p className="mb-2 text-[12px] text-text-muted">Diagregasi per {bucketSize} hari agar terbaca di layar kecil.</p>
+              )}
+              <svg viewBox={`0 0 ${Math.max(buckets.length * 18, 180)} 140`} className="w-full" role="img" aria-label="Grafik run per hari">
+                {buckets.map((d, i) => {
                   const x = i * 18 + 2;
                   const hS = (d.succeeded / maxDaily) * 110;
                   const hF = (d.failed / maxDaily) * 110;
                   const hO = (d.other / maxDaily) * 110;
                   return (
-                    <g key={d.day}>
-                      <title>{`${d.day}: ${d.succeeded} sukses, ${d.failed} gagal, ${d.other} lainnya`}</title>
+                    <g key={d.label}>
+                      <title>{`${bucketSize > 1 ? `mulai ${d.label}` : d.label}: ${d.succeeded} sukses, ${d.failed} gagal, ${d.other} lainnya`}</title>
                       <rect x={x} y={120 - hS} width="12" height={hS} rx="2" fill="#078443" />
                       <rect x={x} y={120 - hS - hF} width="12" height={hF} rx="2" fill="#dc2626" />
                       <rect x={x} y={120 - hS - hF - hO} width="12" height={hO} rx="2" fill="#9ca3af" opacity="0.6" />
-                      {(i % Math.ceil(data.runs.daily.length / 7) === 0 || i === data.runs.daily.length - 1) && (
-                        <text x={x + 6} y="136" textAnchor="middle" fontSize="8" fill="#6b7280">{d.day.slice(5)}</text>
+                      {(i % Math.ceil(buckets.length / 7) === 0 || i === buckets.length - 1) && (
+                        <text x={x + 6} y="136" textAnchor="middle" fontSize="8" fill="#6b7280">{d.label.slice(5)}</text>
                       )}
                     </g>
                   );
                 })}
-                <line x1="0" y1="120" x2={Math.max(data.runs.daily.length * 18, 180)} y2="120" stroke="#e5e7eb" />
+                <line x1="0" y1="120" x2={Math.max(buckets.length * 18, 180)} y2="120" stroke="#e5e7eb" />
               </svg>
               <p className="mt-2 text-[12px] text-text-muted">
                 {data.runs.tasks_total} task dibuat · durasi run rata-rata {fmtNum(data.runs.avg_duration_seconds, " dtk")}
@@ -125,7 +143,16 @@ export function Analytics() {
               {data.runs.by_agent.length === 0 ? (
                 <p className="px-4 py-6 text-sm text-text-muted">Belum ada agent.</p>
               ) : (
-                <table className="mt-2 w-full text-left text-sm">
+                <>
+                <ul className="mt-2 divide-y divide-border md:hidden">
+                  {data.runs.by_agent.map((a) => (
+                    <li key={a.agent_id} className="px-4 py-3">
+                      <p className="break-words text-sm font-semibold text-text">{a.agent_name}</p>
+                      <p className="mt-0.5 text-[12px] text-text-muted">{a.total} run · <span className="text-brand-800">{a.succeeded} sukses</span> · <span className="text-danger">{a.failed} gagal</span></p>
+                    </li>
+                  ))}
+                </ul>
+                <table className="mt-2 hidden w-full text-left text-sm md:table">
                   <thead className="border-y border-border text-[11px] uppercase text-text-muted"><tr>
                     <th className="px-4 py-2.5">Agent</th><th className="px-4 py-2.5">Total</th>
                     <th className="px-4 py-2.5">Sukses</th><th className="px-4 py-2.5">Gagal</th>
@@ -141,6 +168,7 @@ export function Analytics() {
                     ))}
                   </tbody>
                 </table>
+                </>
               )}
             </Card>
 
@@ -149,7 +177,26 @@ export function Analytics() {
               {data.accounts.rows.length === 0 ? (
                 <p className="px-4 py-6 text-sm text-text-muted">Belum ada akun terhubung.</p>
               ) : (
-                <table className="mt-2 w-full text-left text-sm">
+                <>
+                <ul className="mt-2 divide-y divide-border md:hidden">
+                  {data.accounts.rows.map((a) => (
+                    <li key={a.account_id} className="px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="min-w-0 break-words text-sm font-semibold text-text">{a.label} <span className="block text-[11px] font-normal text-text-muted">{a.provider_key}</span></p>
+                        <StatusPill status={a.status} />
+                      </div>
+                      <p className="mt-1 text-[12px] text-text-muted">
+                        Kuota {a.quota_percent === null ? "—" : fmtNum(a.quota_percent, "%")} · {a.bound_agents} agent terikat
+                      </p>
+                      {a.quota_percent !== null && (
+                        <span className="mt-1.5 block h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                          <span className={`block h-full rounded-full ${a.quota_percent >= 80 ? "bg-danger" : "bg-brand-700"}`} style={{ width: `${Math.min(100, a.quota_percent)}%` }} />
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                <table className="mt-2 hidden w-full text-left text-sm md:table">
                   <thead className="border-y border-border text-[11px] uppercase text-text-muted"><tr>
                     <th className="px-4 py-2.5">Akun</th><th className="px-4 py-2.5">Status</th>
                     <th className="px-4 py-2.5">Kuota</th><th className="px-4 py-2.5">Agent</th>
@@ -178,6 +225,7 @@ export function Analytics() {
                     ))}
                   </tbody>
                 </table>
+                </>
               )}
               <p className="px-4 py-3 text-[12px] text-text-muted">
                 {data.accounts.near_limit} akun mendekati batas kuota (≥80%).
@@ -195,7 +243,16 @@ export function Analytics() {
             {data.mcp.top_tools.length === 0 ? (
               <p className="px-4 py-6 text-sm text-text-muted">Belum ada invokasi tool MCP dalam rentang ini.</p>
             ) : (
-              <table className="mt-2 w-full text-left text-sm">
+              <>
+              <ul className="mt-2 divide-y divide-border md:hidden">
+                {data.mcp.top_tools.map((t) => (
+                  <li key={t.tool_name} className="px-4 py-3">
+                    <p className="break-all font-mono text-[12px] text-text">{t.tool_name}</p>
+                    <p className="mt-0.5 text-[12px] text-text-muted">{t.total} total · <span className="text-brand-800">{t.succeeded} sukses</span> · <span className="text-danger">{t.failed} gagal</span> · {t.denied} ditolak</p>
+                  </li>
+                ))}
+              </ul>
+              <table className="mt-2 hidden w-full text-left text-sm md:table">
                 <thead className="border-y border-border text-[11px] uppercase text-text-muted"><tr>
                   <th className="px-4 py-2.5">Tool</th><th className="px-4 py-2.5">Total</th>
                   <th className="px-4 py-2.5">Sukses</th><th className="px-4 py-2.5">Gagal</th><th className="px-4 py-2.5">Ditolak</th>
@@ -212,6 +269,7 @@ export function Analytics() {
                   ))}
                 </tbody>
               </table>
+              </>
             )}
           </Card>
         </>
@@ -241,7 +299,7 @@ function StatusBars({ title, entries }: { title: string; entries: [string, numbe
         <div className="space-y-1.5">
           {entries.map(([status, n]) => (
             <div key={status} className="flex items-center gap-2 text-[12px]">
-              <span className="w-28 shrink-0 capitalize text-text-muted">{status.replace(/_/g, " ")}</span>
+              <span className="w-24 shrink-0 capitalize text-text-muted md:w-28">{status.replace(/_/g, " ")}</span>
               <span className="h-2 flex-1 overflow-hidden rounded-full bg-surface-muted">
                 <span className={`block h-full rounded-full ${status === "succeeded" || status === "approved" ? "bg-brand-700" : status === "failed" || status === "rejected" ? "bg-danger" : "bg-warning"}`}
                   style={{ width: `${total ? (n / total) * 100 : 0}%` }} />

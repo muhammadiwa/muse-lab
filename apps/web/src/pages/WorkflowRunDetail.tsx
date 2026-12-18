@@ -133,7 +133,7 @@ export function WorkflowRunDetail() {
 
   return (
     <div>
-      <Link to="/workflows" className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-semibold text-text-muted hover:text-brand-700">
+      <Link to="/workflows" className="mb-3 inline-flex min-h-[44px] md:min-h-0 items-center gap-1.5 pr-2 text-[13px] font-semibold text-text-muted hover:text-brand-700">
         <ArrowLeft className="h-4 w-4" /> Kembali ke Workflow &amp; Automasi
       </Link>
 
@@ -142,7 +142,7 @@ export function WorkflowRunDetail() {
           <path d="M160 128C310 80 460 102 640 68C790 40 920 54 1100 8V128H160Z" fill="#E7F6ED" fillOpacity="0.9" />
           <path d="M420 128C540 90 650 106 790 76C910 50 1000 58 1100 28V128H420Z" fill="#078443" fillOpacity="0.10" />
         </svg>
-        <div className="relative flex flex-col gap-3 px-4 py-5 sm:flex-row sm:items-start sm:justify-between lg:px-6">
+        <div className="relative flex flex-col gap-3 px-4 py-5 lg:flex-row lg:items-start lg:justify-between lg:px-6">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-[24px] font-bold leading-[30px] tracking-[-0.3px] text-text">
@@ -164,7 +164,7 @@ export function WorkflowRunDetail() {
               {run.error_code ? ` · error ${run.error_code}` : ""}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 max-lg:[&>*]:flex-1">
             {!TERMINAL.has(run.status) && (
               <Button variant="secondary" loading={busy} onClick={() => void cancel()}>
                 <Square className="h-4 w-4" /> Batalkan

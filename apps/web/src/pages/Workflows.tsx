@@ -371,7 +371,7 @@ export function Workflows() {
             <thead className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted"><tr>
               <th className="px-4 py-3">Workflow</th>
               <th className="px-4 py-3">Trigger</th>
-              <th className="px-4 py-3">Agents</th>
+              <th className="hidden px-4 py-3 xl:table-cell">Agents</th>
               <th className="px-4 py-3">Status</th>
               <th className="px-4 py-3">Last Run</th>
               <th className="px-4 py-3 text-right">Success Rate</th>
@@ -382,7 +382,7 @@ export function Workflows() {
                 <tr key={wf.id}
                   onClick={() => setSelectedId(wf.id)}
                   className={`cursor-pointer border-b border-border last:border-0 hover:bg-surface-muted/50 ${selectedId === wf.id ? "bg-brand-50/70" : ""}`}>
-                  <td className="max-w-[240px] px-4 py-3">
+                  <td className="max-w-[200px] px-4 py-3 xl:max-w-[240px]">
                     <Link to={`/workflows/${wf.id}`} onClick={(e) => e.stopPropagation()}
                       className="font-semibold text-text hover:text-brand-700">{wf.name}</Link>
                     <p className="truncate text-[11px] text-text-muted">
@@ -390,7 +390,7 @@ export function Workflows() {
                     </p>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-[13px] text-text-muted">{triggerLabel(wf)}</td>
-                  <td className="max-w-[280px] px-4 py-3 text-[13px] text-text-muted">
+                  <td className="hidden max-w-[280px] px-4 py-3 text-[13px] text-text-muted xl:table-cell">
                     <span className="line-clamp-2">{agentNames(wf)}</span>
                   </td>
                   <td className="px-4 py-3"><WorkflowStatusPill workflow={wf} /></td>
@@ -729,7 +729,7 @@ function EmbeddedBuilder({
         </div>
       )}
 
-      <div className="grid lg:grid-cols-[220px_1fr_300px]">
+      <div className="grid min-w-0 xl:grid-cols-[220px_minmax(0,1fr)_300px]">
         {/* Node library */}
         <div className="border-b border-border p-4 lg:border-b-0 lg:border-r">
           <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-text-muted">Node Library</p>

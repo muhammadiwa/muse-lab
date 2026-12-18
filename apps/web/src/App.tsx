@@ -29,7 +29,7 @@ import { Gateway } from "./pages/Gateway";
 import { Knowledge } from "./pages/Knowledge";
 import { KnowledgeDetail } from "./pages/KnowledgeDetail";
 import { Settings } from "./pages/Settings";
-import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
+import { ForgotPassword, Terms, Privacy, OAuthInfo, NotFound } from "./pages/StaticPages";
 
 function ProtectedArea() {
   const { loading } = useSession();
@@ -71,7 +71,7 @@ function ProtectedArea() {
         <Route path="/notifications" element={<Notifications />} />
         <Route path="/backup" element={<Backup />} />
         <Route path="/settings" element={<Settings />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<NotFound />} />
       </Routes>
     </AppShell>
   );

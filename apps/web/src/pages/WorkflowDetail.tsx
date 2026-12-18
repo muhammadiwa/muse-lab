@@ -90,7 +90,7 @@ export function WorkflowDetail() {
 
   return (
     <div>
-      <Link to="/workflows" className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-semibold text-text-muted hover:text-brand-700">
+      <Link to="/workflows" className="mb-3 inline-flex min-h-[44px] md:min-h-0 items-center gap-1.5 pr-2 text-[13px] font-semibold text-text-muted hover:text-brand-700">
         <ArrowLeft className="h-4 w-4" /> Semua Workflow
       </Link>
       <HeroBand
@@ -127,7 +127,7 @@ export function WorkflowDetail() {
                   <span className="flex h-6 w-6 items-center justify-center rounded-full bg-brand-100 text-[12px] font-bold text-brand-800">{s.position}</span>
                   <span className="text-sm font-semibold text-text">{s.name}</span>
                   <span className="font-mono text-[11px] text-text-muted">{s.step_key}</span>
-                  <span className="text-[12px] text-text-muted">· {s.agent_name ?? s.agent_id}</span>
+                  <span className="break-all text-[12px] text-text-muted">· {s.agent_name ?? s.agent_id}</span>
                   {s.depends_on.length > 0 && (
                     <span className="text-[11px] text-text-muted">setelah {s.depends_on.join(", ")}</span>
                   )}
@@ -137,7 +137,7 @@ export function WorkflowDetail() {
                     {s.account_label ? ` · akun ${s.account_label}` : ""}
                   </span>
                 </div>
-                <p className="mt-1.5 whitespace-pre-wrap text-[13px] text-text-muted">{s.prompt_template}</p>
+                <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] text-text-muted">{s.prompt_template}</p>
               </li>
             ))}
           </ol>

@@ -148,9 +148,9 @@ export function Notifications() {
       {notice && <Card className="mb-4 border-brand-700/30 bg-brand-50 text-sm text-text">{notice}</Card>}
 
       <Card className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
           <BellRing className="mt-0.5 h-5 w-5 shrink-0 text-brand-700" />
-          <div>
+          <div className="min-w-0">
             <p className="text-sm font-semibold text-text">Web Push</p>
             <p className="text-[13px] text-text-muted">
               {push?.sending_active

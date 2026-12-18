@@ -95,14 +95,14 @@ export function Input({
           autoComplete={autoComplete}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${id}-error` : undefined}
-          className={`h-11 w-full rounded-md border bg-surface text-sm text-text placeholder:text-text-muted/70 transition-colors duration-150 focus:outline-none focus:ring-2 ${
+          className={`h-11 w-full rounded-md border bg-surface text-base text-text md:text-sm placeholder:text-text-muted/70 transition-colors duration-150 focus:outline-none focus:ring-2 ${
             error
               ? "border-danger focus:ring-danger/30"
               : "border-border hover:border-brand-700/40 focus:border-brand-700 focus:ring-brand-700/20"
-          } ${icon ? "pl-10" : "pl-3.5"} ${endAdornment ? "pr-10" : "pr-3.5"}`}
+          } ${icon ? "pl-10" : "pl-3.5"} ${endAdornment ? "pr-12" : "pr-3.5"}`}
         />
         {endAdornment && (
-          <div className="absolute inset-y-0 right-0 flex items-center pr-3">
+          <div className="absolute inset-y-0 right-0 flex items-center pr-1">
             {endAdornment}
           </div>
         )}
@@ -132,7 +132,7 @@ export function Checkbox({
   return (
     <label
       htmlFor={id}
-      className={`flex items-start gap-2.5 text-[13px] leading-snug text-text ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
+      className={`flex min-h-[44px] items-center gap-2.5 py-1 text-[13px] leading-snug text-text md:min-h-0 md:py-0 ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
     >
       <input
         id={id}
@@ -140,7 +140,7 @@ export function Checkbox({
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 h-[18px] w-[18px] shrink-0 cursor-pointer rounded accent-brand-700 disabled:cursor-not-allowed"
+        className="h-5 w-5 shrink-0 cursor-pointer rounded accent-brand-700 disabled:cursor-not-allowed"
       />
       <span>{children}</span>
     </label>
@@ -164,7 +164,7 @@ export function HeroBand({
         <path d="M160 128C310 80 460 102 640 68C790 40 920 54 1100 8V128H160Z" fill="#E7F6ED" fillOpacity="0.9" />
         <path d="M420 128C540 90 650 106 790 76C910 50 1000 58 1100 28V128H420Z" fill="#078443" fillOpacity="0.10" />
       </svg>
-      <div className="relative flex flex-col gap-3 px-4 py-5 sm:flex-row sm:items-start sm:justify-between lg:px-6">
+      <div className="relative flex flex-col gap-3 px-4 py-5 lg:flex-row lg:items-start lg:justify-between lg:px-6">
         <div className="min-w-0">
           <h1 className="text-[22px] font-bold leading-[28px] tracking-[-0.3px] text-text md:text-[24px] md:leading-[30px]">{title}</h1>
           {description && (
@@ -172,7 +172,7 @@ export function HeroBand({
           )}
         </div>
         {actions && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 max-md:w-full max-md:[&>*]:flex-1 max-md:[&>a]:flex max-md:[&>a>button]:w-full">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 max-lg:w-full max-lg:[&>*]:flex-1 max-lg:[&>a]:flex max-lg:[&>a>button]:w-full">
             {actions}
           </div>
         )}
@@ -216,26 +216,26 @@ export function Modal({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-text/30 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-text/30 md:items-center md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onClick={onClose}
     >
       <div
-        className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-[20px] border border-border bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-popover sm:max-h-[calc(100vh-2rem)] sm:rounded-2xl sm:p-6"
+        className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-[20px] border border-border bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-popover md:max-h-[calc(100dvh-2rem)] md:rounded-2xl md:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <span className="mx-auto mb-2 block h-1.5 w-10 rounded-full bg-border sm:hidden" aria-hidden="true" />
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-text">{title}</h2>
+        <span className="mx-auto mb-2 block h-1.5 w-10 rounded-full bg-border md:hidden" aria-hidden="true" />
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <h2 className="min-w-0 break-words text-lg font-bold text-text">{title}</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup"
-            className="-mr-2 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text sm:mr-0 sm:h-8 sm:w-8"
+            className="-mr-2 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text md:mr-0 md:h-8 md:w-8"
           >
-            <X className="h-5 w-5 sm:h-4 sm:w-4" />
+            <X className="h-5 w-5 md:h-4 md:w-4" />
           </button>
         </div>
         {children}
@@ -298,7 +298,7 @@ export function Pagination({
           <span className="ml-3 inline-flex items-center gap-1.5">
             per halaman
             <select aria-label="Ukuran halaman" value={size} onChange={(e) => onPageSize(Number(e.target.value))}
-              className="cursor-pointer rounded-md border border-border bg-surface px-1.5 py-1 text-[12px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30">
+              className="min-h-[44px] cursor-pointer rounded-md border border-border bg-surface px-2 py-1 text-[12px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30 md:min-h-0 md:px-1.5">
               {pageSizeOptions.map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </span>

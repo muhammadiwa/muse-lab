@@ -377,9 +377,9 @@ export function Dashboard() {
           </section>
 
           {/* ===== ROW 3: GATEWAY + ACTIVITY + RIGHT COLUMN ===== */}
-          <section className="grid gap-4 lg:grid-cols-12">
+          <section className="grid gap-4 xl:grid-cols-12">
             {/* Gateway (converted topology) */}
-            <Card className="flex flex-col gap-4 p-5 lg:col-span-5">
+            <Card className="flex flex-col gap-4 p-5 xl:col-span-5">
               <header className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -473,7 +473,7 @@ export function Dashboard() {
             </Card>
 
             {/* Activity timeline */}
-            <Card className="flex flex-col gap-4 p-5 lg:col-span-4">
+            <Card className="flex flex-col gap-4 p-5 xl:col-span-4">
               <header className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <CalendarDays className="h-5 w-5 shrink-0 text-brand-800" />
@@ -505,7 +505,7 @@ export function Dashboard() {
             </Card>
 
             {/* Right column */}
-            <div className="flex flex-col gap-4 lg:col-span-3">
+            <div className="flex flex-col gap-4 xl:col-span-3">
               <Card className="flex flex-col gap-3 p-5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">

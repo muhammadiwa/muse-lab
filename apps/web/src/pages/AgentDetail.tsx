@@ -251,7 +251,7 @@ export function AgentDetail() {
 
   return (
     <div>
-      <button type="button" onClick={() => navigate("/agents")} className="mb-4 flex cursor-pointer items-center gap-1 text-[13px] font-semibold text-text-muted hover:text-text">
+      <button type="button" onClick={() => navigate("/agents")} className="mb-4 flex min-h-[44px] cursor-pointer items-center gap-1 pr-2 text-[13px] font-semibold text-text-muted hover:text-text md:min-h-0">
         <ArrowLeft className="h-4 w-4" /> Kembali ke Manajemen Agent
       </button>
       <PageHeader
@@ -270,7 +270,7 @@ export function AgentDetail() {
           </div>
         )}
       />
-      <div className="mb-4 flex items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1">
         <StatusPill status={agent.presence ?? agent.status} />
         {agent.last_heartbeat_at && <span className="text-[12px] text-text-muted">heartbeat terakhir {fmtDate(agent.last_heartbeat_at)}</span>}
         <span className="text-[12px] text-text-muted">Akun: {agent.account_label ?? (Object.keys(bindingRoles).length > 0 ? `${Object.keys(bindingRoles).length} akun terhubung` : "belum di-bind")}</span>
@@ -280,13 +280,16 @@ export function AgentDetail() {
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
       {notice && <Card className="mb-4 border-brand-700/30 bg-brand-50 text-sm text-brand-800">{notice}</Card>}
 
-      <div className="mb-5 flex gap-1 overflow-x-auto border-b border-border">
+      <div className="relative mb-5">
+        <div className="no-scrollbar flex gap-1 overflow-x-auto border-b border-border pr-8 md:pr-0">
         {TABS.map((t) => (
           <button key={t.key} type="button" onClick={() => setTab(t.key)}
-            className={`whitespace-nowrap cursor-pointer border-b-2 px-3 py-2.5 text-[13px] font-semibold ${tab === t.key ? "border-brand-700 text-brand-700" : "border-transparent text-text-muted hover:text-text"}`}>
+            className={`min-h-[44px] whitespace-nowrap cursor-pointer border-b-2 px-3 py-2.5 text-[13px] font-semibold md:min-h-0 ${tab === t.key ? "border-brand-700 text-brand-700" : "border-transparent text-text-muted hover:text-text"}`}>
             {t.label}
           </button>
         ))}
+        </div>
+        <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-bg to-transparent md:hidden" />
       </div>
 
       {tab === "overview" && (
@@ -318,8 +321,8 @@ export function AgentDetail() {
               <>
                 <div className="space-y-3">
                   {accounts.map((acc) => (
-                    <div key={acc.id} className="flex items-center justify-between gap-3">
-                      <span className="flex items-center gap-2 text-sm text-text"><Bot className="h-4 w-4 text-text-muted" /> {acc.label}</span>
+                    <div key={acc.id} className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="flex min-w-0 items-center gap-2 break-words text-sm text-text"><Bot className="h-4 w-4 shrink-0 text-text-muted" /> {acc.label}</span>
                       <select aria-label={`Role binding ${acc.label}`} value={bindingRoles[acc.id] ?? ""}
                         onChange={(e) => setBindingRoles((prev) => { const n = { ...prev }; if (e.target.value === "") delete n[acc.id]; else n[acc.id] = e.target.value; return n; })}
                         className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-brand-700/30">
@@ -364,7 +367,7 @@ export function AgentDetail() {
                 <div>
                   <p className="text-text-muted">Instruksi Persona:</p>
                   <p className="mt-0.5 text-[11px] leading-snug text-text-muted">Teks ini menjadi system prompt saat agent dijalankan. Diisi saat agent dibuat atau lewat draft versi baru.</p>
-                  <pre className="mt-1 max-h-44 overflow-auto whitespace-pre-wrap rounded-md bg-surface p-2.5 text-[12px] text-text">{fullVersion.system_instruction}</pre>
+                  <pre className="mt-1 max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-2.5 text-[12px] text-text">{fullVersion.system_instruction}</pre>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
                   {!isActiveVersion && selectedVersionId && (
@@ -509,10 +512,26 @@ export function AgentDetail() {
 
       {tab === "tasks" && (
         <div className="space-y-4">
-        <Card className="overflow-x-auto p-0">
+        <Card className="p-0">
           {tasks.length === 0 ? (
             <p className="p-8 text-center text-sm text-text-muted">Belum ada tugas untuk agent ini.</p>
           ) : (
+            <>
+            <ul className="divide-y divide-border md:hidden">
+              {tasks.map((t) => (
+                <li key={t.id} className="px-4 py-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p className="min-w-0 break-words text-sm font-semibold text-text">{t.title} <span className="block text-[11px] font-normal text-text-muted">{t.id.slice(0, 8)} · {fmtDate(t.created_at)}</span></p>
+                    <StatusPill status={t.status} />
+                  </div>
+                  <p className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-text-muted">
+                    <span className="capitalize">{t.execution_mode.replace(/_/g, " ")}</span>·<span>{t.run_count} run</span>
+                    {t.latest_run_status && <StatusPill status={t.latest_run_status} />}
+                  </p>
+                </li>
+              ))}
+            </ul>
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-border text-[11px] uppercase text-text-muted"><tr>
                 <th className="px-4 py-3">Tugas</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Run agent</th><th className="px-4 py-3">Run terakhir</th><th className="px-4 py-3">Dibuat</th>
@@ -530,6 +549,8 @@ export function AgentDetail() {
                 ))}
               </tbody>
             </table>
+            </div>
+            </>
           )}
         </Card>
         <Pagination page={tasksMeta?.page ?? tasksPage} pageCount={Math.max(1, tasksMeta?.total_pages ?? 1)} total={tasksMeta?.total_items ?? tasks.length} noun="tugas" pageSize={tasksMeta?.per_page ?? 10} onPage={setTasksPage} />
@@ -576,7 +597,7 @@ export function AgentDetail() {
               <div className="space-y-3 px-5 py-4">
                 {Object.entries(metrics.by_status).sort((a, b) => b[1] - a[1]).map(([status, n]) => (
                   <div key={status} className="flex items-center gap-3 text-sm">
-                    <span className="w-32 capitalize text-text">{status.replace(/_/g, " ")}</span>
+                    <span className="w-24 shrink-0 capitalize text-text md:w-32">{status.replace(/_/g, " ")}</span>
                     <div className="h-2 flex-1 rounded-full bg-surface-muted">
                       <div className="h-2 rounded-full bg-brand-700" style={{ width: `${Math.max(2, Math.round((n / metrics.total_runs) * 100))}%` }} />
                     </div>

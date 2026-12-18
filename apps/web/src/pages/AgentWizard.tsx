@@ -215,7 +215,7 @@ export function AgentWizard() {
 
   return (
     <div>
-      <button type="button" onClick={() => navigate("/agents")} className="mb-4 flex cursor-pointer items-center gap-1 text-[13px] font-semibold text-text-muted hover:text-text">
+      <button type="button" onClick={() => navigate("/agents")} className="mb-4 flex min-h-[44px] md:min-h-0 cursor-pointer items-center gap-1 pr-2 text-[13px] font-semibold text-text-muted hover:text-text">
         <ArrowLeft className="h-4 w-4" /> Kembali ke Manajemen Agent
       </button>
       <div className="mb-4 flex items-start justify-between gap-4">
@@ -253,8 +253,8 @@ export function AgentWizard() {
         </Card>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void createAndConnect(); } }} className="space-y-6 lg:col-span-2">
+      <div className="grid gap-6 xl:grid-cols-3">
+        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!isLastStep) nextStep(); else { void createAndConnect(); } }} className="min-w-0 space-y-6 xl:col-span-2">
           {stepIdx === 0 && (
             <Card className="space-y-4">
               <h2 className="text-[15px] font-bold text-text">Identitas Agent</h2>

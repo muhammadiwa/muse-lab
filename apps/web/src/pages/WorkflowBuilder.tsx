@@ -1074,7 +1074,7 @@ export function WorkflowBuilder() {
           <path d="M160 128C310 80 460 102 640 68C790 40 920 54 1100 8V128H160Z" fill="#E7F6ED" fillOpacity="0.9" />
           <path d="M420 128C540 90 650 106 790 76C910 50 1000 58 1100 28V128H420Z" fill="#078443" fillOpacity="0.10" />
         </svg>
-        <div className="relative flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-start sm:justify-between lg:px-6">
+        <div className="relative flex flex-col gap-3 px-4 py-4 lg:flex-row lg:items-start lg:justify-between lg:px-6">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               {editingName !== null ? (
@@ -1122,13 +1122,13 @@ export function WorkflowBuilder() {
               {wf.slug} · {triggerLabel(wf)}
             </p>
           </div>
-          <div className="relative grid shrink-0 grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
+          <div className="relative grid shrink-0 grid-cols-2 items-center gap-2 lg:flex lg:flex-wrap">
             <Button variant="secondary" onClick={() => void toggleHistory()} className="h-11 text-[13px] md:h-10">
               <History className="h-3.5 w-3.5" /> v{wf.version} · History
               <ChevronDown className="h-3.5 w-3.5" />
             </Button>
             {historyOpen && (
-              <div className="absolute right-0 top-12 z-30 w-72 rounded-xl border border-border bg-surface p-3 shadow-popover">
+              <div className="absolute right-0 top-12 z-30 w-[min(18rem,calc(100vw-3rem))] rounded-xl border border-border bg-surface p-3 shadow-popover">
                 <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-text-muted">Riwayat Versi</p>
                 {revisions.length === 0 ? (
                   <p className="text-[12px] text-text-muted">Belum ada revisi tercatat.</p>

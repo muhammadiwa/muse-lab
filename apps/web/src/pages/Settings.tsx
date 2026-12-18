@@ -430,11 +430,24 @@ export function Settings() {
                 </div>
                 {policyRows}
               </Card>
-              <Card className="overflow-x-auto !p-0">
-                <div className="flex items-center justify-between px-5 pb-2 pt-4">
+              <Card className="!p-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-5 pb-2 pt-4">
                   <h2 className="text-[16px] font-bold text-text">Akun Muse Terhubung</h2>
-                  <Link to="/accounts" className="text-[13px] font-semibold text-brand-700">Kelola akun →</Link>
+                  <Link to="/accounts" className="flex min-h-[44px] items-center px-1 text-[13px] font-semibold text-brand-700 md:min-h-0">Kelola akun →</Link>
                 </div>
+                <ul className="divide-y divide-border/60 md:hidden">
+                  {accounts.map((a) => (
+                    <li key={a.id} className="px-5 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="min-w-0 break-words text-[13px] font-semibold text-text">{a.label}{a.email && <span className="block break-all text-[12px] font-normal text-text-muted">{a.email}</span>}</p>
+                        <StatusPill status={a.connection_status} />
+                      </div>
+                      <p className="mt-1 text-[12px] text-text-muted">Kuota {a.quota?.percent_used !== undefined ? `${Math.round(a.quota.percent_used)}%` : "—"} · {a.bound_count} agent terikat</p>
+                    </li>
+                  ))}
+                  {accounts.length === 0 && <li className="px-5 py-8 text-center text-[13px] text-text-muted">Belum ada akun Muse terhubung.</li>}
+                </ul>
+                <div className="hidden overflow-x-auto md:block">
                 <table className="w-full min-w-[640px] text-left text-[13px]">
                   <thead>
                     <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
@@ -463,6 +476,7 @@ export function Settings() {
                     )}
                   </tbody>
                 </table>
+                </div>
               </Card>
             </div>
           )}
@@ -506,11 +520,25 @@ export function Settings() {
                 <h2 className="text-[16px] font-bold text-text">Kebijakan MCP</h2>
                 {policyRows}
               </Card>
-              <Card className="overflow-x-auto !p-0">
-                <div className="flex items-center justify-between px-5 pb-2 pt-4">
+              <Card className="!p-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-5 pb-2 pt-4">
                   <h2 className="text-[16px] font-bold text-text">MCP Server</h2>
-                  <Link to="/mcp" className="text-[13px] font-semibold text-brand-700">Kelola MCP →</Link>
+                  <Link to="/mcp" className="flex min-h-[44px] items-center px-1 text-[13px] font-semibold text-brand-700 md:min-h-0">Kelola MCP →</Link>
                 </div>
+                <ul className="divide-y divide-border/60 md:hidden">
+                  {servers.map((srv) => (
+                    <li key={srv.id} className="px-5 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Link to={`/mcp/${srv.id}`} className="flex min-h-[44px] min-w-0 items-center break-words text-[13px] font-semibold text-text">{srv.name}</Link>
+                        <StatusPill status={srv.status} />
+                      </div>
+                      <p className="break-all text-[12px] text-text-muted">{srv.endpoint || "—"}</p>
+                      <p className="mt-0.5 text-[12px] text-text-muted">{srv.transport} · secret {srv.has_secret ? "tersimpan (terenkripsi)" : "—"}</p>
+                    </li>
+                  ))}
+                  {servers.length === 0 && <li className="px-5 py-8 text-center text-[13px] text-text-muted">Belum ada MCP server.</li>}
+                </ul>
+                <div className="hidden overflow-x-auto md:block">
                 <table className="w-full min-w-[640px] text-left text-[13px]">
                   <thead>
                     <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
@@ -537,6 +565,7 @@ export function Settings() {
                     )}
                   </tbody>
                 </table>
+                </div>
               </Card>
             </div>
           )}
