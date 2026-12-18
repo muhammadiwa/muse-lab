@@ -183,13 +183,20 @@ test.describe("Workflow nodes completion", () => {
     }, { timeout: 10000 }).toBeGreaterThan(0);
 
     // Connect kondisi -> platform-adapter by dragging the output port.
+    // n8n canvas: fit first so every node is inside the viewport, then
+    // drag from the port center to the target node center.
+    await page.getByTestId("fit-view").click();
     const port = page.getByTestId("node-port-kondisi");
     const portBox = await port.boundingBox();
     const adapterBox = await page.getByTestId("canvas-node-platform-adapter").boundingBox();
     expect(portBox && adapterBox).toBeTruthy();
-    await page.mouse.move(portBox!.x + 7, portBox!.y + 7);
+    await page.mouse.move(portBox!.x + portBox!.width / 2, portBox!.y + portBox!.height / 2);
     await page.mouse.down();
-    await page.mouse.move(adapterBox!.x + 80, adapterBox!.y + 30, { steps: 14 });
+    await page.mouse.move(
+      adapterBox!.x + adapterBox!.width / 2,
+      adapterBox!.y + adapterBox!.height / 2,
+      { steps: 14 },
+    );
     await page.mouse.up();
     await expect(page.getByText(/kini bergantung pada kondisi/)).toBeVisible({ timeout: 10000 });
 
