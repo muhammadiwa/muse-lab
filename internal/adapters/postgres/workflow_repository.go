@@ -576,6 +576,49 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, r *domain.WorkflowRun) er
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := insertWorkflowRunTx(ctx, tx, r); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// CreateWorkflowRunRetry claims the single retry slot of a failed or
+// cancelled run: an advisory transaction lock keyed by the original run
+// serializes concurrent retries (double click, two processes), and the
+// existence check plus insert happen in the same transaction, so a run
+// can never be retried twice. Retry the retry run instead.
+func (s *Store) CreateWorkflowRunRetry(ctx context.Context, r *domain.WorkflowRun) error {
+	if r.RetryOfID == nil {
+		return domain.ErrInvalidInput
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`,
+		"workflow-run-retry:"+r.RetryOfID.String()); err != nil {
+		return err
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM workflow_runs
+		              WHERE workspace_id = $1 AND retry_of_id = $2)`,
+		r.WorkspaceID, *r.RetryOfID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return domain.ErrConflict
+	}
+	if err := insertWorkflowRunTx(ctx, tx, r); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// insertWorkflowRunTx inserts one run and its step snapshot.
+func insertWorkflowRunTx(ctx context.Context, tx pgx.Tx, r *domain.WorkflowRun) error {
 	r.CreatedAt = time.Now()
 	r.UpdatedAt = r.CreatedAt
 	if r.Status == "" {
@@ -636,7 +679,7 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, r *domain.WorkflowRun) er
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (s *Store) GetWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) (*domain.WorkflowRun, error) {

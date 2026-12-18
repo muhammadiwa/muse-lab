@@ -366,3 +366,96 @@ func TestWorkflowOrphanApprovalsClosedIntegration(t *testing.T) {
 		t.Fatalf("high-risk tool executed after cancel: %d calls", handler.calls)
 	}
 }
+
+// Retry guard: a failed run can be retried exactly once (even under
+// concurrent retries), and a run of an archived workflow cannot retry.
+func TestWorkflowRetryGuardIntegration(t *testing.T) {
+	h := setupOps(t)
+	a := h.makeMockAgent(t, "retryguard-a-"+h.suffix)
+
+	// Gate with a 1s timeout, backdated: deterministic failed run.
+	makeFailedRun := func(slug string) (*domain.Workflow, *domain.WorkflowRun) {
+		t.Helper()
+		wf := h.makeWorkflow(t, slug, []WorkflowStepInput{
+			{StepKey: "gate", Name: "Gate", Kind: "approval", PromptTemplate: "Setujui?",
+				TimeoutSeconds: 1},
+			{StepKey: "akhir", Name: "Akhir", AgentID: a.ID, PromptTemplate: "selesai",
+				DependsOn: []string{"gate"}},
+		}, true)
+		run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
+		if err != nil {
+			t.Fatalf("start %s: %v", slug, err)
+		}
+		if _, err := h.pool.Exec(h.ctx,
+			`UPDATE workflow_run_steps SET started_at = now() - interval '10 seconds'
+			 WHERE workflow_run_id = $1 AND step_key = 'gate'`, run.ID); err != nil {
+			t.Fatalf("backdate gate: %v", err)
+		}
+		h.ops.ReconcileWorkflows(h.ctx)
+		final, err := h.ops.GetWorkflowRun(h.ctx, h.wsID, run.ID)
+		if err != nil || final.Status != domain.WorkflowRunFailed {
+			t.Fatalf("failed run setup: status=%v err=%v", final.Status, err)
+		}
+		return wf, final
+	}
+
+	_, failed := makeFailedRun("retryguard-" + h.suffix)
+
+	// Two concurrent retries: exactly one wins the claim.
+	type retryResult struct {
+		run *domain.WorkflowRun
+		err error
+	}
+	results := make(chan retryResult, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			run, err := h.ops.RetryWorkflowRun(h.ctx, h.wsID, h.userID, failed.ID)
+			results <- retryResult{run, err}
+		}()
+	}
+	wins, losses := 0, 0
+	var retryRun *domain.WorkflowRun
+	for i := 0; i < 2; i++ {
+		res := <-results
+		if res.err == nil {
+			wins++
+			retryRun = res.run
+		} else {
+			losses++
+			if !strings.Contains(res.err.Error(), "sudah pernah di-retry") {
+				t.Fatalf("losing retry err = %v, want already-retried message", res.err)
+			}
+		}
+	}
+	if wins != 1 || losses != 1 {
+		t.Fatalf("concurrent retries wins=%d losses=%d, want 1/1", wins, losses)
+	}
+	// Sequential second retry is rejected too; exactly one retry row.
+	if _, err := h.ops.RetryWorkflowRun(h.ctx, h.wsID, h.userID, failed.ID); err == nil ||
+		!strings.Contains(err.Error(), "sudah pernah di-retry") {
+		t.Fatalf("second retry err = %v, want already-retried rejection", err)
+	}
+	var retryRows int
+	if err := h.pool.QueryRow(h.ctx,
+		`SELECT count(*) FROM workflow_runs WHERE retry_of_id = $1`, failed.ID).Scan(&retryRows); err != nil {
+		t.Fatalf("count retry rows: %v", err)
+	}
+	if retryRows != 1 {
+		t.Fatalf("retry rows = %d, want exactly 1", retryRows)
+	}
+	if retryRun != nil {
+		_, _ = h.ops.CancelWorkflowRun(h.ctx, h.wsID, h.userID, retryRun.ID)
+	}
+
+	// Archived workflow: its failed run cannot be retried.
+	archWf, archFailed := makeFailedRun("retryguard-arch-" + h.suffix)
+	if _, err := h.ops.SetWorkflowStatus(h.ctx, h.wsID, h.userID, archWf.ID,
+		domain.WorkflowArchived); err != nil {
+		t.Fatalf("archive workflow: %v", err)
+	}
+	_, err := h.ops.RetryWorkflowRun(h.ctx, h.wsID, h.userID, archFailed.ID)
+	var ve *domain.ValidationError
+	if !errors.As(err, &ve) || !strings.Contains(ve.Message, "diarsipkan") {
+		t.Fatalf("retry archived workflow err = %v, want archived rejection", err)
+	}
+}

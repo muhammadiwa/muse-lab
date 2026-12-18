@@ -1918,7 +1918,9 @@ func (u *OpsUseCase) CancelWorkflowRun(ctx context.Context, workspaceID, userID,
 }
 
 // RetryWorkflowRun starts a new run from a failed/cancelled one: succeeded
-// steps are carried over with their results, the rest re-execute.
+// steps are carried over with their results, the rest re-execute. A run
+// can be retried only once (atomic claim in the repository; retry the
+// retry run for another attempt) and never after its workflow is archived.
 func (u *OpsUseCase) RetryWorkflowRun(ctx context.Context, workspaceID, userID, runID uuid.UUID) (*domain.WorkflowRun, error) {
 	old, err := u.store.GetWorkflowRun(ctx, workspaceID, runID)
 	if err != nil {
@@ -1926,6 +1928,15 @@ func (u *OpsUseCase) RetryWorkflowRun(ctx context.Context, workspaceID, userID, 
 	}
 	if old.Status != domain.WorkflowRunFailed && old.Status != domain.WorkflowRunCancelled {
 		return nil, domain.ErrConflict
+	}
+	wf, err := u.store.GetWorkflow(ctx, workspaceID, old.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if wf.Status == domain.WorkflowArchived || wf.ArchivedAt != nil {
+		return nil, &domain.ValidationError{
+			Message: "Workflow sudah diarsipkan, run-nya tidak bisa di-retry. Buat workflow baru atau pulihkan definisinya dari backup.",
+		}
 	}
 	// Close any legacy orphan approvals of the old run before retrying.
 	u.closePendingRunApprovals(ctx, old, domain.ApprovalCancelled,
@@ -1960,7 +1971,12 @@ func (u *OpsUseCase) RetryWorkflowRun(ctx context.Context, workspaceID, userID, 
 		}
 		run.Steps = append(run.Steps, next)
 	}
-	if err := u.store.CreateWorkflowRun(ctx, run); err != nil {
+	if err := u.store.CreateWorkflowRunRetry(ctx, run); err != nil {
+		if errors.Is(err, domain.ErrConflict) {
+			return nil, &domain.ValidationError{
+				Message: "Run ini sudah pernah di-retry. Retry run hasil retry-nya bila masih gagal.",
+			}
+		}
 		return nil, err
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{

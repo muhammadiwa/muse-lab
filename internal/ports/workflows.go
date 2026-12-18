@@ -112,6 +112,10 @@ type WorkflowRepository interface {
 	ListWorkflowRevisions(ctx context.Context, workspaceID, workflowID uuid.UUID, limit int) ([]domain.WorkflowRevision, error)
 
 	CreateWorkflowRun(ctx context.Context, r *domain.WorkflowRun) error
+	// CreateWorkflowRunRetry inserts a retry run (RetryOfID set) only if
+	// no retry of that run exists yet, atomically under an advisory
+	// lock keyed by the original run; ErrConflict when already retried.
+	CreateWorkflowRunRetry(ctx context.Context, r *domain.WorkflowRun) error
 	GetWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) (*domain.WorkflowRun, error)
 	ListWorkflowRunsPaged(ctx context.Context, workspaceID, workflowID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.WorkflowRun], error)
 	// ListActiveWorkflowRuns returns queued/running runs across workspaces
