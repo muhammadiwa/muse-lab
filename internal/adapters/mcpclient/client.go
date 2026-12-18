@@ -30,7 +30,7 @@ var (
 )
 
 const (
-	protocolVersion = "2025-03-26"
+	protocolVersion  = "2025-03-26"
 	maxResponseBytes = 4 << 20
 	defaultTimeout   = 15 * time.Second
 )

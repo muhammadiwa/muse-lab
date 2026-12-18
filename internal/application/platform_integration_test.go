@@ -133,7 +133,7 @@ func TestKnowledgeRetrievalIntoAgentRunIntegration(t *testing.T) {
 	agent := h.makeMockAgent(t, "kb-run-"+h.suffix)
 	if _, err := h.ops.CreateKnowledgeSource(h.ctx, h.wsID, h.userID, CreateKnowledgeInput{
 		Name: "Playbook Eskalasi", SourceType: domain.KnowledgePlaybook,
-		Content: "# Eskalasi\n\nKode rahasia playbook adalah zebra-ungu-42 untuk eskalasi prioritas tinggi.",
+		Content:  "# Eskalasi\n\nKode rahasia playbook adalah zebra-ungu-42 untuk eskalasi prioritas tinggi.",
 		AgentIDs: []uuid.UUID{agent.ID},
 	}); err != nil {
 		t.Fatalf("create source: %v", err)

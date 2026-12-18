@@ -491,9 +491,9 @@ type DiscoveredChange struct {
 
 // DiscoveryPreview diffs a fresh tools/list against the stored catalog.
 type DiscoveryPreview struct {
-	New      []ports.DiscoveredTool
-	Changed  []DiscoveredChange
-	Removed  []string
+	New          []ports.DiscoveredTool
+	Changed      []DiscoveredChange
+	Removed      []string
 	DiscoveredAt time.Time
 }
 
@@ -901,4 +901,3 @@ func (u *RuntimeUseCase) ListMCPToolBindings(ctx context.Context, ws, toolID uui
 	}
 	return u.tools.ListToolBindings(ctx, ws, toolID)
 }
-

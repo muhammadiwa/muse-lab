@@ -35,7 +35,9 @@ Batasan produk yang wajib dipertahankan:
 Audit 17 Desember 2026 mencatat progres sekitar **64%** (96,5/150) sebelum M6. Audit ulang
 18 Desember 2026 dengan metode dan denominator yang sama mencatat **≈84%** (126/150);
 fase **M0–M6 pada dasarnya selesai** dan **M7 hardening selesai tanpa RBAC**
-(single-user; lihat baris M7 di tabel). Persentase tidak dihitung ulang setelah M7.
+(single-user; lihat baris M7 di tabel). Audit gap pasca-M7 (18 Des 2026 malam,
+metode sama, 2 item RBAC/member dikeluarkan sebagai tidak berlaku) mencatat
+**≈89% (132/148)**; dengan denominator lama 150 angkanya 88%.
 CI GitHub belum terverifikasi karena commit lokal belum di-push, dan TLS/domain
 nyata belum teruji (VM dev tanpa Docker).
 
@@ -62,12 +64,12 @@ Route nyata baru M6: `/workflows`, `/workflows/:id`, `/analytics`, `/notificatio
 | E2E frontend | Playwright, 13 spec: auth, accounts, m1, mcp, rooms, ops-pages, m6, workflow-stitch, workflow-nodes, workflow-builder-n8n, workflow-canvas-data, workflow-edit-modal, gateway-knowledge-settings |
 | Backend | Go 1.23 modular monolith, `go-chi/chi/v5`, REST `/api/v1` + WebSocket |
 | Runtime | Worker durable **in-process** di `services/api`; tidak ada `services/worker` terpisah |
-| Database | PostgreSQL via pgx; 32 migrasi SQL embedded, migrasi otomatis saat API boot |
+| Database | PostgreSQL via pgx; 34 migrasi SQL embedded, migrasi otomatis saat API boot |
 | Auth | Argon2id, HMAC access token 15 menit, refresh token 168 jam dengan rotasi |
 | Secret vault | Envelope encryption AES-256-GCM; ciphertext + wrapped key di PostgreSQL, KEK dari env/file di luar DB |
 | Lampiran room | Filesystem lokal default atau Cloudflare R2 privat melalui `FILE_STORAGE_BACKEND` |
 | Redis | **Tidak ada**: sudah dikeluarkan dari compose dan `.env.example`, tidak dipakai kode; antrean durable memakai claim lease `task_runs` di PostgreSQL, outbox hanya log audit transaksional |
-| Deploy lokal | Dockerfile API + Dockerfile frontend (nginx) + compose PostgreSQL/API/frontend; belum ada reverse proxy/TLS produksi |
+| Deploy lokal | Dockerfile API + Dockerfile frontend (nginx) + compose PostgreSQL/API/frontend; produksi: compose.prod.yaml + Caddy TLS (belum teruji di domain nyata) |
 | CI | Workflow `.github/workflows/ci.yml` menjalankan gofmt + `go vet` + `go test` dengan service PostgreSQL (test integrasi DB), frontend `npm ci` + lint + build, dan job e2e Playwright. Status run GitHub Actions **belum terverifikasi** (commit lokal belum ter-push) |
 
 Arsitektur backend:
@@ -133,8 +135,8 @@ muse-creative-lab-technical-docs/
 
 | Modul | Kondisi | Catatan |
 |---|---|---|
-| Auth | **SEBAGIAN** | Register/login/refresh/me terimplementasi. Logout, reset password, dan OAuth belum ada. |
-| Workspace | **SEBAGIAN** | List/create/get ada; UX mengambil workspace pertama; kelola member belum ada. |
+| Auth | **TERIMPLEMENTASI (single-user)** | Register/login/refresh/me, logout server-side (denylist JTI), rotasi refresh + reuse detection, MFA TOTP + recovery code, reset password CLI operator. OAuth/login sosial tidak ada (by-design single-user). |
+| Workspace | **TERIMPLEMENTASI (single-user)** | List/create/get ada; UX mengambil workspace pertama. Kelola member/RBAC tidak berlaku (single account, single user). |
 | Dashboard/activity | **TERIMPLEMENTASI** | KPI, presence, akun, dan activity feed dari backend. |
 | Accounts | **TERIMPLEMENTASI** | Connect, health-check, reconnect, disconnect, delete, usage, bindings, kuota best-effort. |
 | Agents/persona/skills | **TERIMPLEMENTASI** | Agent berversi, publish, clone/archive, binding akun/skill/tool, test, heartbeat, metrics/logs/tasks, dan UI katalog skills (`/skills`, buat/edit/arsip) terimplementasi. |

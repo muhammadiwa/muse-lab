@@ -107,12 +107,12 @@ func TestBuildContextSharedRoomSections(t *testing.T) {
 		ContextPolicy:     map[string]any{},
 	}
 	input := map[string]any{
-		"prompt":          "kerjakan",
-		"shared_context":  "Brief bersama room.",
-		"member_roles":    map[string]any{agentID.String(): "lead", otherID.String(): "owner"},
-		"shared_skills":   []any{map[string]any{"name": "SEO Dasar", "content": "selalu pakai kata kunci"}},
-		"version_skills":  []any{map[string]any{"name": "Riset", "description": "kumpulkan sumber primer"}},
-		"messages":        []any{map[string]any{"role": "user", "content": "halo sebelumnya"}},
+		"prompt":         "kerjakan",
+		"shared_context": "Brief bersama room.",
+		"member_roles":   map[string]any{agentID.String(): "lead", otherID.String(): "owner"},
+		"shared_skills":  []any{map[string]any{"name": "SEO Dasar", "content": "selalu pakai kata kunci"}},
+		"version_skills": []any{map[string]any{"name": "Riset", "description": "kumpulkan sumber primer"}},
+		"messages":       []any{map[string]any{"role": "user", "content": "halo sebelumnya"}},
 	}
 	built := buildContext(version, agentID, input, []string{"riset"})
 	for _, want := range []string{

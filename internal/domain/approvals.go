@@ -89,21 +89,21 @@ func (t MCPTransport) IsValid() bool {
 }
 
 type MCPServer struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	Name          string
-	Transport     MCPTransport
-	Endpoint      *string
-	SecretRefID   *uuid.UUID
-	Status        MCPServerStatus
-	TimeoutMs     int
-	EgressPolicy  map[string]any
-	LastProbeAt   *time.Time
+	ID             uuid.UUID
+	WorkspaceID    uuid.UUID
+	Name           string
+	Transport      MCPTransport
+	Endpoint       *string
+	SecretRefID    *uuid.UUID
+	Status         MCPServerStatus
+	TimeoutMs      int
+	EgressPolicy   map[string]any
+	LastProbeAt    *time.Time
 	LastProbeError *string
-	CreatedBy     *uuid.UUID
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	ArchivedAt    *time.Time
+	CreatedBy      *uuid.UUID
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	ArchivedAt     *time.Time
 }
 
 // MCPTool is one tool offered by an MCP server. Enabled defaults to
@@ -125,12 +125,12 @@ type MCPTool struct {
 // ToolBindingInfo joins one tool binding with its agent and version for
 // the MCP detail page. IsActiveVersion marks the agent's current version.
 type ToolBindingInfo struct {
-	AgentID        uuid.UUID
-	AgentName      string
-	AgentVersionID uuid.UUID
-	VersionNo      int
+	AgentID         uuid.UUID
+	AgentName       string
+	AgentVersionID  uuid.UUID
+	VersionNo       int
 	IsActiveVersion bool
-	Binding        AgentToolBinding
+	Binding         AgentToolBinding
 }
 
 // ApprovalMode decides whether a bound tool call needs approval first.
@@ -190,9 +190,9 @@ const (
 // ToolInvocation is the durable record of one gateway tool call,
 // including policy violations (denied calls are recorded, never silent).
 type ToolInvocation struct {
-	ID             uuid.UUID
-	WorkspaceID    uuid.UUID
-	RunID          *uuid.UUID
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	RunID       *uuid.UUID
 	// AgentID is nil for manual tool tests run from the MCP detail page.
 	AgentID        *uuid.UUID
 	ToolID         *uuid.UUID
@@ -209,6 +209,6 @@ type ToolInvocation struct {
 	// nodes (no agent task run) to their run step.
 	WorkflowRunStepID *uuid.UUID
 	TraceID           uuid.UUID
-	CreatedAt      time.Time
-	FinishedAt     *time.Time
+	CreatedAt         time.Time
+	FinishedAt        *time.Time
 }

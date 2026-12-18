@@ -46,17 +46,17 @@ type RoomMember struct {
 // under StoredName; MessageID is nil until the file is attached to a
 // posted message, and then never changes.
 type RoomFile struct {
-	ID              uuid.UUID
-	WorkspaceID     uuid.UUID
-	RoomID          uuid.UUID
-	MessageID       *uuid.UUID
-	UploaderUserID  *uuid.UUID
-	OriginalName    string
-	StoredName      string
-	MimeType        string
-	SizeBytes       int64
-	ChecksumSHA256  string
-	CreatedAt       time.Time
+	ID             uuid.UUID
+	WorkspaceID    uuid.UUID
+	RoomID         uuid.UUID
+	MessageID      *uuid.UUID
+	UploaderUserID *uuid.UUID
+	OriginalName   string
+	StoredName     string
+	MimeType       string
+	SizeBytes      int64
+	ChecksumSHA256 string
+	CreatedAt      time.Time
 }
 
 // RoomThreadBinding is one provider chat node lane for a room member

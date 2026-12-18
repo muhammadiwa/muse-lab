@@ -30,9 +30,9 @@ type DiscoveredTool struct {
 
 // ProbeResult reports one successful initialize handshake.
 type ProbeResult struct {
-	ServerName       string
-	ProtocolVersion  string
-	LatencyMs        int64
+	ServerName      string
+	ProtocolVersion string
+	LatencyMs       int64
 }
 
 // MCPClient talks JSON-RPC to external MCP servers. Implementations must
