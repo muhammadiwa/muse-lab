@@ -300,6 +300,7 @@ periksa kode sebelum menganggap default di dokumen itu sudah diterapkan.
 - `muse-creative-lab-technical-docs/`: baseline PRD, arsitektur, database, API, orchestration, keamanan, desain, operasi, QA, roadmap, panduan AI coding, ADR, dan riset referensi.
 - `docs/review-and-implementation/`: audit Stage 1, spec final, feasibility, security review, open decisions, dan traceability.
 - `docs/AGENT_IMPLEMENTATION_PLAN.md`: catatan epic dan polish implementasi; baca bagian terakhir bila ada supersesi.
+- `docs/PLAN_ADOPSI_REA_1_4.md`: plan implementasi M8 (pencarian/ekspor percakapan, health-check+failover, egress per akun, profil browser login manusia) — **direncanakan, belum diimplementasikan**.
 - `docs/qa/`: laporan QA auth dan artefak/prompt desain Stitch.
 
 Dokumen lama dapat memuat status, endpoint, nomor migrasi, atau design token yang sudah
@@ -315,6 +316,7 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 6. **Lisensi:** repo mempunyai `LICENSE` Apache-2.0.
 7. **Integrasi Muse rapuh terhadap perubahan provider:** cookie dan protokol internal dapat berubah; akun CVM tidak dieksekusi melalui jalur ini.
 8. **Konfigurasi contoh:** `.env.example` dan `deploy/docker/.env.prod.example` diselaraskan dengan variabel yang dibaca kode pada M7.
+9. **Adopsi REA 1–4 belum diimplementasikan:** profil browser login manusia (hari ini tempel cookie), proxy/egress per akun (kolom `egress_policy` akun masih mati), health-check berkala + cooldown/failover tengah run (hari ini health-check manual, tanpa failover), pencarian isi percakapan + ekspor percakapan (hari ini belum ada; ⌘K kosmetik). Plan lengkap + urutan M8-A→D di `docs/PLAN_ADOPSI_REA_1_4.md`; statusnya direncanakan, bukan selesai.
 
 ## 15. Konvensi kerja berikutnya
 
@@ -324,7 +326,7 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 - Halaman nyata harus memanggil API nyata melalui `lib/api.ts`; tidak ada halaman placeholder — kontrol yang tampil harus berfungsi nyata atau tidak ditampilkan.
 - Migrasi baru memakai nomor berikutnya setelah 0034 dan harus diverifikasi pada database kosong.
 - Setiap milestone selesai wajib mempunyai test sesuai risiko, tanpa secret di log, dan dokumentasi status diperbarui.
-- Urutan pekerjaan berikutnya yang masuk akal: verifikasi deploy Docker/TLS di server nyata, pengirim Web Push, dan accessibility/visual regression.
+- Urutan pekerjaan berikutnya yang masuk akal: push + verifikasi CI, verifikasi deploy Docker/TLS di server nyata, lalu M8 sesuai `docs/PLAN_ADOPSI_REA_1_4.md` (M8-A pencarian/ekspor → M8-B health-check/failover → M8-C egress per akun → M8-D profil browser, diawali spike). Pengirim Web Push dan RAG semantik tunda ber-pemicu; workflow masuk room diparkir.
 
 ---
 
