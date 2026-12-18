@@ -14,10 +14,12 @@ import (
 
 // --- Conversation search (M8-A) ---
 
-// headlineOptions keeps ts_headline output markup-free: no StartSel/StopSel
-// tags are emitted, so a snippet can never smuggle HTML into the UI. The
-// snippet is still HTML-escaped in Go as defense in depth.
-const headlineOptions = "StartSel=,StopSel=,MaxWords=28,MinWords=8,ShortWord=3,MaxFragments=1,FragmentDelimiter= … "
+// headlineOptions keeps ts_headline output markup-free: StartSel/StopSel
+// are control-char sentinels (empty values misparse in Postgres and leak
+// ",StopSel=" plus the default </b> into snippets), stripped in Go below,
+// so a snippet can never smuggle HTML into the UI. The snippet is still
+// HTML-escaped in Go as defense in depth.
+const headlineOptions = "StartSel=\u0001,StopSel=\u0002,MaxWords=28,MinWords=8,ShortWord=3,MaxFragments=1,FragmentDelimiter= … "
 
 func (s *Store) SearchConversations(ctx context.Context, workspaceID uuid.UUID, tsQuery, resultType string, roomID *uuid.UUID, limit, offset int) ([]domain.SearchHit, error) {
 	if limit <= 0 || limit > 100 {
@@ -124,7 +126,8 @@ func (s *Store) SearchConversations(ctx context.Context, workspaceID uuid.UUID, 
 			return nil, err
 		}
 		h.Score = rank / (rank + 1)
-		h.Snippet = html.EscapeString(strings.TrimSpace(h.Snippet))
+		snippet := strings.NewReplacer("\u0001", "", "\u0002", "").Replace(h.Snippet)
+		h.Snippet = html.EscapeString(strings.TrimSpace(snippet))
 		out = append(out, h)
 	}
 	return out, rows.Err()

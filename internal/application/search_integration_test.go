@@ -68,6 +68,9 @@ func TestSearchAndExportIntegration(t *testing.T) {
 	}
 	var sawRun, sawMessage bool
 	for _, hit := range out.Hits {
+		if strings.Contains(hit.Snippet, "StopSel") || strings.Contains(hit.Snippet, "</b>") {
+			t.Errorf("snippet leaked ts_headline markup: %q", hit.Snippet)
+		}
 		switch hit.Type {
 		case domain.SearchTypeRun:
 			sawRun = true
