@@ -142,7 +142,7 @@ muse-creative-lab-technical-docs/
 | Vault | **SEBAGIAN** | Envelope vault internal selesai; permukaan mandiri `/vault/secrets` tidak ada. |
 | Audit | **SEBAGIAN** | Penulisan audit dan `GET /activity` ada; halaman `/audit`, filter/ekspor/retensi belum ada. |
 | Gateway UI | **STUB** | `/gateway` masih `ComingSoon`; jalur gateway internal Muse bukan modul UI ini. |
-| Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, fan-out paralel di atas task/run, cancel, retry dari step gagal, trigger schedule/webhook/GitHub (HMAC-SHA256, secret di vault, filter event), node MCP/adapter/condition (branch + QA loop maks iterasi), properti step timeout/max-retry/backoff terjadwal/on-error stop-continue-eskalasi/artifact, approval gate (termasuk tool MCP high/critical), template pipeline konten, metrik execution nyata. UI Stitch 07/07b/07c: list + panel builder, execution detail, canvas visual kelas n8n (pan, zoom ke kursor, grid titik, minimap, fit-view, snap-to-grid, multi-select/marquee, duplikat, undo/redo, node picker berpencarian, tombol + di port, status run + durasi di node, badge cabang, animasi aliran saat run, panel data input/output run nyata, rename inline, pintasan keyboard, empty state) tanpa label "Segera". |
+| Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, fan-out paralel di atas task/run, cancel, retry dari step gagal, trigger schedule/webhook/GitHub (HMAC-SHA256, secret di vault, filter event), node MCP/adapter/condition (branch + QA loop maks iterasi), properti step timeout/max-retry/backoff terjadwal/on-error stop-continue-eskalasi/artifact, approval gate (termasuk tool MCP high/critical), template pipeline konten, metrik execution nyata. UI Stitch 07/07b/07c: list + panel builder, execution detail, canvas visual kelas n8n (pan, zoom ke kursor, grid titik, minimap, fit-view, snap-to-grid, multi-select/marquee, duplikat, undo/redo, node picker berpencarian, tombol + di port, status run + durasi di node, badge cabang, animasi aliran saat run, panel data input/output run nyata, rename inline, pintasan keyboard, empty state, sticky notes berwarna tersimpan per workflow + ikut undo/redo, pin data node (run terakhir/JSON manual, engine mensubstitusi tanpa eksekusi dan mencatat data_source=pinned di run), partial execution dari node tengah (upstream data pin/hasil run terakhir dengan data_source=reused, penolakan jelas bila data upstream belum ada), expression editor autocomplete + pratinjau data nyata + validasi sintaks untuk prompt/kondisi/mapping) tanpa label "Segera". |
 | Analytics | **TERIMPLEMENTASI** | `GET /analytics/summary?days=` agregat live (akun/kuota, agent, run + seri harian, workflow, MCP, approvals) + halaman `/analytics` (kartu, grafik SVG, tabel). |
 | Knowledge/settings | **STUB** | Route masih `ComingSoon`; backend modul khusus belum ada. |
 | Notifications | **TERIMPLEMENTASI (in-app)** | Tabel + API + halaman + badge unread; event approval/run/workflow/akun/backup; dedupe per user; retensi purge notifikasi terbaca. Web Push: subscription tersimpan, pengiriman belum aktif tanpa kunci VAPID. |
@@ -163,7 +163,10 @@ Migrasi aktual adalah **0001–0027**:
 
 M6 menambah `workflows`, `workflow_steps`, `workflow_runs`, `workflow_run_steps` (0025),
 `notifications`, `push_subscriptions` (0026), dan `backup_runs` (0027). Penyelarasan Stitch
-menambah kolom trigger/properti step/attempt/approval + `workflow_revisions` (0028); analytics adalah
+menambah kolom trigger/properti step/attempt/approval + `workflow_revisions` (0028), node
+MCP/adapter/condition + trigger GitHub (0029), dan data canvas n8n-parity (0030:
+`workflow_sticky_notes`, `workflow_pinned_data`, `workflow_runs.partial_from_step_key`,
+`workflow_run_steps.data_source`, urutan catatan 0031); analytics adalah
 read model agregat tanpa tabel. Tidak ada tabel knowledge, settings pengguna, atau media library.
 Ikuti berkas migrasi sebagai kebenaran bila dokumen desain lama menyebut nomor berbeda.
 
@@ -182,7 +185,7 @@ Backend mendaftarkan route HTTP termasuk health check. Kelompok utamanya:
 - Rooms: 13 route room/members/messages/reply/files/activity/relay.
 - Skills: CRUD katalog.
 - Dashboard/activity: summary dan feed audit.
-- Workflows (M6 + Stitch): CRUD, publish/unpublish, validate, test-run, trigger (schedule/webhook), template, revisions, start/list run, get/cancel/retry workflow run, webhook publik `POST /hooks/workflows/{id}` (secret header).
+- Workflows (M6 + Stitch + canvas n8n-parity): CRUD, publish/unpublish, validate, test-run, partial-run, sticky-notes, pins (manual/from-last-run/unpin), trigger (schedule/webhook/GitHub), template, revisions, positions, start/list run, get/cancel/retry workflow run, webhook publik `POST /hooks/workflows/{id}` (secret header) dan `POST /hooks/github/{id}` (HMAC).
 - Analytics (M6): `GET /analytics/summary?days=`.
 - Notifications (M6): list/unread-count/mark-read/read-all/retention purge, status + subscribe/unsubscribe Web Push.
 - Backup (M6): export (file terenkripsi), import merge, history.
