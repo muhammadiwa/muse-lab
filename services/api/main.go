@@ -175,6 +175,7 @@ func run() error {
 		},
 	)
 	server.SetOps(opsSvc)
+	server.SetSearch(application.NewSearchUseCase(store, audit))
 	server.SetHardening(httpapi.HardeningOptions{
 		AppEnv:                    cfg.AppEnv,
 		TrustProxy:                cfg.TrustProxy,

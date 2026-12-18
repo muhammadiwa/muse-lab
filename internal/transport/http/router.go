@@ -21,6 +21,7 @@ type Server struct {
 	runtime   *application.RuntimeUseCase
 	dashboard *application.DashboardUseCase
 	ops       *application.OpsUseCase
+	search    *application.SearchUseCase
 	tokens    ports.TokenManager
 	ready     func(ctx context.Context) error
 	log       *slog.Logger
@@ -52,6 +53,9 @@ func NewServer(
 // notifications, backup). Optional so existing constructions keep working;
 // M6 handlers answer 500 until it is set.
 func (s *Server) SetOps(ops *application.OpsUseCase) { s.ops = ops }
+
+// SetSearch wires the M8-A conversation search + export use case.
+func (s *Server) SetSearch(search *application.SearchUseCase) { s.search = search }
 
 // SetHardening applies the M7 transport settings (trusted proxy, cookie
 // Secure mode, public-endpoint rate limits) from config.
@@ -233,6 +237,11 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Get("/notifications/push", s.handlePushStatus)
 			protected.Post("/notifications/push-subscriptions", s.handleSubscribePush)
 			protected.Delete("/notifications/push-subscriptions", s.handleUnsubscribePush)
+
+			protected.Get("/search", s.handleSearch)
+			protected.Get("/rooms/{roomId}/export", s.handleExportRoom)
+			protected.Get("/tasks/{taskId}/export", s.handleExportTask)
+			protected.Get("/workflow-runs/{runId}/export", s.handleExportWorkflowRun)
 
 			protected.Get("/analytics/summary", s.handleAnalyticsSummary)
 			protected.Get("/dashboard/summary", s.handleDashboardSummary)
