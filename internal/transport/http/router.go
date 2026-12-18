@@ -67,6 +67,9 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 		api.Post("/auth/register", s.handleRegister)
 		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/refresh", s.handleRefresh)
+		// Public workflow webhook trigger: authenticated by the
+		// per-workflow secret, not a user session.
+		api.Post("/hooks/workflows/{workflowId}", s.handleWorkflowWebhook)
 		// WebSocket upgrade authenticates via single-use ticket (S402),
 		// so it lives outside the bearer-protected group.
 		api.Get("/ws", s.handleWS)
@@ -163,12 +166,17 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Delete("/skills/{skillId}", s.handleDeleteSkill)
 
 			protected.Post("/workflows", s.handleCreateWorkflow)
+			protected.Post("/workflows/from-template", s.handleCreateWorkflowFromTemplate)
 			protected.Get("/workflows", s.handleListWorkflows)
 			protected.Get("/workflows/{workflowId}", s.handleGetWorkflow)
 			protected.Patch("/workflows/{workflowId}", s.handleUpdateWorkflow)
 			protected.Delete("/workflows/{workflowId}", s.workflowStatusHandler(domain.WorkflowArchived))
 			protected.Post("/workflows/{workflowId}/publish", s.workflowStatusHandler(domain.WorkflowPublished))
 			protected.Post("/workflows/{workflowId}/unpublish", s.workflowStatusHandler(domain.WorkflowDraft))
+			protected.Post("/workflows/{workflowId}/validate", s.handleValidateWorkflow)
+			protected.Post("/workflows/{workflowId}/test-run", s.handleTestRunWorkflow)
+			protected.Put("/workflows/{workflowId}/trigger", s.handleSetWorkflowTrigger)
+			protected.Get("/workflows/{workflowId}/revisions", s.handleListWorkflowRevisions)
 			protected.Post("/workflows/{workflowId}/runs", s.handleStartWorkflowRun)
 			protected.Get("/workflows/{workflowId}/runs", s.handleListWorkflowRuns)
 			protected.Get("/workflow-runs/{runId}", s.handleGetWorkflowRun)

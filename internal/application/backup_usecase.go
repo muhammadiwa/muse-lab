@@ -128,9 +128,14 @@ type backupMCP struct {
 type backupWorkflowStep struct {
 	StepKey        string   `json:"step_key"`
 	Name           string   `json:"name"`
+	Kind           string   `json:"kind,omitempty"`
 	AgentSlug      string   `json:"agent_slug"`
 	PromptTemplate string   `json:"prompt_template"`
 	DependsOn      []string `json:"depends_on"`
+	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
+	MaxRetry       int      `json:"max_retry,omitempty"`
+	OnError        string   `json:"on_error,omitempty"`
+	OutputArtifact *string  `json:"output_artifact,omitempty"`
 }
 
 type backupWorkflow struct {
@@ -347,9 +352,15 @@ func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UU
 			Status: string(wf.Status), Steps: []backupWorkflowStep{},
 		}
 		for _, st := range wf.Steps {
+			agentSlug := ""
+			if st.AgentID != nil {
+				agentSlug = agentSlugByID[*st.AgentID]
+			}
 			bw.Steps = append(bw.Steps, backupWorkflowStep{
-				StepKey: st.StepKey, Name: st.Name, AgentSlug: agentSlugByID[st.AgentID],
+				StepKey: st.StepKey, Name: st.Name, Kind: string(st.Kind), AgentSlug: agentSlug,
 				PromptTemplate: st.PromptTemplate, DependsOn: st.DependsOn,
+				TimeoutSeconds: st.TimeoutSeconds, MaxRetry: st.MaxRetry,
+				OnError: string(st.OnError), OutputArtifact: st.OutputArtifact,
 			})
 		}
 		payload.Workflows = append(payload.Workflows, bw)
@@ -674,15 +685,25 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 		steps := make([]WorkflowStepInput, 0, len(bw.Steps))
 		missing := ""
 		for _, bs := range bw.Steps {
-			agent, ok := agentBySlug[bs.AgentSlug]
-			if !ok {
-				missing = bs.AgentSlug
-				break
+			artifact := ""
+			if bs.OutputArtifact != nil {
+				artifact = *bs.OutputArtifact
 			}
-			steps = append(steps, WorkflowStepInput{
-				StepKey: bs.StepKey, Name: bs.Name, AgentID: agent.ID,
+			in := WorkflowStepInput{
+				StepKey: bs.StepKey, Name: bs.Name, Kind: bs.Kind,
 				PromptTemplate: bs.PromptTemplate, DependsOn: bs.DependsOn,
-			})
+				TimeoutSeconds: bs.TimeoutSeconds, MaxRetry: bs.MaxRetry,
+				OnError: bs.OnError, OutputArtifact: artifact,
+			}
+			if bs.Kind != "approval" || bs.AgentSlug != "" {
+				agent, ok := agentBySlug[bs.AgentSlug]
+				if !ok {
+					missing = bs.AgentSlug
+					break
+				}
+				in.AgentID = agent.ID
+			}
+			steps = append(steps, in)
 		}
 		if missing != "" {
 			report.Warnings = append(report.Warnings, "workflow "+bw.Slug+": agent "+missing+" tidak ditemukan")

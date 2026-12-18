@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -15,10 +16,39 @@ type WorkflowRunStepUpdate struct {
 	Status        domain.WorkflowRunStepStatus
 	TaskID        *uuid.UUID
 	TaskRunID     *uuid.UUID
+	ApprovalID    *uuid.UUID
+	Attempt       *int
 	ResultSummary *string
 	ErrorCode     *string
 	MarkStarted   bool
 	MarkFinished  bool
+	// ClearTask unlinks task/run/approval and clears started/finished so
+	// a retry attempt starts from a clean slate.
+	ClearTask bool
+}
+
+// WorkflowTriggerUpdate replaces a workflow's trigger configuration.
+// WebhookSecretHash/Hint are written only when SetWebhookSecret is true;
+// clearing happens by switching the trigger type away from webhook.
+type WorkflowTriggerUpdate struct {
+	TriggerType             domain.WorkflowTriggerType
+	ScheduleKind            *string
+	ScheduleTime            *string
+	ScheduleIntervalMinutes *int
+	ScheduleTimezone        string
+	NextRunAt               *time.Time
+	SetWebhookSecret        bool
+	WebhookSecretHash       *string
+	WebhookSecretHint       *string
+}
+
+// WorkflowRunMetrics carries the real per-step token usage and MCP tool
+// invocations derived from task_runs/tool_invocations of one run.
+type WorkflowRunMetrics struct {
+	// TokensByStep sums provider-reported tokens per step key. Steps
+	// whose provider reported no token counts are absent (not zero).
+	TokensByStep map[string]int64
+	ToolCalls    []domain.WorkflowToolCall
 }
 
 // WorkflowRepository persists workflow definitions, runs, and run steps (M6).
@@ -26,10 +56,22 @@ type WorkflowRepository interface {
 	CreateWorkflow(ctx context.Context, w *domain.Workflow) error
 	GetWorkflow(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Workflow, error)
 	GetWorkflowBySlug(ctx context.Context, workspaceID uuid.UUID, slug string) (*domain.Workflow, error)
+	// GetWorkflowByID loads a workflow without a workspace scope; used by
+	// the public webhook endpoint and the schedule scheduler only.
+	GetWorkflowByID(ctx context.Context, id uuid.UUID) (*domain.Workflow, error)
 	ListWorkflowsPaged(ctx context.Context, workspaceID uuid.UUID, status string, page domain.PageRequest) (domain.PageResult[domain.Workflow], error)
-	// UpdateWorkflow replaces metadata and the full step list atomically.
+	// UpdateWorkflow replaces metadata and the full step list atomically,
+	// bumps the version, and snapshots a revision.
 	UpdateWorkflow(ctx context.Context, w *domain.Workflow) error
 	SetWorkflowStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.WorkflowStatus) error
+	UpdateWorkflowTrigger(ctx context.Context, workspaceID, id uuid.UUID, up WorkflowTriggerUpdate) error
+	// ListDueScheduledWorkflows returns published schedule workflows whose
+	// next_run_at has passed, oldest first.
+	ListDueScheduledWorkflows(ctx context.Context, now time.Time, limit int) ([]domain.Workflow, error)
+	// ClaimScheduledWorkflow advances next_run_at only if it still equals
+	// expected, so two scheduler ticks never fire the same slot twice.
+	ClaimScheduledWorkflow(ctx context.Context, id uuid.UUID, expected, next time.Time) (bool, error)
+	ListWorkflowRevisions(ctx context.Context, workspaceID, workflowID uuid.UUID, limit int) ([]domain.WorkflowRevision, error)
 
 	CreateWorkflowRun(ctx context.Context, r *domain.WorkflowRun) error
 	GetWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) (*domain.WorkflowRun, error)
@@ -41,4 +83,6 @@ type WorkflowRepository interface {
 	UpdateWorkflowRunStep(ctx context.Context, workspaceID, stepID uuid.UUID, up WorkflowRunStepUpdate) error
 	// LinkTaskRunWorkflow stamps task_runs.workflow_run_id for traceability.
 	LinkTaskRunWorkflow(ctx context.Context, workspaceID, taskRunID, workflowRunID uuid.UUID) error
+	// WorkflowRunMetrics derives token/tool-call metrics for one run.
+	WorkflowRunMetrics(ctx context.Context, workspaceID, runID uuid.UUID) (*WorkflowRunMetrics, error)
 }

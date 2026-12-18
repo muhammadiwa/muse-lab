@@ -18,6 +18,34 @@ const (
 	WorkflowArchived  WorkflowStatus = "archived"
 )
 
+// WorkflowTriggerType is how a published workflow starts besides the
+// manual run button: a simple in-process schedule or a secret webhook.
+type WorkflowTriggerType string
+
+const (
+	WorkflowTriggerManual   WorkflowTriggerType = "manual"
+	WorkflowTriggerSchedule WorkflowTriggerType = "schedule"
+	WorkflowTriggerWebhook  WorkflowTriggerType = "webhook"
+)
+
+// WorkflowStepKind distinguishes an agent step from a human approval gate.
+// Approval steps pause the run on a real approvals row until decided.
+type WorkflowStepKind string
+
+const (
+	WorkflowStepAgent    WorkflowStepKind = "agent"
+	WorkflowStepApproval WorkflowStepKind = "approval"
+)
+
+// WorkflowOnError is the per-step failure policy: stop fails the run,
+// continue marks the step failed but lets dependents proceed.
+type WorkflowOnError string
+
+const (
+	WorkflowOnErrorStop     WorkflowOnError = "stop"
+	WorkflowOnErrorContinue WorkflowOnError = "continue"
+)
+
 // Workflow is a named, ordered multi-step agent flow in a workspace.
 type Workflow struct {
 	ID          uuid.UUID
@@ -33,11 +61,52 @@ type Workflow struct {
 	Steps       []WorkflowStep
 	RunCount    int
 	LastRunAt   *time.Time
+	// Aggregates over workflow_runs for the list screen. SuccessRate is
+	// derived from finished (succeeded+failed) runs only; nil when none.
+	RunsSucceeded int
+	RunsFailed    int
+	LastRunStatus *string
+	Version       int
+	// Trigger configuration. WebhookSecretHash never leaves the server;
+	// the hint (last 4 chars) is the only displayable trace.
+	TriggerType             WorkflowTriggerType
+	ScheduleKind            *string // daily | interval
+	ScheduleTime            *string // HH:MM for daily
+	ScheduleIntervalMinutes *int
+	ScheduleTimezone        string
+	NextRunAt               *time.Time
+	LastTriggeredAt         *time.Time
+	WebhookSecretHash       *string
+	WebhookSecretHint       *string
+}
+
+// SuccessRatePercent returns succeeded/(succeeded+failed)*100, or nil
+// when no run has finished yet (never a fabricated number).
+func (w *Workflow) SuccessRatePercent() *float64 {
+	finished := w.RunsSucceeded + w.RunsFailed
+	if finished == 0 {
+		return nil
+	}
+	rate := float64(w.RunsSucceeded) / float64(finished) * 100
+	return &rate
+}
+
+// WorkflowRevision is one saved definition snapshot (builder history).
+type WorkflowRevision struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	WorkflowID  uuid.UUID
+	Version     int
+	Name        string
+	StepCount   int
+	CreatedBy   *uuid.UUID
+	CreatedAt   time.Time
 }
 
 // WorkflowStep is one step of a workflow definition. DependsOn lists step
-// keys that must succeed before this step runs; execution is sequential in
-// topological order (position breaks ties), never parallel.
+// keys that must succeed before this step runs; every ready step is
+// submitted (fan-out branches run as concurrent tasks), position breaks
+// ties for display and previous_result resolution.
 type WorkflowStep struct {
 	ID             uuid.UUID
 	WorkspaceID    uuid.UUID
@@ -45,10 +114,16 @@ type WorkflowStep struct {
 	StepKey        string
 	Position       int
 	Name           string
-	AgentID        uuid.UUID
+	Kind           WorkflowStepKind
+	AgentID        *uuid.UUID // nil for approval gates
 	AgentName      string
+	AccountLabel   string // primary bound account of the agent, display only
 	PromptTemplate string
 	DependsOn      []string
+	TimeoutSeconds int // 0 = no timeout
+	MaxRetry       int // extra attempts after the first failure
+	OnError        WorkflowOnError
+	OutputArtifact *string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -70,20 +145,21 @@ func (s WorkflowRunStatus) IsTerminal() bool {
 
 // WorkflowRun is one execution of a workflow with its step snapshot.
 type WorkflowRun struct {
-	ID           uuid.UUID
-	WorkspaceID  uuid.UUID
-	WorkflowID   uuid.UUID
-	WorkflowName string
-	Status       WorkflowRunStatus
-	Input        map[string]any
-	ErrorCode    *string
-	RetryOfID    *uuid.UUID
-	CreatedBy    *uuid.UUID
-	StartedAt    *time.Time
-	FinishedAt   *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	Steps        []WorkflowRunStep
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	WorkflowID    uuid.UUID
+	WorkflowName  string
+	Status        WorkflowRunStatus
+	TriggerSource string // manual | schedule | webhook | test
+	Input         map[string]any
+	ErrorCode     *string
+	RetryOfID     *uuid.UUID
+	CreatedBy     *uuid.UUID
+	StartedAt     *time.Time
+	FinishedAt    *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	Steps         []WorkflowRunStep
 }
 
 // WorkflowRunStepStatus is the lifecycle of one step inside a run.
@@ -107,11 +183,19 @@ type WorkflowRunStep struct {
 	StepKey        string
 	Position       int
 	Name           string
-	AgentID        uuid.UUID
+	Kind           WorkflowStepKind
+	AgentID        *uuid.UUID
 	AgentName      string
+	AccountLabel   string
 	PromptTemplate string
 	DependsOn      []string
+	TimeoutSeconds int
+	MaxRetry       int
+	OnError        WorkflowOnError
+	OutputArtifact *string
 	Status         WorkflowRunStepStatus
+	Attempt        int
+	ApprovalID     *uuid.UUID
 	TaskID         *uuid.UUID
 	TaskRunID      *uuid.UUID
 	ResultSummary  *string
@@ -120,6 +204,25 @@ type WorkflowRunStep struct {
 	FinishedAt     *time.Time
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	// Metrics derived at read time from task_runs.usage and
+	// tool_invocations. Tokens is nil unless a provider really reported
+	// token counts; ToolCalls holds the real invocations of this step.
+	Tokens    *int64
+	ToolCalls []WorkflowToolCall
+}
+
+// WorkflowToolCall is one real MCP tool invocation linked to a run step
+// through its task run.
+type WorkflowToolCall struct {
+	ID         uuid.UUID
+	StepKey    string
+	ToolName   string
+	Status     string
+	DurationMs *int64
+	ErrorCode  *string
+	Input      map[string]any
+	CreatedAt  time.Time
+	FinishedAt *time.Time
 }
 
 // TopoSortSteps validates the step DAG (unique keys, known dependencies, no
