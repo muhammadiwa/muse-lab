@@ -386,10 +386,10 @@ export function Workflows() {
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted"><tr>
               <th className="px-4 py-3">Workflow</th>
-              <th className="px-4 py-3">Trigger</th>
+              <th className="hidden px-4 py-3 lg:table-cell">Trigger</th>
               <th className="hidden px-4 py-3 xl:table-cell">Agents</th>
               <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3">Last Run</th>
+              <th className="hidden px-4 py-3 lg:table-cell">Last Run</th>
               <th className="px-4 py-3 text-right">Success Rate</th>
               <th className="px-4 py-3 text-right">Aksi</th>
             </tr></thead>
@@ -405,12 +405,12 @@ export function Workflows() {
                       {wf.slug} · {wf.steps.length} step · {wf.run_count} run
                     </p>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-[13px] text-text-muted">{triggerLabel(wf)}</td>
+                  <td className="hidden whitespace-nowrap px-4 py-3 text-[13px] text-text-muted lg:table-cell">{triggerLabel(wf)}</td>
                   <td className="hidden max-w-[280px] px-4 py-3 text-[13px] text-text-muted xl:table-cell">
                     <span className="line-clamp-2">{agentNames(wf)}</span>
                   </td>
                   <td className="px-4 py-3"><WorkflowStatusPill workflow={wf} /></td>
-                  <td className="whitespace-nowrap px-4 py-3 text-[13px] text-text-muted" title={fmtDateTime(wf.last_run_at)}>
+                  <td className="hidden whitespace-nowrap px-4 py-3 text-[13px] text-text-muted lg:table-cell" title={fmtDateTime(wf.last_run_at)}>
                     {fmtRelative(wf.last_run_at)}
                   </td>
                   <td className="px-4 py-3 text-right">

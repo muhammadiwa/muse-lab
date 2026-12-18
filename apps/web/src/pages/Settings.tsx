@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Bell, Lock, Save, ShieldAlert } from "lucide-react";
 import {
@@ -64,6 +64,13 @@ export function Settings() {
   const [mfaCode, setMfaCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [revoking, setRevoking] = useState(false);
+  // Form yang sudah diubah user tidak boleh ditimpa load() yang lambat
+  // (mount/refresh sesi) — race ini membuat pilihan timezone hilang.
+  const formDirty = useRef(false);
+  const updateForm = (patch: Partial<NonNullable<typeof form>>) => {
+    formDirty.current = true;
+    setForm((f) => (f ? { ...f, ...patch } : f));
+  };
 
   const load = useCallback(async () => {
     if (!workspace) return;
@@ -76,7 +83,7 @@ export function Settings() {
         api.get<GatewayOverview>("/gateway/overview").catch(() => null),
       ]);
       setData(settings);
-      setForm({
+      if (!formDirty.current) setForm({
         workspaceName: settings.workspace_name,
         timezone: settings.timezone,
         locale: settings.locale,
@@ -119,6 +126,7 @@ export function Settings() {
         notification_retention_days: Number(form.retentionDays),
       });
       setNotice("Pengaturan tersimpan dan langsung berlaku.");
+      formDirty.current = false;
       await load();
       await refresh();
     } catch (err) {
@@ -243,7 +251,7 @@ export function Settings() {
       </div>
       <div className="py-3.5">
         <Checkbox id="set-destructive" checked={form.destructiveApproval}
-          onChange={(v) => setForm({ ...form, destructiveApproval: v })}>
+          onChange={(v) => updateForm({ destructiveApproval: v })}>
           <span className="font-semibold">Approval untuk MCP Destructive Tools</span>
           <span className="block text-[12px] leading-5 text-text-muted">
             Minta konfirmasi manual sebelum agent menjalankan tool berisiko high/critical,
@@ -253,7 +261,7 @@ export function Settings() {
       </div>
       <div className="py-3.5">
         <Checkbox id="set-quota-alert" checked={form.quotaAlertEnabled}
-          onChange={(v) => setForm({ ...form, quotaAlertEnabled: v })}>
+          onChange={(v) => updateForm({ quotaAlertEnabled: v })}>
           <span className="font-semibold">Alert Kuota Akun Muse</span>
           <span className="block text-[12px] leading-5 text-text-muted">
             Kirim notifikasi ke anggota workspace saat kuota terukur melewati ambang.
@@ -263,7 +271,7 @@ export function Settings() {
           <label htmlFor="set-quota-threshold" className="text-[13px] text-text-muted">Ambang</label>
           <input id="set-quota-threshold" type="number" min={1} max={100}
             value={form.quotaAlertThreshold} disabled={!form.quotaAlertEnabled}
-            onChange={(e) => setForm({ ...form, quotaAlertThreshold: e.target.value })}
+            onChange={(e) => updateForm({ quotaAlertThreshold: e.target.value })}
             className="h-9 w-20 rounded-md border border-border bg-surface px-2 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20 disabled:opacity-50" />
           <span className="text-[13px] text-text-muted">% terpakai</span>
         </div>
@@ -325,11 +333,11 @@ export function Settings() {
                   <h2 className="mb-4 text-[16px] font-bold text-text">Informasi Workspace</h2>
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Input id="set-ws-name" label="Nama Workspace" value={form.workspaceName} required
-                      onChange={(v) => setForm({ ...form, workspaceName: v })} />
+                      onChange={(v) => updateForm({ workspaceName: v })} />
                     <div>
                       <label htmlFor="set-tz" className={labelCls}>Zona Waktu</label>
                       <select id="set-tz" value={form.timezone} className={selectCls}
-                        onChange={(e) => setForm({ ...form, timezone: e.target.value })}>
+                        onChange={(e) => updateForm({ timezone: e.target.value })}>
                         {TIMEZONES.map((tz) => <option key={tz} value={tz}>{tz}</option>)}
                         {!TIMEZONES.includes(form.timezone) && <option value={form.timezone}>{form.timezone}</option>}
                       </select>
@@ -340,7 +348,7 @@ export function Settings() {
                     <div>
                       <label htmlFor="set-locale" className={labelCls}>Bahasa Antarmuka</label>
                       <select id="set-locale" value={form.locale} className={selectCls}
-                        onChange={(e) => setForm({ ...form, locale: e.target.value })}>
+                        onChange={(e) => updateForm({ locale: e.target.value })}>
                         <option value="id-ID">Bahasa Indonesia</option>
                         <option value="en-US">English (US)</option>
                       </select>
@@ -351,7 +359,7 @@ export function Settings() {
                     <div>
                       <label htmlFor="set-strategy" className={labelCls}>Strategi Multi Akun</label>
                       <select id="set-strategy" value={form.strategy} className={selectCls}
-                        onChange={(e) => setForm({ ...form, strategy: e.target.value })}>
+                        onChange={(e) => updateForm({ strategy: e.target.value })}>
                         <option value="manual">Manual (akun primary binding)</option>
                         <option value="quota_priority">Auto-Failover (Prioritas Kuota)</option>
                       </select>
@@ -423,7 +431,7 @@ export function Settings() {
                 <div className="max-w-md">
                   <label htmlFor="set-strategy-akun" className={labelCls}>Strategi</label>
                   <select id="set-strategy-akun" value={form.strategy} className={selectCls}
-                    onChange={(e) => setForm({ ...form, strategy: e.target.value })}>
+                    onChange={(e) => updateForm({ strategy: e.target.value })}>
                     <option value="manual">Manual (akun primary binding)</option>
                     <option value="quota_priority">Auto-Failover (Prioritas Kuota)</option>
                   </select>
@@ -664,7 +672,7 @@ export function Settings() {
                       <label htmlFor="set-retention" className={labelCls}>Retensi notifikasi terbaca (hari)</label>
                       <input id="set-retention" type="number" min={7} max={3650}
                         value={form.retentionDays}
-                        onChange={(e) => setForm({ ...form, retentionDays: e.target.value })}
+                        onChange={(e) => updateForm({ retentionDays: e.target.value })}
                         className="h-11 w-28 rounded-md border border-border bg-surface px-3 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
                     </div>
                     <Button variant="secondary" onClick={() => void purgeNow()}>Jalankan Retensi Sekarang</Button>

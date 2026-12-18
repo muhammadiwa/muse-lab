@@ -150,7 +150,7 @@ export function Register() {
 
       <p className="mt-2 text-center text-[13px] text-text-muted">
         Sudah punya akun?{" "}
-        <Link to="/login" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline">
+        <Link to="/login" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline md:min-h-0">
           Masuk di sini
         </Link>
       </p>

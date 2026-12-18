@@ -124,7 +124,7 @@ export function Login() {
           </Checkbox>
           <Link
             to="/forgot-password"
-            className="flex min-h-[44px] items-center px-1 text-[13px] font-semibold text-brand-700 hover:underline"
+            className="flex min-h-[44px] items-center px-1 text-[13px] font-semibold text-brand-700 hover:underline md:min-h-0"
           >
             Lupa password?
           </Link>
@@ -188,7 +188,7 @@ export function Login() {
 
       <p className="mt-4 text-center text-[13px] text-text-muted">
         Belum punya akun?{" "}
-        <Link to="/register" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline">
+        <Link to="/register" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline md:min-h-0">
           Daftar sekarang
         </Link>
       </p>
