@@ -143,9 +143,7 @@ func (s *Server) handlePurgeNotifications(w http.ResponseWriter, r *http.Request
 		writeError(w, r, domain.ErrInvalidInput)
 		return
 	}
-	if req.Days == 0 {
-		req.Days = 90
-	}
+	// Days 0 = use the workspace retention setting.
 	uid, _ := UserID(r.Context())
 	deleted, err := s.ops.PurgeReadNotifications(r.Context(), ws, uid, req.Days)
 	if err != nil {

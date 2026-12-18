@@ -101,11 +101,11 @@ func (u *AuthUseCase) Login(ctx context.Context, in LoginInput) (*AuthSession, e
 		return nil, domain.ErrUnauthenticated
 	}
 
-	access, accessExp, err := u.tokens.IssueAccessToken(ctx, user.ID)
+	access, accessExp, err := u.tokens.IssueAccessToken(ctx, user.ID, user.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
-	refresh, _, err := u.tokens.IssueRefreshToken(ctx, user.ID)
+	refresh, _, err := u.tokens.IssueRefreshToken(ctx, user.ID, user.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -143,16 +143,64 @@ func (u *AuthUseCase) Refresh(ctx context.Context, refreshToken string) (*Refres
 		return nil, domain.ErrUnauthenticated
 	}
 	user, err := u.users.GetUserByID(ctx, claims.UserID)
-	if err != nil || user.Status != domain.UserStatusActive {
+	if err != nil || user.Status != domain.UserStatusActive || claims.Version != user.TokenVersion {
 		return nil, domain.ErrUnauthenticated
 	}
-	access, accessExp, err := u.tokens.IssueAccessToken(ctx, user.ID)
+	access, accessExp, err := u.tokens.IssueAccessToken(ctx, user.ID, user.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
-	refresh, _, err := u.tokens.IssueRefreshToken(ctx, user.ID)
+	refresh, _, err := u.tokens.IssueRefreshToken(ctx, user.ID, user.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
 	return &RefreshResult{UserID: user.ID, AccessToken: access, AccessExpiry: accessExp, RefreshToken: refresh}, nil
+}
+
+// CheckSession reports whether an access token is still valid against the
+// stored token_version (revoke-all-sessions / password change bump it).
+func (u *AuthUseCase) CheckSession(ctx context.Context, userID uuid.UUID, version int) bool {
+	user, err := u.users.GetUserByID(ctx, userID)
+	return err == nil && user.Status == domain.UserStatusActive && user.TokenVersion == version
+}
+
+// UpdateProfile changes the display name (Settings > Keamanan/profil).
+func (u *AuthUseCase) UpdateProfile(ctx context.Context, userID uuid.UUID, displayName string) (*domain.User, error) {
+	name := strings.TrimSpace(displayName)
+	if name == "" || len(name) > 120 {
+		return nil, domain.ErrInvalidInput
+	}
+	if err := u.users.UpdateDisplayName(ctx, userID, name); err != nil {
+		return nil, err
+	}
+	return u.users.GetUserByID(ctx, userID)
+}
+
+// ChangePassword verifies the current password, stores the new hash and
+// bumps token_version so every other session is revoked.
+func (u *AuthUseCase) ChangePassword(ctx context.Context, userID uuid.UUID, current, next string) error {
+	if len(next) < 8 {
+		return domain.ErrInvalidInput
+	}
+	user, err := u.users.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	ok, err := u.hasher.Verify(ctx, current, user.PasswordHash)
+	if err != nil || !ok {
+		return domain.ErrUnauthenticated
+	}
+	hash, err := u.hasher.Hash(ctx, next)
+	if err != nil {
+		return err
+	}
+	if err := u.users.UpdatePasswordHash(ctx, userID, hash); err != nil {
+		return err
+	}
+	u.audit.Record(ctx, &ports.AuditEvent{
+		ActorType: "user", ActorID: userID.String(), Action: "user.password_changed",
+		ResourceType: "user", ResourceID: userID.String(), Result: "success",
+		TraceID: TraceIDFrom(ctx),
+	})
+	return nil
 }

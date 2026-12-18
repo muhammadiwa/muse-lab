@@ -683,7 +683,11 @@ func (u *OpsUseCase) SetWorkflowTrigger(ctx context.Context, workspaceID, userID
 		kind := strings.ToLower(strings.TrimSpace(in.ScheduleKind))
 		tz := strings.TrimSpace(in.ScheduleTimezone)
 		if tz == "" {
+			// Default: the workspace timezone from Settings.
 			tz = "Asia/Jakarta"
+			if st, serr := u.store.GetWorkspaceSettings(ctx, workspaceID); serr == nil && st.Timezone != "" {
+				tz = st.Timezone
+			}
 		}
 		next, err := nextScheduleRun(time.Now(), kind, strings.TrimSpace(in.ScheduleTime), in.ScheduleIntervalMinutes, tz)
 		if err != nil {

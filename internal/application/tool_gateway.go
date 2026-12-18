@@ -295,7 +295,16 @@ func (u *RuntimeUseCase) handleToolCall(ctx context.Context, run *domain.TaskRun
 		return failInternal
 	}
 
-	if binding.ApprovalMode.RequiresApproval(tool.RiskLevel) {
+	// Workspace policy (Settings > Gateway): when destructive approval is
+	// on, high/critical tools always park for approval regardless of the
+	// per-binding mode. A nil settings reader keeps legacy behavior.
+	destructiveGate := false
+	if u.settings != nil && (tool.RiskLevel == domain.RiskHigh || tool.RiskLevel == domain.RiskCritical) {
+		if st, serr := u.settings.GetWorkspaceSettings(ctx, ws); serr == nil && st.MCPDestructiveApproval {
+			destructiveGate = true
+		}
+	}
+	if destructiveGate || binding.ApprovalMode.RequiresApproval(tool.RiskLevel) {
 		expiresAt := time.Now().Add(approvalTTL)
 		appr := &domain.Approval{
 			ID:                 uuid.New(),

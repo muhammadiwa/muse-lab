@@ -13,4 +13,5 @@ type OpsStore interface {
 	ToolPolicyRepository
 	ApprovalRepository
 	WorkspaceRepository
+	PlatformRepository
 }

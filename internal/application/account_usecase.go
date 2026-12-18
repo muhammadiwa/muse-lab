@@ -22,6 +22,7 @@ type AccountUseCase struct {
 	providers map[string]ports.ProviderAdapter
 	audit     *AuditService
 	notifier  EventNotifier
+	settings  WorkspaceSettingsReader
 }
 
 func NewAccountUseCase(
@@ -50,6 +51,35 @@ func NewAccountUseCase(
 
 // SetNotifier wires M6 account-attention notifications. Nil disables.
 func (u *AccountUseCase) SetNotifier(n EventNotifier) { u.notifier = n }
+
+// SetSettingsReader wires workspace settings (quota alert threshold).
+func (u *AccountUseCase) SetSettingsReader(r WorkspaceSettingsReader) { u.settings = r }
+
+// maybeQuotaAlert notifies when the freshly measured quota crosses the
+// workspace alert threshold (Settings > Gateway). Best-effort.
+func (u *AccountUseCase) maybeQuotaAlert(ctx context.Context, acc *domain.MuseAccount) {
+	if u.notifier == nil || u.settings == nil || acc == nil || acc.QuotaSnapshot == nil {
+		return
+	}
+	raw, ok := acc.QuotaSnapshot["percent_used"]
+	if !ok {
+		return
+	}
+	var percent int
+	switch v := raw.(type) {
+	case int:
+		percent = v
+	case float64:
+		percent = int(v)
+	default:
+		return
+	}
+	st, err := u.settings.GetWorkspaceSettings(ctx, acc.WorkspaceID)
+	if err != nil || !st.QuotaAlertEnabled || percent < st.QuotaAlertThreshold {
+		return
+	}
+	u.notifier.NotifyQuotaAlert(ctx, acc, percent, st.QuotaAlertThreshold)
+}
 
 func (u *AccountUseCase) providerFor(key string) (ports.ProviderAdapter, error) {
 	if p, ok := u.providers[key]; ok {
@@ -139,6 +169,7 @@ func (u *AccountUseCase) Connect(ctx context.Context, in ConnectAccountInput) (*
 	acc.ConnectionStatus = status
 	acc.LastErrorCode = errCode
 	acc.QuotaSnapshot = quota
+	u.maybeQuotaAlert(ctx, acc)
 	if health != nil && health.DisplayIdentity != nil {
 		_ = u.accounts.UpdateAccountConnection(ctx, in.WorkspaceID, acc.ID, nil, health.DisplayIdentity, nil)
 		acc.DisplayIdentity = health.DisplayIdentity
@@ -206,6 +237,7 @@ func (u *AccountUseCase) HealthCheck(ctx context.Context, workspaceID, id uuid.U
 	acc.ConnectionStatus = status
 	acc.LastErrorCode = errCode
 	acc.QuotaSnapshot = quota
+	u.maybeQuotaAlert(ctx, acc)
 	if health != nil && health.DisplayIdentity != nil {
 		_ = u.accounts.UpdateAccountConnection(ctx, workspaceID, id, nil, health.DisplayIdentity, nil)
 		acc.DisplayIdentity = health.DisplayIdentity
@@ -322,6 +354,7 @@ func (u *AccountUseCase) Reconnect(ctx context.Context, workspaceID, userID, id 
 	acc.ConnectionStatus = status
 	acc.LastErrorCode = errCode
 	acc.QuotaSnapshot = quota
+	u.maybeQuotaAlert(ctx, acc)
 	if health != nil && health.DisplayIdentity != nil {
 		_ = u.accounts.UpdateAccountConnection(ctx, workspaceID, id, nil, health.DisplayIdentity, nil)
 		acc.DisplayIdentity = health.DisplayIdentity

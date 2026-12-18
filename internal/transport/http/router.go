@@ -53,7 +53,7 @@ func (s *Server) SetOps(ops *application.OpsUseCase) { s.ops = ops }
 // Handler returns the fully wired router with middleware.
 func (s *Server) Handler(corsOrigins []string) http.Handler {
 	r := chi.NewRouter()
-	am := &authMiddleware{tokens: s.tokens}
+	am := &authMiddleware{tokens: s.tokens, checkSession: s.auth.CheckSession}
 
 	r.Use(requestIDMiddleware)
 	r.Use(loggerMiddleware(s.log))
@@ -79,6 +79,21 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 		api.Group(func(protected chi.Router) {
 			protected.Use(am.handler)
 			protected.Get("/me", s.handleMe)
+			protected.Patch("/me", s.handleUpdateMe)
+			protected.Post("/me/password", s.handleChangePassword)
+
+			protected.Get("/gateway/overview", s.handleGatewayOverview)
+			protected.Get("/knowledge", s.handleListKnowledge)
+			protected.Post("/knowledge", s.handleCreateKnowledge)
+			protected.Post("/knowledge/upload", s.handleUploadKnowledge)
+			protected.Post("/knowledge/search", s.handleSearchKnowledge)
+			protected.Get("/knowledge/{sourceId}", s.handleGetKnowledge)
+			protected.Patch("/knowledge/{sourceId}", s.handleUpdateKnowledge)
+			protected.Delete("/knowledge/{sourceId}", s.handleDeleteKnowledge)
+			protected.Post("/knowledge/{sourceId}/reindex", s.handleReindexKnowledge)
+			protected.Get("/settings", s.handleGetSettings)
+			protected.Patch("/settings", s.handleUpdateSettings)
+			protected.Post("/settings/revoke-sessions", s.handleRevokeSessions)
 			protected.Get("/workspaces", s.handleListWorkspaces)
 			protected.Post("/workspaces", s.handleCreateWorkspace)
 			protected.Get("/workspaces/{workspaceId}", s.handleGetWorkspace)

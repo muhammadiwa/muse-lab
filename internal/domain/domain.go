@@ -44,6 +44,9 @@ type User struct {
 	DisplayName  string
 	PasswordHash string
 	MFAEnabled   bool
+	// TokenVersion invalidates outstanding tokens when bumped (revoke
+	// all sessions / password change).
+	TokenVersion int
 	Status       UserStatus
 	LastLoginAt  *time.Time
 	CreatedAt    time.Time

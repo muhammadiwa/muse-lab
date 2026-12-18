@@ -277,6 +277,35 @@ func (u *RuntimeUseCase) executeClaimedRun(ctx context.Context, owner string, ru
 		cp["version_skills"] = versionSkills
 		effectiveInput = cp
 	}
+	// Knowledge retrieval (Stitch 08): sources assigned to this agent are
+	// searched with the task prompt and injected as background context.
+	// Workflow steps run as ordinary tasks, so they inherit this too.
+	if u.knowledge != nil {
+		query, _ := effectiveInput["prompt"].(string)
+		if strings.TrimSpace(query) == "" {
+			if msgs := parseContextMessages(effectiveInput); len(msgs) > 0 {
+				query = msgs[len(msgs)-1].Content
+			}
+		}
+		if strings.TrimSpace(query) != "" {
+			if chunks, kerr := u.knowledge.RetrieveForAgent(ctx, run.WorkspaceID, run.AgentID, query, 3); kerr == nil && len(chunks) > 0 {
+				var b strings.Builder
+				for i, c := range chunks {
+					if i > 0 {
+						b.WriteString("\n\n")
+					}
+					b.WriteString(fmt.Sprintf("[%s #%d] %s", c.SourceName, c.ChunkIndex, c.Content))
+				}
+				cp := make(map[string]any, len(effectiveInput)+2)
+				for k, v := range effectiveInput {
+					cp[k] = v
+				}
+				cp["knowledge_context"] = b.String()
+				cp["knowledge_chunks"] = len(chunks)
+				effectiveInput = cp
+			}
+		}
+	}
 	built := buildContext(version, run.AgentID, effectiveInput, skillRefs)
 	if run.ParentRunID != nil {
 		built.Snapshot["parent_run_id"] = run.ParentRunID.String()

@@ -16,6 +16,7 @@ const (
 	NotifyWorkflowFailed    = "workflow_failed"
 	NotifyWorkflowCancelled = "workflow_cancelled"
 	NotifyAccountAttention  = "account_attention"
+	NotifyQuotaAlert        = "account_quota_alert"
 	NotifyBackupCompleted   = "backup_completed"
 	NotifyBackupImported    = "backup_imported"
 )

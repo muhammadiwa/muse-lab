@@ -112,6 +112,10 @@ func corsMiddleware(origins []string) func(http.Handler) http.Handler {
 // authMiddleware validates the Bearer token and injects the user id.
 type authMiddleware struct {
 	tokens ports.TokenManager
+	// checkSession validates the token_version claim against the stored
+	// user row so revoked sessions die immediately. Nil skips the check
+	// (unit constructions without a user store).
+	checkSession func(ctx context.Context, userID uuid.UUID, version int) bool
 }
 
 func (m *authMiddleware) handler(next http.Handler) http.Handler {
@@ -123,6 +127,10 @@ func (m *authMiddleware) handler(next http.Handler) http.Handler {
 		}
 		claims, err := m.tokens.Verify(r.Context(), token)
 		if err != nil {
+			writeError(w, r, errUnauthenticated())
+			return
+		}
+		if m.checkSession != nil && !m.checkSession(r.Context(), claims.UserID, claims.Version) {
 			writeError(w, r, errUnauthenticated())
 			return
 		}

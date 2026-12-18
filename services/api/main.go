@@ -99,6 +99,13 @@ func run() error {
 	opsSvc.SetSecretVault(vaultAdapter, store)
 	runtimeSvc.SetNotifier(opsSvc)
 	accountsSvc.SetNotifier(opsSvc)
+	// Workspace settings enforcement (Settings page): account strategy,
+	// destructive-tool approval, quota alerts; knowledge retrieval into
+	// agent/workflow runs.
+	agentsSvc.SetSettingsReader(store)
+	runtimeSvc.SetSettingsReader(store)
+	accountsSvc.SetSettingsReader(store)
+	runtimeSvc.SetKnowledgeRetriever(opsSvc)
 
 	// Durable in-process worker: claims runs under lease, recovers after
 	// restart via lease expiry (EP-03). Stops with the signal context.

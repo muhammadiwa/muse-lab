@@ -51,17 +51,18 @@ type jwtClaims struct {
 	Type string `json:"typ"` // access | refresh
 	Iat  int64  `json:"iat"`
 	Exp  int64  `json:"exp"`
+	Ver  int    `json:"ver"` // token_version at issue time
 }
 
-func (m *HMACTokenManager) IssueAccessToken(_ context.Context, userID uuid.UUID) (string, time.Time, error) {
-	return m.issue(userID, "access", m.accessTTL)
+func (m *HMACTokenManager) IssueAccessToken(_ context.Context, userID uuid.UUID, version int) (string, time.Time, error) {
+	return m.issue(userID, "access", m.accessTTL, version)
 }
 
-func (m *HMACTokenManager) IssueRefreshToken(_ context.Context, userID uuid.UUID) (string, time.Time, error) {
-	return m.issue(userID, "refresh", m.refreshTTL)
+func (m *HMACTokenManager) IssueRefreshToken(_ context.Context, userID uuid.UUID, version int) (string, time.Time, error) {
+	return m.issue(userID, "refresh", m.refreshTTL, version)
 }
 
-func (m *HMACTokenManager) issue(userID uuid.UUID, typ string, ttl time.Duration) (string, time.Time, error) {
+func (m *HMACTokenManager) issue(userID uuid.UUID, typ string, ttl time.Duration, version int) (string, time.Time, error) {
 	now := time.Now()
 	exp := now.Add(ttl)
 	claims := jwtClaims{
@@ -71,6 +72,7 @@ func (m *HMACTokenManager) issue(userID uuid.UUID, typ string, ttl time.Duration
 		Type: typ,
 		Iat:  now.Unix(),
 		Exp:  exp.Unix(),
+		Ver:  version,
 	}
 
 	header := jwtHeader{Alg: "HS256", Typ: "JWT"}
@@ -129,6 +131,7 @@ func (m *HMACTokenManager) verify(token, wantType string) (*ports.TokenClaims, e
 		Issuer:    c.Iss,
 		IssuedAt:  time.Unix(c.Iat, 0),
 		ExpiresAt: time.Unix(c.Exp, 0),
+		Version:   c.Ver,
 	}, nil
 }
 

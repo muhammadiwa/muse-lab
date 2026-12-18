@@ -36,6 +36,8 @@ type RuntimeUseCase struct {
 
 	threadBindingOff bool
 	notifier         EventNotifier
+	settings         WorkspaceSettingsReader
+	knowledge        KnowledgeRetriever
 
 	toolMu       sync.RWMutex
 	toolHandlers map[string]ports.ToolHandler
@@ -72,6 +74,12 @@ func (u *RuntimeUseCase) SetSecretVault(vault ports.Vault, secrets ports.SecretR
 // discovery, test calls, and gateway execution (nil keeps execution
 // honest handler_unavailable).
 func (u *RuntimeUseCase) SetMCPClient(c ports.MCPClient) { u.mcpClient = c }
+
+// SetSettingsReader wires workspace settings (destructive-tool approval).
+func (u *RuntimeUseCase) SetSettingsReader(r WorkspaceSettingsReader) { u.settings = r }
+
+// SetKnowledgeRetriever wires assigned-knowledge retrieval into agent runs.
+func (u *RuntimeUseCase) SetKnowledgeRetriever(k KnowledgeRetriever) { u.knowledge = k }
 
 // SetNotifier wires M6 event notifications (approval pending, run
 // terminal). Nil disables notifications.

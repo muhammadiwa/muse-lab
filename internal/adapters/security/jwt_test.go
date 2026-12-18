@@ -18,7 +18,7 @@ func TestHMACTokenManagerIssueVerify(t *testing.T) {
 	ctx := context.Background()
 	uid := uuid.New()
 
-	token, exp, err := m.IssueAccessToken(ctx, uid)
+	token, exp, err := m.IssueAccessToken(ctx, uid, 0)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestHMACTokenManagerRejectsTamperedToken(t *testing.T) {
 		15*time.Minute,
 		168*time.Hour,
 	)
-	token, _, err := m.IssueAccessToken(context.Background(), uuid.New())
+	token, _, err := m.IssueAccessToken(context.Background(), uuid.New(), 0)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestHMACTokenManagerRejectsRefreshToken(t *testing.T) {
 		15*time.Minute,
 		168*time.Hour,
 	)
-	refresh, _, err := m.IssueRefreshToken(context.Background(), uuid.New())
+	refresh, _, err := m.IssueRefreshToken(context.Background(), uuid.New(), 0)
 	if err != nil {
 		t.Fatalf("issue refresh: %v", err)
 	}

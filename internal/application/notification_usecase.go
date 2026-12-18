@@ -20,6 +20,7 @@ type EventNotifier interface {
 	NotifyApprovalPending(ctx context.Context, appr *domain.Approval)
 	NotifyRunTerminal(ctx context.Context, run *domain.TaskRun, status domain.RunStatus, code string)
 	NotifyAccountAttention(ctx context.Context, acc *domain.MuseAccount, status domain.ConnectionStatus)
+	NotifyQuotaAlert(ctx context.Context, acc *domain.MuseAccount, percent, threshold int)
 }
 
 // notifyWorkspace inserts one notification per workspace member. The
@@ -135,6 +136,21 @@ func (u *OpsUseCase) NotifyAccountAttention(ctx context.Context, acc *domain.Mus
 		"account:"+acc.ID.String()+":"+string(status)+":"+day)
 }
 
+// NotifyQuotaAlert fires when an account's measured quota crosses the
+// workspace threshold (Settings). Deduped per account+threshold+day so
+// repeated health checks do not spam.
+func (u *OpsUseCase) NotifyQuotaAlert(ctx context.Context, acc *domain.MuseAccount, percent, threshold int) {
+	if acc == nil {
+		return
+	}
+	day := time.Now().Format("2006-01-02")
+	u.notifyWorkspace(ctx, acc.WorkspaceID, domain.NotifyQuotaAlert,
+		"Kuota akun Muse menipis",
+		fmt.Sprintf("Kuota akun %s terpakai %d%%, melewati ambang alert %d%%.", acc.Label, percent, threshold),
+		"account", acc.ID.String(), "/accounts",
+		fmt.Sprintf("quota:%s:%d:%s", acc.ID.String(), threshold, day))
+}
+
 // --- Notification read/write API ---
 
 func (u *OpsUseCase) ListNotifications(ctx context.Context, workspaceID, userID uuid.UUID, unreadOnly bool, page domain.PageRequest) (domain.PageResult[domain.Notification], error) {
@@ -156,6 +172,12 @@ func (u *OpsUseCase) MarkAllNotificationsRead(ctx context.Context, workspaceID, 
 // PurgeReadNotifications is the retention action: read notifications older
 // than `days` (min 7) are deleted for the requesting user.
 func (u *OpsUseCase) PurgeReadNotifications(ctx context.Context, workspaceID, userID uuid.UUID, days int) (int, error) {
+	if days == 0 {
+		// Default comes from workspace settings (retention preference).
+		if st, err := u.store.GetWorkspaceSettings(ctx, workspaceID); err == nil {
+			days = st.NotificationRetentionDays
+		}
+	}
 	if days < 7 {
 		return 0, domain.ErrInvalidInput
 	}

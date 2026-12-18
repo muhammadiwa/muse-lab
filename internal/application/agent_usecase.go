@@ -26,6 +26,7 @@ type AgentUseCase struct {
 	vault     ports.Vault
 	providers map[string]ports.ProviderAdapter
 	audit     *AuditService
+	settings  WorkspaceSettingsReader
 }
 
 func NewAgentUseCase(
@@ -517,9 +518,14 @@ func (u *AgentUseCase) Heartbeat(ctx context.Context, workspaceID, agentID uuid.
 	return u.agents.GetAgent(ctx, workspaceID, agentID)
 }
 
-// ResolveBinding picks the account to execute against deterministically
-// (S201): enabled primary first, otherwise enabled fallback with the
-// smallest priority (then oldest). EP-03 dispatch reuses this resolver.
+// SetSettingsReader wires workspace settings (multi-account strategy).
+func (u *AgentUseCase) SetSettingsReader(r WorkspaceSettingsReader) { u.settings = r }
+
+// ResolveBinding picks the account to execute against. Manual strategy
+// (default, S201): enabled primary first, otherwise enabled fallback with
+// the smallest priority (then oldest). Quota-priority strategy (Settings):
+// usable accounts first, then lowest measured quota usage (unknown quota
+// last), then primary/priority — auto-failover away from a hot account.
 func (u *AgentUseCase) ResolveBinding(ctx context.Context, workspaceID, agentID uuid.UUID) (*domain.AccountBinding, *domain.MuseAccount, error) {
 	all, err := u.agents.ListBindings(ctx, workspaceID, agentID)
 	if err != nil {
@@ -534,7 +540,7 @@ func (u *AgentUseCase) ResolveBinding(ctx context.Context, workspaceID, agentID 
 	if len(enabled) == 0 {
 		return nil, nil, domain.ErrNotFound
 	}
-	sort.SliceStable(enabled, func(i, j int) bool {
+	manualLess := func(i, j int) bool {
 		pi, pj := enabled[i].Role == domain.BindingPrimary, enabled[j].Role == domain.BindingPrimary
 		if pi != pj {
 			return pi
@@ -543,7 +549,61 @@ func (u *AgentUseCase) ResolveBinding(ctx context.Context, workspaceID, agentID 
 			return enabled[i].Priority < enabled[j].Priority
 		}
 		return enabled[i].CreatedAt.Before(enabled[j].CreatedAt)
-	})
+	}
+	strategy := "manual"
+	if u.settings != nil {
+		if st, serr := u.settings.GetWorkspaceSettings(ctx, workspaceID); serr == nil {
+			strategy = st.MultiAccountStrategy
+		}
+	}
+	if strategy == "quota_priority" && len(enabled) > 1 {
+		type candidate struct {
+			binding domain.AccountBinding
+			account *domain.MuseAccount
+			quota   float64
+			hasQ    bool
+			usable  bool
+		}
+		cands := make([]candidate, 0, len(enabled))
+		for _, b := range enabled {
+			acc, aerr := u.accounts.GetAccount(ctx, workspaceID, b.AccountID)
+			if aerr != nil {
+				continue
+			}
+			c := candidate{binding: b, account: acc,
+				usable: acc.ConnectionStatus == domain.ConnConnected || acc.ConnectionStatus == domain.ConnDegraded}
+			if acc.QuotaSnapshot != nil {
+				switch v := acc.QuotaSnapshot["percent_used"].(type) {
+				case float64:
+					c.quota, c.hasQ = v, true
+				case int:
+					c.quota, c.hasQ = float64(v), true
+				}
+			}
+			cands = append(cands, c)
+		}
+		if len(cands) > 0 {
+			sort.SliceStable(cands, func(i, j int) bool {
+				if cands[i].usable != cands[j].usable {
+					return cands[i].usable
+				}
+				if cands[i].hasQ != cands[j].hasQ {
+					return cands[i].hasQ
+				}
+				if cands[i].hasQ && cands[i].quota != cands[j].quota {
+					return cands[i].quota < cands[j].quota
+				}
+				pi := cands[i].binding.Role == domain.BindingPrimary
+				pj := cands[j].binding.Role == domain.BindingPrimary
+				if pi != pj {
+					return pi
+				}
+				return cands[i].binding.Priority < cands[j].binding.Priority
+			})
+			return &cands[0].binding, cands[0].account, nil
+		}
+	}
+	sort.SliceStable(enabled, manualLess)
 	b := enabled[0]
 	acc, err := u.accounts.GetAccount(ctx, workspaceID, b.AccountID)
 	if err != nil {
