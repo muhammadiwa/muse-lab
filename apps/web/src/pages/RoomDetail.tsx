@@ -8,7 +8,7 @@ import {
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, Checkbox, Input, Modal, Pagination, StatusPill } from "../components/ui";
-import { clockLabel, useIsMobile } from "../components/mobile";
+import { MobileSheet, clockLabel, useIsMobile } from "../components/mobile";
 import { ChevronLeft } from "lucide-react";
 import {
   MEMBER_ROLE_LABEL, MEMBER_ROLES, MemberPicker, agentNameMap, clockTime,
@@ -936,6 +936,98 @@ export function RoomDetail({
     );
   }
 
+  const infoPanel = (<>
+            <div className="flex flex-col gap-1">
+              <h2 className="text-[14px] font-semibold text-text">Info Room</h2>
+              {room.description && <p className="break-words text-[13px] leading-relaxed text-text-muted">{room.description}</p>}
+            </div>
+
+            <div className="mt-4 border-t border-border pt-3">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                Anggota Room ({activeMembers.length})
+              </h3>
+              <div className="mt-2 space-y-0.5">
+                {activeMembers.map((mem) => {
+                  const a = names.get(mem.agent_id);
+                  const online = a ? ONLINE.has(a.presence ?? a.status) : false;
+                  return (
+                    <div key={mem.agent_id} className="flex items-center justify-between gap-2 py-1">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-brand-100 text-[11px] font-bold text-brand-800">
+                          {(a?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                          {online && <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-surface bg-brand-700" aria-label="Online" />}
+                        </span>
+                        <span className="min-w-0 leading-tight">
+                          <span className="block truncate text-[13px] font-medium text-text">{a?.display_name ?? mem.agent_id.slice(0, 8)}</span>
+                          {memberRunState.get(mem.agent_id)?.needsAuth ? (
+                            <span className="block text-[11px] font-semibold text-warning">Perlu login ulang</span>
+                          ) : memberRunState.get(mem.agent_id)?.busy ? (
+                            <span className="block text-[11px] text-text-muted">Sedang berjalan</span>
+                          ) : null}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-[11px] text-text-muted">{MEMBER_ROLE_LABEL[mem.member_role as MemberRole] ?? mem.member_role}</span>
+                    </div>
+                  );
+                })}
+                {activeMembers.length === 0 && <p className="text-[13px] text-text-muted">Belum ada agent aktif.</p>}
+              </div>
+              {inactiveMembers.length > 0 && (
+                <p className="mt-2 text-[12px] text-text-muted">
+                  Tidak aktif: {inactiveMembers.map((mem) => names.get(mem.agent_id)?.display_name ?? mem.agent_id.slice(0, 8)).join(", ")}
+                </p>
+              )}
+            </div>
+
+            {brief && (
+              <div className="mt-4 border-t border-border pt-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Brief Awal</p>
+                <p className="mt-2 whitespace-pre-wrap break-words rounded-md border border-border bg-surface-low p-3 text-[13px] leading-relaxed text-text">{brief}</p>
+              </div>
+            )}
+
+            <div className="mt-4 border-t border-border pt-3">
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">Detail Room</p>
+              <dl className="space-y-2 text-[13px]">
+                <InfoRow label="Slug" value={room.slug} />
+                <InfoRow label="Status" value={ROOM_STATUS_LABEL[room.status] ?? room.status} />
+                <InfoRow label="Jumlah Agent" value={`${activeMembers.length} aktif`} />
+                <InfoRow label="Dibuat" value={new Date(room.created_at).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })} />
+                {typeof room.settings?.max_hops === "number" && (
+                  <InfoRow label="Batas Hop" value={String(room.settings.max_hops)} />
+                )}
+                {sharedSkillsCount > 0 && (
+                  <InfoRow label="Skill Bersama" value={`${sharedSkillsCount} aktif`} />
+                )}
+                {workflowModeOf(room) && (
+                  <InfoRow
+                    label="Mode Orkestrasi"
+                    value={
+                      workflowModeOf(room) === "sequential_review"
+                        ? "Review berurutan"
+                        : workflowModeOf(room) === "a2a_relay"
+                          ? "A2A relay"
+                          : "Paralel"
+                    }
+                  />
+                )}
+              </dl>
+            </div>
+
+            <div className="mt-5 space-y-2 border-t border-border pt-4">
+              <Button variant="secondary" className="w-full" disabled={archived} onClick={() => { setInfoOpen(false); setContextOpen(true); }}>
+                <BookOpen className="h-4 w-4" /> Konteks &amp; Skill Bersama
+              </Button>
+              <Button variant="secondary" className="w-full" disabled={archived} onClick={() => { setInfoOpen(false); setMembersOpen(true); }}>
+                <Users className="h-4 w-4" /> Kelola Anggota
+              </Button>
+              <Button variant="secondary" className="w-full" disabled={archived} onClick={() => { setInfoOpen(false); setSettingsOpen(true); }}>
+                <SettingsIcon className="h-4 w-4" /> Pengaturan Room
+              </Button>
+            </div>
+
+  </>);
+
   return (
     <div className={embedded ? "flex min-h-0 flex-1 flex-col" : "flex h-[100dvh] flex-col md:h-[calc(100dvh-7rem)]"}>
       {!embedded && (
@@ -1130,7 +1222,7 @@ export function RoomDetail({
             {notice && (
               <div className="mx-5 mt-3 flex items-center justify-between gap-3 rounded-lg bg-brand-50 px-4 py-2.5 text-[13px] text-brand-800">
                 <span>{notice}</span>
-                <button type="button" aria-label="Tutup pemberitahuan" onClick={() => setNotice("")} className="cursor-pointer text-brand-800 hover:text-text">
+                <button type="button" aria-label="Tutup pemberitahuan" onClick={() => setNotice("")} className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-brand-800 hover:text-text md:h-auto md:w-auto">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -1160,7 +1252,7 @@ export function RoomDetail({
                             type="button"
                             onClick={() => void loadOlder()}
                             disabled={loadingOlder}
-                            className="cursor-pointer rounded-full border border-border bg-surface px-4 py-1.5 text-[12px] font-semibold text-brand-800 transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="min-h-[44px] cursor-pointer rounded-full border border-border bg-surface px-4 py-1.5 text-[12px] font-semibold text-brand-800 md:min-h-0 transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {loadingOlder ? "Memuat…" : "Muat pesan lebih lama"}
                           </button>
@@ -1228,7 +1320,7 @@ export function RoomDetail({
                       <button
                         type="button"
                         onClick={() => setOrchestrationTaskId(pendingApprovalTaskId)}
-                        className="cursor-pointer rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                        className="min-h-[44px] cursor-pointer rounded-md bg-surface px-3 py-1 text-[12px] font-semibold text-text md:min-h-0 md:px-2.5 transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
                       >
                         Tinjau approval
                       </button>
@@ -1478,100 +1570,16 @@ export function RoomDetail({
           </Card>
         </section>
 
-        {/* Right rail: Info Room (design 05) */}
-        <aside className={`min-h-0 min-w-0 lg:col-span-2 xl:col-span-1 ${infoOpen ? "" : "hidden"} xl:block`}>
-          <Card className="h-full overflow-y-auto p-4">
-            <div className="flex flex-col gap-1">
-              <h2 className="text-[14px] font-semibold text-text">Info Room</h2>
-              {room.description && <p className="text-[13px] leading-relaxed text-text-muted">{room.description}</p>}
-            </div>
-
-            <div className="mt-4 border-t border-border pt-3">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                Anggota Room ({activeMembers.length})
-              </h3>
-              <div className="mt-2 space-y-0.5">
-                {activeMembers.map((mem) => {
-                  const a = names.get(mem.agent_id);
-                  const online = a ? ONLINE.has(a.presence ?? a.status) : false;
-                  return (
-                    <div key={mem.agent_id} className="flex items-center justify-between gap-2 py-1">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-brand-100 text-[11px] font-bold text-brand-800">
-                          {(a?.display_name ?? "?").slice(0, 1).toUpperCase()}
-                          {online && <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-surface bg-brand-700" aria-label="Online" />}
-                        </span>
-                        <span className="min-w-0 leading-tight">
-                          <span className="block truncate text-[13px] font-medium text-text">{a?.display_name ?? mem.agent_id.slice(0, 8)}</span>
-                          {memberRunState.get(mem.agent_id)?.needsAuth ? (
-                            <span className="block text-[11px] font-semibold text-warning">Perlu login ulang</span>
-                          ) : memberRunState.get(mem.agent_id)?.busy ? (
-                            <span className="block text-[11px] text-text-muted">Sedang berjalan</span>
-                          ) : null}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-[11px] text-text-muted">{MEMBER_ROLE_LABEL[mem.member_role as MemberRole] ?? mem.member_role}</span>
-                    </div>
-                  );
-                })}
-                {activeMembers.length === 0 && <p className="text-[13px] text-text-muted">Belum ada agent aktif.</p>}
-              </div>
-              {inactiveMembers.length > 0 && (
-                <p className="mt-2 text-[12px] text-text-muted">
-                  Tidak aktif: {inactiveMembers.map((mem) => names.get(mem.agent_id)?.display_name ?? mem.agent_id.slice(0, 8)).join(", ")}
-                </p>
-              )}
-            </div>
-
-            {brief && (
-              <div className="mt-4 border-t border-border pt-3">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Brief Awal</p>
-                <p className="mt-2 whitespace-pre-wrap rounded-md border border-border bg-surface-low p-3 text-[13px] leading-relaxed text-text">{brief}</p>
-              </div>
-            )}
-
-            <div className="mt-4 border-t border-border pt-3">
-              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">Detail Room</p>
-              <dl className="space-y-2 text-[13px]">
-                <InfoRow label="Slug" value={room.slug} />
-                <InfoRow label="Status" value={ROOM_STATUS_LABEL[room.status] ?? room.status} />
-                <InfoRow label="Jumlah Agent" value={`${activeMembers.length} aktif`} />
-                <InfoRow label="Dibuat" value={new Date(room.created_at).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })} />
-                {typeof room.settings?.max_hops === "number" && (
-                  <InfoRow label="Batas Hop" value={String(room.settings.max_hops)} />
-                )}
-                {sharedSkillsCount > 0 && (
-                  <InfoRow label="Skill Bersama" value={`${sharedSkillsCount} aktif`} />
-                )}
-                {workflowModeOf(room) && (
-                  <InfoRow
-                    label="Mode Orkestrasi"
-                    value={
-                      workflowModeOf(room) === "sequential_review"
-                        ? "Review berurutan"
-                        : workflowModeOf(room) === "a2a_relay"
-                          ? "A2A relay"
-                          : "Paralel"
-                    }
-                  />
-                )}
-              </dl>
-            </div>
-
-            <div className="mt-5 space-y-2 border-t border-border pt-4">
-              <Button variant="secondary" className="w-full" disabled={archived} onClick={() => setContextOpen(true)}>
-                <BookOpen className="h-4 w-4" /> Konteks &amp; Skill Bersama
-              </Button>
-              <Button variant="secondary" className="w-full" disabled={archived} onClick={() => setMembersOpen(true)}>
-                <Users className="h-4 w-4" /> Kelola Anggota
-              </Button>
-              <Button variant="secondary" className="w-full" disabled={archived} onClick={() => setSettingsOpen(true)}>
-                <SettingsIcon className="h-4 w-4" /> Pengaturan Room
-              </Button>
-            </div>
-          </Card>
+        {/* Right rail: Info Room (design 05). Di mobile panel ini jadi
+            bottom sheet (di bawah) agar chat+composer tidak menyusut. */}
+        <aside className={`hidden min-h-0 min-w-0 lg:col-span-2 xl:col-span-1 ${infoOpen ? "lg:block" : ""} xl:block`}>
+          <Card className="h-full overflow-y-auto p-4">{infoPanel}</Card>
         </aside>
       </div>
+
+      <MobileSheet open={infoOpen} title="Info & Anggota" onClose={() => setInfoOpen(false)}>
+        <div className="pb-2">{infoPanel}</div>
+      </MobileSheet>
 
       <MembersModal
         open={membersOpen}
@@ -1637,7 +1645,7 @@ export function RoomDetail({
 
 function BackLink({ onClick }: { onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-semibold text-brand-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+    <button type="button" onClick={onClick} className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 pr-2 text-[13px] font-semibold text-brand-800 hover:underline md:min-h-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
       <ArrowLeft className="h-4 w-4" /> Semua Room
     </button>
   );
@@ -2061,7 +2069,7 @@ function MessageBubble({
               <button
                 type="button"
                 onClick={() => onRelayRun(c)}
-                className="flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]"
+                className="flex min-h-[44px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]"
               >
                 Teruskan hasil
               </button>
@@ -2139,7 +2147,7 @@ function MessageBubble({
                 onRetryTask?.();
                 window.setTimeout(() => setRetryBusy(false), 2500);
               }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-sm bg-danger/10 px-2 py-0.5 text-[11px] font-semibold text-danger transition-colors hover:bg-danger/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-sm bg-danger/10 px-2.5 text-[12px] font-semibold text-danger md:min-h-0 md:px-2 md:py-0.5 md:text-[11px] transition-colors hover:bg-danger/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" /> {retryBusy ? "Mengulangi…" : "Ulangi"}
             </button>
@@ -2153,24 +2161,24 @@ function MessageBubble({
               Mention tak dikenal: {unresolved.map((t) => `@${t}`).join(", ")}
             </span>
           )}
-          <button type="button" onClick={onReply} className="flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
+          <button type="button" onClick={onReply} className="flex min-h-[44px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
             Balas
           </button>
-          <button type="button" onClick={() => void copyText(m.content)} className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
+          <button type="button" onClick={() => void copyText(m.content)} className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
             <Copy className="h-3 w-3" /> {copied ? "Tersalin" : "Salin"}
           </button>
           {onPin && (
-            <button type="button" onClick={onPin} disabled={pinDisabled} className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40">
+            <button type="button" onClick={onPin} disabled={pinDisabled} className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-semibold text-brand-800 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px] hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40">
               <Pin className="h-3 w-3" /> Sematkan ke brief
             </button>
           )}
           {onRelay && (
-            <button type="button" onClick={onRelay} className="flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
+            <button type="button" onClick={onRelay} className="flex min-h-[44px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
               Teruskan ke agent
             </button>
           )}
           {taskId && onOrchestration && (
-            <button type="button" onClick={() => onOrchestration(taskId)} className="flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
+            <button type="button" onClick={() => onOrchestration(taskId)} className="flex min-h-[44px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
               Orkestrasi
             </button>
           )}
@@ -2707,7 +2715,7 @@ function OrchestrationModal({ taskId, onClose, onChanged }: { taskId: string; on
                         <button
                           type="button"
                           onClick={() => { onClose(); navigate("/accounts"); }}
-                          className="cursor-pointer rounded-md bg-surface px-2.5 py-1 text-[12px] font-semibold text-text transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                          className="min-h-[44px] cursor-pointer rounded-md bg-surface px-3 py-1 text-[12px] font-semibold text-text md:min-h-0 md:px-2.5 transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
                         >
                           Reconnect di Multi Account
                         </button>

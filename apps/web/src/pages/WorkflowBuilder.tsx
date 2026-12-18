@@ -115,6 +115,21 @@ export function WorkflowBuilder() {
   const [busy, setBusy] = useState("");
   const [dirty, setDirty] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Mobile (<xl): canvas dulu, library dilipat, minimap mati default di
+  // <768 (menutupi 47% canvas) tapi bisa dinyalakan dari toolbar.
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [minimapOn, setMinimapOn] = useState(
+    () => typeof window !== "undefined" && window.innerWidth >= 768,
+  );
+  const inspectorRef = useRef<HTMLDivElement>(null);
+  const revealInspector = () => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      window.setTimeout(
+        () => inspectorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        60,
+      );
+    }
+  };
   const [revisions, setRevisions] = useState<WorkflowRevision[]>([]);
   const [selectedEdge, setSelectedEdge] = useState<{ from: string; to: string } | null>(null);
   const [hoverEdge, setHoverEdge] = useState<{ from: string; to: string } | null>(null);
@@ -1166,17 +1181,23 @@ export function WorkflowBuilder() {
         </Card>
       )}
 
-      <div className="grid items-start gap-4 xl:grid-cols-[210px_1fr_330px]">
+      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[210px_minmax(0,1fr)_330px]">
         {/* Node library */}
-        <Card className="p-4">
+        <Card className="order-3 p-4 xl:order-none">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-[15px] font-bold text-text">Node Library</h2>
+            <button type="button" aria-expanded={libraryOpen} onClick={() => setLibraryOpen((v) => !v)}
+              className="flex min-h-[44px] cursor-pointer items-center gap-1 rounded-md px-2 text-[13px] font-semibold text-brand-700 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 xl:hidden">
+              {libraryOpen ? "Tutup" : "Buka daftar node"}
+              <ChevronDown className={`h-4 w-4 transition-transform ${libraryOpen ? "rotate-180" : ""}`} />
+            </button>
             <button type="button" data-testid="open-node-picker" title="Cari dan tambah node"
               onClick={() => setPicker({ fromKey: null })}
               className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-brand-700 text-white hover:bg-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-7 md:w-7">
               <Plus className="h-4 w-4" />
             </button>
           </div>
+          <div className={libraryOpen ? "block" : "hidden xl:block"}>
           <p className="mt-0.5 text-[11px] leading-snug text-text-muted">
             Seret item ke canvas, klik untuk menambah, atau klik + di port
             node. Seret latar untuk pan, roda mouse atau cubit (pinch) untuk
@@ -1205,14 +1226,15 @@ export function WorkflowBuilder() {
               </div>
             </div>
           ))}
-          <div className="mt-5 rounded-lg bg-surface-muted/60 p-3 text-[11px] leading-relaxed text-text-muted">
+          <div className="mt-5 hidden rounded-lg bg-surface-muted/60 p-3 text-[11px] leading-relaxed text-text-muted md:block">
             <p className="font-bold text-text">Pintasan</p>
             <p>Delete hapus · Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+D duplikat · Esc batal · klik dua kali canvas tambah node</p>
+          </div>
           </div>
         </Card>
 
         {/* Canvas */}
-        <Card className="overflow-hidden p-0">
+        <Card className="order-1 min-w-0 overflow-hidden p-0 xl:order-none">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-text">
               <span className={`h-1.5 w-1.5 rounded-full ${runActive ? "animate-pulse bg-warning" : "bg-brand-700"}`} />
@@ -1238,7 +1260,7 @@ export function WorkflowBuilder() {
               const p = worldPoint(e.clientX, e.clientY);
               setPicker({ fromKey: null, at: { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 } });
             }}
-            className="relative h-[520px] cursor-grab touch-none overflow-hidden active:cursor-grabbing md:h-[640px]"
+            className="relative h-[min(520px,62dvh)] cursor-grab overflow-hidden [touch-action:pan-y_pinch-zoom] active:cursor-grabbing md:h-[640px] md:touch-none"
             style={{
               backgroundImage: "radial-gradient(circle, rgba(23,37,29,0.16) 1px, transparent 1px)",
               backgroundSize: `${GRID * view.zoom}px ${GRID * view.zoom}px`,
@@ -1317,7 +1339,7 @@ export function WorkflowBuilder() {
                     title="Hapus sambungan"
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => deleteEdge(selectedEdge.from, selectedEdge.to)}
-                    className="absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-warning bg-surface text-warning shadow-card hover:bg-warning hover:text-white"
+                    className="absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-warning bg-surface text-warning shadow-card after:absolute after:-inset-2.5 after:content-[''] hover:bg-warning hover:text-white"
                     style={{ left: (from.x + NODE_W + to.x) / 2, top: (from.y + to.y + NODE_H) / 2 }}>
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1360,7 +1382,7 @@ export function WorkflowBuilder() {
                       data-note-drag
                       title="Seret untuk memindahkan catatan"
                       onPointerDown={(e) => onNotePointerDown(e, note, "move")}
-                      className="flex h-7 shrink-0 cursor-grab touch-none items-center justify-between px-2.5 active:cursor-grabbing"
+                      className="flex h-9 shrink-0 cursor-grab touch-none items-center justify-between px-2.5 active:cursor-grabbing md:h-7"
                       style={{ backgroundColor: `${color.border}33` }}
                     >
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-text/70">
@@ -1373,7 +1395,7 @@ export function WorkflowBuilder() {
                               aria-label={`Warna catatan ${c.label}`}
                               data-note-color-option={key}
                               onClick={() => { pushHistory(true); updateNote(note, { color: key }, true); }}
-                              className={`h-4 w-4 cursor-pointer rounded-full border-2 ${note.color === key ? "border-text" : "border-white/70"}`}
+                              className={`relative h-4 w-4 cursor-pointer rounded-full border-2 after:absolute after:-inset-2 after:content-[''] ${note.color === key ? "border-text" : "border-white/70"}`}
                               style={{ backgroundColor: c.bg }}
                             />
                           ))}
@@ -1387,7 +1409,7 @@ export function WorkflowBuilder() {
                               void persistNotes(next);
                               setNotice("Catatan tempel dihapus (Ctrl+Z untuk membatalkan).");
                             }}
-                            className="ml-1 cursor-pointer rounded-full p-0.5 text-text/60 hover:bg-danger hover:text-white">
+                            className="relative ml-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-text/60 after:absolute after:-inset-2 after:content-[''] hover:bg-danger hover:text-white">
                             <X className="h-3.5 w-3.5" />
                           </button>
                         </span>
@@ -1408,7 +1430,7 @@ export function WorkflowBuilder() {
                       data-note-resize
                       title="Seret untuk mengubah ukuran catatan"
                       onPointerDown={(e) => onNotePointerDown(e, note, "resize")}
-                      className="absolute bottom-0 right-0 h-5 w-5 cursor-nwse-resize touch-none"
+                      className="absolute bottom-0 right-0 h-8 w-8 cursor-nwse-resize touch-none md:h-5 md:w-5"
                       style={{
                         background: `linear-gradient(135deg, transparent 55%, ${color.border} 55%, ${color.border} 65%, transparent 65%, transparent 78%, ${color.border} 78%)`,
                       }}
@@ -1422,7 +1444,7 @@ export function WorkflowBuilder() {
                 x={layout.pos.get("__trigger")?.x ?? PAD}
                 y={layout.pos.get("__trigger")?.y ?? PAD}
                 selected={selectedKeys.includes("__trigger")}
-                onClick={() => setSelectedKeys(["__trigger"])}
+                onClick={() => { setSelectedKeys(["__trigger"]); revealInspector(); }}
                 onAdd={() => setPicker({ fromKey: "__trigger" })}
                 icon={<Zap className="h-4 w-4" />}
                 title={wf.trigger.type === "manual" ? "Manual Trigger" : triggerLabel(wf)}
@@ -1449,7 +1471,7 @@ export function WorkflowBuilder() {
                     x={pos.x}
                     y={pos.y}
                     selected={selectedKeys.includes(draft.step_key)}
-                    onClick={() => { setTab("params"); setSelectedNoteId(null); }}
+                    onClick={() => { setTab("params"); setSelectedNoteId(null); revealInspector(); }}
                     onPointerDown={(e) => onNodePointerDown(e, draft)}
                     onPortPointerDown={(e) => onPortPointerDown(e, draft.step_key)}
                     onAdd={() => setPicker({ fromKey: draft.step_key })}
@@ -1496,7 +1518,8 @@ export function WorkflowBuilder() {
               </div>
             )}
 
-            {/* Minimap */}
+            {/* Minimap (mati default di mobile, toggle di toolbar) */}
+            {minimapOn && (
             <Minimap
               layout={layout}
               notes={notes}
@@ -1506,10 +1529,11 @@ export function WorkflowBuilder() {
               canvasRef={canvasRef}
               onPan={(x, y) => setView((v) => ({ ...v, x, y }))}
             />
+            )}
 
             {/* Node picker */}
             {picker && (
-              <div className="absolute inset-0 z-30 flex items-start justify-center bg-text/20 p-6" data-testid="node-picker"
+              <div className="absolute inset-0 z-30 flex items-start justify-center overflow-y-auto bg-text/20 p-3 sm:p-6" data-testid="node-picker"
                 onPointerDown={(e) => { if (e.target === e.currentTarget) setPicker(null); }}>
                 <div className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-surface shadow-popover">
                   <div className="flex items-center gap-2 border-b border-border px-4 py-3">
@@ -1527,7 +1551,7 @@ export function WorkflowBuilder() {
                       <X className="h-4 w-4" />
                     </button>
                   </div>
-                  <div className="max-h-[380px] overflow-y-auto p-2">
+                  <div className="max-h-[min(380px,52dvh)] overflow-y-auto p-2">
                     {pickerGroups.length === 0 && (
                       <p className="px-3 py-6 text-center text-[13px] text-text-muted">
                         Tidak ada node cocok dengan "{pickerQuery}".
@@ -1539,7 +1563,7 @@ export function WorkflowBuilder() {
                         {group.items.map((item) => (
                           <button key={item.kind} type="button" data-picker-kind={item.kind}
                             onClick={() => pickNode(item.kind)}
-                            className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-brand-50">
+                            className="flex min-h-[52px] w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-brand-50">
                             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-100 text-brand-800">
                               <item.icon className="h-4 w-4" />
                             </span>
@@ -1589,6 +1613,10 @@ export function WorkflowBuilder() {
               className="flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-brand-700/50 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-10">
               <Plus className="h-3.5 w-3.5" /> Tambah Node
             </button>
+            <button type="button" aria-pressed={minimapOn} onClick={() => setMinimapOn((v) => !v)}
+              className={`flex h-11 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-10 ${minimapOn ? "border-brand-700/50 bg-brand-50 text-brand-800" : "border-border bg-surface text-text hover:bg-surface-muted"}`}>
+              Minimap
+            </button>
             <button type="button" data-testid="add-sticky-note" onClick={() => addNote()}
               className="flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-warning/60 hover:bg-warning/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-10">
               <StickyNote className="h-3.5 w-3.5" /> Catatan
@@ -1600,7 +1628,7 @@ export function WorkflowBuilder() {
         </Card>
 
         {/* Inspector */}
-        <Card className="p-4">
+        <Card className="order-2 scroll-mt-20 p-4 xl:order-none"><div ref={inspectorRef} className="scroll-mt-20" />
           <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Node Inspector</p>
           {selectedNote ? (
             <div className="mt-2" data-testid="note-inspector">
@@ -1617,7 +1645,7 @@ export function WorkflowBuilder() {
                   <button key={key} type="button" title={c.label} aria-label={`Warna ${c.label}`}
                     data-note-inspector-color={key}
                     onClick={() => { pushHistory(true); updateNote(selectedNote, { color: key }, true); }}
-                    className={`h-7 w-7 cursor-pointer rounded-full border-2 ${selectedNote.color === key ? "border-text" : "border-border"}`}
+                    className={`h-11 w-11 cursor-pointer rounded-full border-2 md:h-7 md:w-7 ${selectedNote.color === key ? "border-text" : "border-border"}`}
                     style={{ backgroundColor: c.bg }}
                   />
                 ))}
@@ -1626,7 +1654,7 @@ export function WorkflowBuilder() {
                 Ukuran {Math.round(selectedNote.width)}×{Math.round(selectedNote.height)} ·
                 posisi {Math.round(selectedNote.pos_x)}, {Math.round(selectedNote.pos_y)}
               </p>
-              <Button variant="secondary" className="mt-3 h-9 text-[12px]" onClick={deleteSelected}>
+              <Button variant="secondary" className="mt-3 min-h-[44px] text-[12px] md:min-h-0 md:h-9" onClick={deleteSelected}>
                 <Trash2 className="h-3.5 w-3.5" /> Hapus Catatan
               </Button>
             </div>
@@ -1638,10 +1666,10 @@ export function WorkflowBuilder() {
                 Ctrl+D menduplikat, Delete menghapus.
               </p>
               <div className="mt-3 flex gap-2">
-                <Button variant="secondary" className="h-9 text-[12px]" onClick={duplicateSelected}>
+                <Button variant="secondary" className="min-h-[44px] text-[12px] md:min-h-0 md:h-9" onClick={duplicateSelected}>
                   <Copy className="h-3.5 w-3.5" /> Duplikat
                 </Button>
-                <Button variant="secondary" className="h-9 text-[12px]" onClick={deleteSelected}>
+                <Button variant="secondary" className="min-h-[44px] text-[12px] md:min-h-0 md:h-9" onClick={deleteSelected}>
                   <Trash2 className="h-3.5 w-3.5" /> Hapus
                 </Button>
               </div>
@@ -1683,7 +1711,7 @@ export function WorkflowBuilder() {
                   <button key={value} type="button" role="tab" aria-selected={tab === value}
                     data-inspector-tab={value}
                     onClick={() => setTab(value)}
-                    className={`cursor-pointer rounded-full py-1.5 text-[12px] font-semibold transition-colors ${tab === value ? "bg-surface text-text shadow-card" : "text-text-muted hover:text-text"}`}>
+                    className={`min-h-[44px] cursor-pointer rounded-full py-2.5 text-[12px] font-semibold transition-colors md:min-h-0 md:py-1.5 ${tab === value ? "bg-surface text-text shadow-card" : "text-text-muted hover:text-text"}`}>
                     {label}
                   </button>
                 ))}
@@ -1808,7 +1836,7 @@ export function WorkflowBuilder() {
                       onChange={(e) => setPinText(e.target.value)}
                       className="w-full rounded-md border border-border bg-surface px-3 py-2.5 font-mono text-[12px] leading-relaxed text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
                     <div className="mt-2 flex flex-wrap gap-2">
-                      <Button variant="secondary" className="h-9 text-[12px]" loading={busy === "pin-last"}
+                      <Button variant="secondary" className="min-h-[44px] text-[12px] md:min-h-0 md:h-9" loading={busy === "pin-last"}
                         testId="pin-from-last-run"
                         onClick={() => void pinAction("pin-last",
                           async () => {
@@ -1818,7 +1846,7 @@ export function WorkflowBuilder() {
                           `Output run terakhir node "${selected.name}" di-pin.`)}>
                         <Pin className="h-3.5 w-3.5" /> Pin Output Run Terakhir
                       </Button>
-                      <Button variant="secondary" className="h-9 text-[12px]" loading={busy === "pin-manual"}
+                      <Button variant="secondary" className="min-h-[44px] text-[12px] md:min-h-0 md:h-9" loading={busy === "pin-manual"}
                         testId="pin-manual"
                         onClick={() => void pinAction("pin-manual",
                           async () => {
@@ -1835,7 +1863,7 @@ export function WorkflowBuilder() {
                         Simpan Pin Manual
                       </Button>
                       {selectedPin && (
-                        <Button variant="secondary" className="h-9 text-[12px]" loading={busy === "unpin"}
+                        <Button variant="secondary" className="min-h-[44px] text-[12px] md:min-h-0 md:h-9" loading={busy === "unpin"}
                           testId="unpin"
                           onClick={() => void pinAction("unpin",
                             () => api.del<Workflow>(`/workflows/${wf.id}/pins/${selected.step_key}`),
@@ -2095,7 +2123,7 @@ function CanvasNode({
           title="Jalankan dari sini (partial execution)"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); onRunFrom(); }}
-          className="absolute -bottom-2.5 left-3 z-10 inline-flex cursor-pointer items-center gap-1 rounded-full bg-brand-700 px-2 py-0.5 text-[10px] font-bold text-white shadow-card hover:bg-brand-800">
+          className="absolute -bottom-2.5 left-3 z-10 inline-flex cursor-pointer items-center gap-1 rounded-full bg-brand-700 px-2.5 py-1.5 text-[10px] font-bold text-white shadow-card after:absolute after:-inset-y-2 after:-inset-x-1 after:content-[''] hover:bg-brand-800">
           <Play className="h-3 w-3" /> Dari sini
         </button>
       )}
@@ -2103,7 +2131,7 @@ function CanvasNode({
         <span
           data-node-input-port
           title="Port input"
-          className="absolute -left-[9px] top-1/2 h-[18px] w-[18px] -translate-y-1/2 rounded-full border-2 border-brand-700 bg-surface"
+          className="absolute -left-[9px] top-1/2 h-[18px] w-[18px] -translate-y-1/2 rounded-full border-2 border-brand-700 bg-surface after:absolute after:-inset-3 after:content-['']"
         />
       )}
       <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${warning ? "bg-warning/15 text-warning" : "bg-brand-100 text-brand-800"}`}>
@@ -2123,7 +2151,7 @@ function CanvasNode({
         <button type="button" data-node-delete aria-label={`Hapus node ${title}`} title="Hapus node (Delete)"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); onDelete(); }}
-          className="absolute -right-2 -top-2 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-danger/40 bg-surface text-danger shadow-card hover:bg-danger hover:text-white">
+          className="absolute -right-2 -top-2 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-danger/40 bg-surface text-danger shadow-card after:absolute after:-inset-3 after:content-[''] hover:bg-danger hover:text-white">
           <X className="h-3 w-3" />
         </button>
       )}
@@ -2132,7 +2160,7 @@ function CanvasNode({
         data-testid={`node-port-${nodeKey}`}
         title="Seret ke node lain untuk menyambungkan dependensi"
         onPointerDown={onPortPointerDown ?? ((e) => e.stopPropagation())}
-        className="absolute -right-[9px] top-1/2 h-[18px] w-[18px] -translate-y-1/2 cursor-crosshair rounded-full border-2 border-brand-700 bg-surface transition-colors hover:bg-brand-700"
+        className="absolute -right-[9px] top-1/2 h-[18px] w-[18px] -translate-y-1/2 cursor-crosshair rounded-full border-2 border-brand-700 bg-surface transition-colors after:absolute after:-inset-3 after:content-[''] hover:bg-brand-700"
       />
       {onAdd && (
         <button type="button" data-node-add data-testid={`node-add-${nodeKey}`}
@@ -2140,7 +2168,7 @@ function CanvasNode({
           title="Tambah node tersambung"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); onAdd(); }}
-          className={`absolute -right-9 top-1/2 z-10 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-brand-700/50 bg-surface text-brand-700 shadow-card transition-opacity hover:bg-brand-700 hover:text-white ${selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}>
+          className={`absolute -right-9 top-1/2 z-10 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-brand-700/50 bg-surface text-brand-700 shadow-card transition-opacity after:absolute after:-inset-2.5 after:content-[''] hover:bg-brand-700 hover:text-white [@media(hover:none)]:opacity-100 ${selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}>
           <Plus className="h-3.5 w-3.5" />
         </button>
       )}

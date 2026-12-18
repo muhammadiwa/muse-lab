@@ -343,7 +343,7 @@ export function ExpressionEditor({
                 applySuggestion(suggestion);
               }}
               onMouseEnter={() => setHighlight(i)}
-              className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left ${
+              className={`flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left ${
                 i === highlight ? "bg-brand-50" : "bg-surface"
               }`}
             >

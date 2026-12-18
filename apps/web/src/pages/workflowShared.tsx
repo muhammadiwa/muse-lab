@@ -290,7 +290,7 @@ export async function validateWorkflow(id: string): Promise<ValidateResult> {
 }
 
 const inputCls =
-  "h-10 w-full rounded-md border border-border bg-surface px-3 text-[13px] text-text placeholder:text-text-muted/70 focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20";
+  "h-11 w-full rounded-md border border-border bg-surface px-3 text-[13px] text-text placeholder:text-text-muted/70 focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20 md:h-10";
 const labelCls = "mb-0.5 block text-[12px] font-semibold text-text-muted";
 
 // TriggerEditor configures manual/schedule/webhook for one workflow.
@@ -401,7 +401,7 @@ export function TriggerEditor({
             </select>
           </div>
           {kind === "daily" ? (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid gap-2 min-[560px]:grid-cols-2">
               <div>
                 <label htmlFor={`trigger-time-${workflow.id}`} className={labelCls}>Jam (HH:MM)</label>
                 <input
@@ -477,7 +477,7 @@ export function TriggerEditor({
                 <button
                   type="button"
                   aria-label="Salin secret webhook"
-                  className="shrink-0 cursor-pointer rounded-md border border-border bg-surface p-1.5 text-text-muted hover:text-text"
+                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:text-text md:h-auto md:w-auto md:p-1.5"
                   onClick={() => {
                     void navigator.clipboard?.writeText(secret);
                     setCopied(true);
@@ -544,7 +544,7 @@ export function TriggerEditor({
                 <button
                   type="button"
                   aria-label="Salin secret GitHub"
-                  className="shrink-0 cursor-pointer rounded-md border border-border bg-surface p-1.5 text-text-muted hover:text-text"
+                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface text-text-muted hover:text-text md:h-auto md:w-auto md:p-1.5"
                   onClick={() => {
                     void navigator.clipboard?.writeText(secret);
                     setCopied(true);
@@ -560,12 +560,12 @@ export function TriggerEditor({
 
       {error && <p className="rounded-md border border-danger/30 bg-danger/5 px-2.5 py-2 text-[12px] text-danger">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        <Button loading={busy} onClick={() => void save(false)} className="h-10 flex-1 text-[13px]">
+        <Button loading={busy} onClick={() => void save(false)} className="min-h-[44px] flex-1 text-[13px] md:min-h-0 md:h-10">
           Simpan Trigger
         </Button>
         {((type === "webhook" && workflow.trigger?.webhook_secret_hint) ||
           (type === "github" && workflow.trigger?.github_secret_hint)) && (
-          <Button variant="secondary" loading={busy} onClick={() => void save(true)} className="h-10 text-[13px]">
+          <Button variant="secondary" loading={busy} onClick={() => void save(true)} className="min-h-[44px] text-[13px] md:min-h-0 md:h-10">
             Rotasi Secret
           </Button>
         )}
@@ -766,7 +766,7 @@ function MappingEditor({
                 type="button"
                 aria-label={`Hapus field ${row.key || i + 1}`}
                 onClick={() => emit(rows.filter((_, j) => j !== i))}
-                className="cursor-pointer rounded-md p-1.5 text-text-muted hover:bg-danger/5 hover:text-danger"
+                className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted hover:bg-danger/5 hover:text-danger md:h-auto md:w-auto md:p-1.5"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -785,7 +785,7 @@ function MappingEditor({
         <button
           type="button"
           onClick={() => emit([...rows, { key: `field_${rows.length + 1}`, text: "" }])}
-          className="flex cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-border px-3 py-2 text-[12px] font-semibold text-text-muted hover:border-brand-700/50 hover:text-brand-700"
+          className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-border px-3 py-2 text-[12px] font-semibold text-text-muted hover:border-brand-700/50 hover:text-brand-700 md:min-h-0"
         >
           <Plus className="h-3.5 w-3.5" /> Tambah Field
         </button>
@@ -961,7 +961,7 @@ export function StepPropertiesFields({
               Node kondisi harus bergantung (langsung/tidak langsung) pada step sumber.
             </p>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid gap-2 min-[560px]:grid-cols-2">
             <div>
               <label htmlFor={`${idPrefix}-cond-op`} className={labelCls}>Operator</label>
               <select
@@ -992,7 +992,7 @@ export function StepPropertiesFields({
               />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid gap-2 min-[560px]:grid-cols-2">
             <div>
               <label htmlFor={`${idPrefix}-loop-target`} className={labelCls}>QA Loop: Ulangi Step</label>
               <select
@@ -1028,7 +1028,7 @@ export function StepPropertiesFields({
         </>
       )}
       {conditions.length > 0 && draft.kind !== "condition" && (
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid gap-2 min-[560px]:grid-cols-2">
           <div>
             <label htmlFor={`${idPrefix}-branch-of`} className={labelCls}>Cabang dari Kondisi</label>
             <select
@@ -1061,7 +1061,7 @@ export function StepPropertiesFields({
           </div>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid gap-2 min-[560px]:grid-cols-2">
         <div>
           <label htmlFor={`${idPrefix}-timeout`} className={labelCls}>Timeout (detik)</label>
           <input

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Archive, ArrowDown, Blocks, Bot, CheckCircle2, GitBranch, Network, Play, Plus,
-  Search, Send, ShieldCheck, Trash2, Workflow as WorkflowIcon, Zap,
+  Search, Send, ShieldCheck, Trash2, Workflow as WorkflowIcon, X, Zap,
 } from "lucide-react";
 import { api, type Agent, type Workflow, type WorkflowRun, startWorkflowRun } from "../lib/api";
 import { useSession } from "../lib/session";
@@ -86,6 +86,11 @@ export function Workflows() {
   const [page, setPage] = useState(1);
   const [notice, setNotice] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Panel builder tertutup default di mobile agar daftar tidak memaksa
+  // halaman sangat panjang; dibuka lewat tombol "Panel" di kartu.
+  const [panelOpen, setPanelOpen] = useState(
+    () => typeof window !== "undefined" && window.innerWidth >= 768,
+  );
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Workflow | null>(null);
@@ -328,7 +333,7 @@ export function Workflows() {
               <Card className="p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <Link to={`/workflows/${wf.id}`} className="block truncate text-[15px] font-bold text-text">{wf.name}</Link>
+                    <Link to={`/workflows/${wf.id}`} className="flex min-h-[44px] items-center truncate text-[15px] font-bold text-text">{wf.name}</Link>
                     <p className="truncate text-[12px] text-text-muted">{wf.slug} · {wf.steps.length} step · {wf.run_count} run</p>
                   </div>
                   <WorkflowStatusPill workflow={wf} />
@@ -339,7 +344,7 @@ export function Workflows() {
                   <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Run terakhir</dt><dd className="font-semibold text-text">{fmtRelative(wf.last_run_at)}</dd></div>
                   <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Success rate</dt><dd className="font-semibold text-text">{wf.success_rate_percent === undefined ? "—" : `${wf.success_rate_percent.toFixed(1).replace(".", ",")}%`}</dd></div>
                 </dl>
-                <div className="mt-3 flex gap-2">
+                <div className="mt-3 flex flex-wrap gap-2">
                   <Link
                     to={`/workflows/${wf.id}/builder`}
                     className="flex min-h-[44px] flex-1 items-center justify-center rounded-md bg-brand-100 px-3 text-[13px] font-semibold text-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
@@ -352,6 +357,17 @@ export function Workflows() {
                   >
                     Detail
                   </Link>
+                  <button
+                    type="button"
+                    aria-expanded={panelOpen && selectedId === wf.id}
+                    onClick={() => {
+                      if (panelOpen && selectedId === wf.id) setPanelOpen(false);
+                      else { setSelectedId(wf.id); setPanelOpen(true); }
+                    }}
+                    className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-md border border-border px-3 text-[13px] font-semibold text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                  >
+                    Panel
+                  </button>
                   {wf.status === "published" && (
                     <button
                       type="button"
@@ -380,7 +396,7 @@ export function Workflows() {
             <tbody>
               {pageItems.map((wf) => (
                 <tr key={wf.id}
-                  onClick={() => setSelectedId(wf.id)}
+                  onClick={() => { setSelectedId(wf.id); setPanelOpen(true); }}
                   className={`cursor-pointer border-b border-border last:border-0 hover:bg-surface-muted/50 ${selectedId === wf.id ? "bg-brand-50/70" : ""}`}>
                   <td className="max-w-[200px] px-4 py-3 xl:max-w-[240px]">
                     <Link to={`/workflows/${wf.id}`} onClick={(e) => e.stopPropagation()}
@@ -453,13 +469,14 @@ export function Workflows() {
         </div>
       )}
 
-      {selected && (
+      {selected && panelOpen && (
         <EmbeddedBuilder
           key={selected.id}
           workflow={selected}
           agents={agents}
           onChanged={(msg) => { setNotice(msg); void load(); }}
           onError={setError}
+          onClose={() => setPanelOpen(false)}
         />
       )}
 
@@ -491,7 +508,7 @@ export function Workflows() {
                 <Input id={`wf-step-name-${i}`} label="Nama step" required value={s.name}
                   onChange={(v) => setSteps(steps.map((x, j) => j === i ? { ...x, name: v, step_key: x.step_key || slugify(v) } : x))}
                   placeholder="mis. Riset" />
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid gap-2 min-[480px]:grid-cols-2">
                   <Input id={`wf-step-key-${i}`} label="Key" required value={s.step_key}
                     onChange={(v) => setSteps(steps.map((x, j) => j === i ? { ...x, step_key: v } : x))}
                     placeholder="riset" />
@@ -578,11 +595,13 @@ function EmbeddedBuilder({
   agents,
   onChanged,
   onError,
+  onClose,
 }: {
   workflow: Workflow;
   agents: Agent[];
   onChanged: (msg: string) => void;
   onError: (msg: string) => void;
+  onClose: () => void;
 }) {
   const navigate = useNavigate();
   const [drafts, setDrafts] = useState<StepDraft[]>(() => workflowToDrafts(workflow));
@@ -704,20 +723,24 @@ function EmbeddedBuilder({
             </span>
           )}
           {dirty && <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-semibold text-warning">Belum disimpan</span>}
-          <Link to={`/workflows/${workflow.id}/builder`} className="text-[12px] font-semibold text-brand-700 hover:underline">
+          <Link to={`/workflows/${workflow.id}/builder`} className="flex min-h-[44px] items-center px-1 text-[12px] font-semibold text-brand-700 hover:underline md:min-h-0">
             Buka Visual Builder
           </Link>
         </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" loading={busy === "validate"} onClick={() => void doValidate()} className="h-10 text-[13px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" loading={busy === "validate"} onClick={() => void doValidate()} className="min-h-[44px] text-[13px] md:min-h-0 md:h-10">
             Validate
           </Button>
-          <Button variant="secondary" loading={busy === "test"} onClick={() => void doTestRun()} className="h-10 text-[13px]">
+          <Button variant="secondary" loading={busy === "test"} onClick={() => void doTestRun()} className="min-h-[44px] text-[13px] md:min-h-0 md:h-10">
             <Play className="h-3.5 w-3.5" /> Test Run
           </Button>
-          <Button loading={busy === "publish"} onClick={() => void doPublish()} className="h-10 text-[13px]">
+          <Button loading={busy === "publish"} onClick={() => void doPublish()} className="min-h-[44px] text-[13px] md:min-h-0 md:h-10">
             Publish
           </Button>
+          <button type="button" onClick={onClose} aria-label="Tutup panel builder" title="Tutup panel"
+            className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-9 md:w-9">
+            <X className="h-4 w-4" />
+          </button>
         </div>
       </div>
 
@@ -859,7 +882,7 @@ function EmbeddedBuilder({
           Execution Logs{latestRun ? ` (Run #${latestRun.id.slice(0, 8)})` : ""}
         </p>
         {latestRun ? (
-          <p className="mt-1 font-mono text-[12px] leading-relaxed text-text">
+          <p className="mt-1 break-words font-mono text-[12px] leading-relaxed text-text">
             [{fmtDateTime(latestRun.created_at)}] Trigger {latestRun.trigger_source}
             {latestRun.steps.map((st) => (
               <span key={st.id}>
