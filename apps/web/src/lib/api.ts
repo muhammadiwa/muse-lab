@@ -664,10 +664,28 @@ export interface WorkflowStep {
   step_key: string;
   position: number;
   name: string;
-  agent_id: string;
+  kind: string; // agent | approval
+  agent_id?: string;
   agent_name?: string;
+  account_label?: string;
   prompt_template: string;
   depends_on: string[];
+  timeout_seconds: number;
+  max_retry: number;
+  on_error: string; // stop | continue
+  output_artifact?: string;
+}
+
+export interface WorkflowTrigger {
+  type: string; // manual | schedule | webhook
+  schedule_kind?: string; // daily | interval
+  schedule_time?: string;
+  schedule_interval_minutes?: number;
+  schedule_timezone: string;
+  next_run_at?: string;
+  last_triggered_at?: string;
+  webhook_secret_hint?: string;
+  webhook_path?: string;
 }
 
 export interface Workflow {
@@ -676,11 +694,28 @@ export interface Workflow {
   name: string;
   description?: string;
   status: string; // draft | published | archived
+  version: number;
   steps: WorkflowStep[];
   run_count: number;
+  runs_succeeded: number;
+  runs_failed: number;
+  success_rate_percent?: number;
   last_run_at?: string;
+  last_run_status?: string;
+  trigger: WorkflowTrigger;
   created_at: string;
   updated_at: string;
+}
+
+export interface WorkflowToolCall {
+  id: string;
+  tool_name: string;
+  status: string;
+  duration_ms?: number;
+  error_code?: string;
+  input?: Record<string, unknown>;
+  created_at: string;
+  finished_at?: string;
 }
 
 export interface WorkflowRunStep {
@@ -688,17 +723,28 @@ export interface WorkflowRunStep {
   step_key: string;
   position: number;
   name: string;
-  agent_id: string;
+  kind: string;
+  agent_id?: string;
   agent_name?: string;
+  account_label?: string;
   prompt_template: string;
   depends_on: string[];
+  timeout_seconds: number;
+  max_retry: number;
+  on_error: string;
+  output_artifact?: string;
   status: string; // pending | running | succeeded | failed | skipped | cancelled
+  attempt: number;
+  approval_id?: string;
   task_id?: string;
   task_run_id?: string;
   result_summary?: string;
   error_code?: string;
   started_at?: string;
   finished_at?: string;
+  duration_ms?: number;
+  tokens?: number;
+  tool_calls: WorkflowToolCall[];
 }
 
 export interface WorkflowRun {
@@ -706,6 +752,7 @@ export interface WorkflowRun {
   workflow_id: string;
   workflow_name?: string;
   status: string; // queued | running | succeeded | failed | cancelled
+  trigger_source: string; // manual | schedule | webhook | test
   input: Record<string, unknown>;
   error_code?: string;
   retry_of_id?: string;
@@ -714,6 +761,14 @@ export interface WorkflowRun {
   finished_at?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface WorkflowRevision {
+  id: string;
+  version: number;
+  name: string;
+  step_count: number;
+  created_at: string;
 }
 
 export interface AnalyticsSummary {

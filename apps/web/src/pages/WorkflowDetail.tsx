@@ -4,6 +4,7 @@ import { ArrowLeft, Play, RotateCcw, Send, Square } from "lucide-react";
 import { api, type Workflow, type WorkflowRun } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, HeroBand, Modal, StatusPill } from "../components/ui";
+import { WorkflowStatusPill, fmtRelative, triggerLabel } from "./workflowShared";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 
@@ -96,10 +97,13 @@ export function WorkflowDetail() {
       </Link>
       <HeroBand
         title={wf.name}
-        description={wf.description ?? `Slug ${wf.slug} · ${wf.steps.length} step · ${wf.run_count} run`}
+        description={`${wf.description ?? `Slug ${wf.slug}`} · ${wf.steps.length} step · ${wf.run_count} run · Trigger ${triggerLabel(wf)} · v${wf.version}`}
         actions={
           <div className="flex items-center gap-2">
-            <StatusPill status={wf.status} />
+            <WorkflowStatusPill workflow={wf} />
+            <Link to={`/workflows/${wf.id}/builder`}>
+              <Button variant="secondary">Visual Builder</Button>
+            </Link>
             {wf.status === "draft" && (
               <Button variant="secondary" loading={busy} onClick={() => void act(() => api.post(`/workflows/${wf.id}/publish`, {}))}>
                 <Send className="h-4 w-4" /> Publish
@@ -129,6 +133,11 @@ export function WorkflowDetail() {
                   {s.depends_on.length > 0 && (
                     <span className="text-[11px] text-text-muted">setelah {s.depends_on.join(", ")}</span>
                   )}
+                  <span className="text-[11px] text-text-muted">
+                    {s.kind === "approval" ? "approval gate" : `timeout ${s.timeout_seconds || "—"}s · retry ${s.max_retry} · on-error ${s.on_error}`}
+                    {s.output_artifact ? ` · ${s.output_artifact}` : ""}
+                    {s.account_label ? ` · akun ${s.account_label}` : ""}
+                  </span>
                 </div>
                 <p className="mt-1.5 whitespace-pre-wrap text-[13px] text-text-muted">{s.prompt_template}</p>
               </li>
@@ -145,19 +154,27 @@ export function WorkflowDetail() {
           ) : (
             <div className="space-y-2">
               {runs.map((r) => (
-                <button key={r.id} type="button"
-                  onClick={() => { setSelected(r); selectedId.current = r.id; }}
-                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border p-3 text-left transition-colors ${selected?.id === r.id ? "border-brand-700 bg-brand-50" : "border-border hover:bg-surface-muted/60"}`}>
-                  <span>
-                    <span className="block text-[13px] font-semibold text-text">{fmtDate(r.created_at)}</span>
+                <div key={r.id}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg border p-3 transition-colors ${selected?.id === r.id ? "border-brand-700 bg-brand-50" : "border-border hover:bg-surface-muted/60"}`}>
+                  <button type="button"
+                    onClick={() => { setSelected(r); selectedId.current = r.id; }}
+                    className="min-w-0 flex-1 cursor-pointer text-left">
+                    <span className="block text-[13px] font-semibold text-text">
+                      {fmtDate(r.created_at)} <span className="font-normal text-text-muted">({fmtRelative(r.created_at)})</span>
+                    </span>
                     <span className="block text-[11px] text-text-muted">
                       {r.steps.filter((s) => s.status === "succeeded").length}/{r.steps.length} step sukses
+                      {" · trigger "}{r.trigger_source}
                       {r.retry_of_id ? " · retry" : ""}
                       {r.error_code ? ` · ${r.error_code}` : ""}
                     </span>
-                  </span>
+                  </button>
                   <StatusPill status={r.status} />
-                </button>
+                  <Link to={`/workflows/${wf.id}/runs/${r.id}`}
+                    className="shrink-0 text-[12px] font-semibold text-brand-700 hover:underline">
+                    Execution
+                  </Link>
+                </div>
               ))}
             </div>
           )}

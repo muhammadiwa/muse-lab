@@ -20,6 +20,8 @@ import { Approvals } from "./pages/Approvals";
 import { Audit } from "./pages/Audit";
 import { Workflows } from "./pages/Workflows";
 import { WorkflowDetail } from "./pages/WorkflowDetail";
+import { WorkflowBuilder } from "./pages/WorkflowBuilder";
+import { WorkflowRunDetail } from "./pages/WorkflowRunDetail";
 import { Analytics } from "./pages/Analytics";
 import { Notifications } from "./pages/Notifications";
 import { Backup } from "./pages/Backup";
@@ -51,6 +53,8 @@ function ProtectedArea() {
         <Route path="/rooms/:roomId" element={<RoomDetail />} />
         <Route path="/workflows" element={<Workflows />} />
         <Route path="/workflows/:workflowId" element={<WorkflowDetail />} />
+        <Route path="/workflows/:workflowId/builder" element={<WorkflowBuilder />} />
+        <Route path="/workflows/:workflowId/runs/:runId" element={<WorkflowRunDetail />} />
         <Route path="/mcp" element={<McpManagement />} />
         <Route path="/mcp/new" element={<McpServerForm />} />
         <Route path="/mcp/:serverId" element={<McpDetail />} />
