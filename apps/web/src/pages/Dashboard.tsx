@@ -4,7 +4,7 @@ import {
   Users, UserRound, Layers, Share2, Play, MessagesSquare, Settings, MoreHorizontal,
   Network, CalendarDays, ArrowRight, Workflow, Boxes, Code2, CloudUpload, Zap, BarChart3, ShieldCheck,
 } from "lucide-react";
-import { api, resolveAgentRoomId, type ActivityItem, type DashboardSummary, type PaginationMeta } from "../lib/api";
+import { api, resolveAgentRoomId, type ActivityItem, type AnalyticsSummary, type DashboardSummary, type GatewayOverview, type PaginationMeta, type Workflow as WorkflowDef } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Card, HeroBand, StatusPill } from "../components/ui";
 
@@ -27,19 +27,22 @@ function activityTitle(a: ActivityItem): string {
   return a.action.replace(/[._]/g, " ").toLowerCase();
 }
 
-// Sparkline paths lifted from the Stitch design (green / amber / purple).
-const SPARK = {
-  green: { stroke: "#078443", d: "M2 25C15 20 26 19 36 14C46 9 56 12 66 6C72 3 75 4 78 2" },
-  amber: { stroke: "#E8890C", d: "M2 25C15 21 26 20 36 15C46 10 56 13 66 7C72 4 75 5 78 3" },
-  purple: { stroke: "#7C3AED", d: "M2 24C18 24 25 19 38 16C50 13 58 8 68 9C73 9 76 5 78 3" },
-};
-
-function Sparkline({ variant }: { variant: keyof typeof SPARK }) {
-  const s = SPARK[variant];
+// Sparkline derived from the real daily run series (analytics). Rendered
+// only when there is at least one run in the window; otherwise the KPI
+// shows no trend graphic at all instead of a decorative fake path.
+function DailySparkline({ values }: { values: number[] }) {
+  const max = Math.max(...values, 0);
+  if (values.length < 2 || max === 0) return null;
+  const w = 80, h = 28, pad = 2;
+  const pts = values.map((v, i) => [
+    pad + (i * (w - pad * 2)) / (values.length - 1),
+    h - pad - (v / max) * (h - pad * 2),
+  ] as const);
+  const line = pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
   return (
-    <svg className="h-7 w-20 shrink-0" viewBox="0 0 80 28" fill="none" aria-hidden="true">
-      <path d={`${s.d}V28H2V25Z`} fill={s.stroke} fillOpacity="0.14" />
-      <path d={s.d} stroke={s.stroke} strokeWidth="2" strokeLinecap="round" />
+    <svg className="h-7 w-20 shrink-0" viewBox={`0 0 ${w} ${h}`} fill="none" aria-hidden="true">
+      <path d={`${line}L${w - pad} ${h}L${pad} ${h}Z`} fill="#078443" fillOpacity="0.14" />
+      <path d={line} stroke="#078443" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -77,7 +80,7 @@ function FlowLineRight() {
   );
 }
 
-function GatewayNode({ icon: Icon, label, count, onClick }: { icon: typeof Users; label: string; count: number; onClick?: () => void }) {
+function GatewayNode({ icon: Icon, label, count, onClick }: { icon: typeof Users; label: string; count: number | string; onClick?: () => void }) {
   return (
     <button
       type="button"
@@ -101,6 +104,9 @@ export function Dashboard() {
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [mcpTotal, setMcpTotal] = useState(0);
   const [mcpConnected, setMcpConnected] = useState(0);
+  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [gateway, setGateway] = useState<GatewayOverview | null>(null);
+  const [webhookTriggers, setWebhookTriggers] = useState<number | null>(null);
   const [error, setError] = useState("");
   const navigate = useNavigate();
 
@@ -119,16 +125,31 @@ export function Dashboard() {
         setMcpConnected(connected);
       })
       .catch(() => {});
+    api.get<AnalyticsSummary>("/analytics/summary?days=7").then(setAnalytics).catch(() => {});
+    api.get<GatewayOverview>("/gateway/overview").then(setGateway).catch(() => {});
+    api.get<{ workflows: WorkflowDef[] }>("/workflows?per_page=100")
+      .then((r) => setWebhookTriggers(r.workflows.filter((w) => w.trigger?.type === "webhook" || w.trigger?.type === "github").length))
+      .catch(() => {});
   }, [workspace]);
 
   const quotaByLabel = new Map((data?.accounts ?? []).map((a) => [a.label, a.quota?.percent_used ?? 0]));
 
+  const dailyRuns = (analytics?.runs.daily ?? []).map((d) => d.succeeded + d.failed + d.other);
+  const wfRuns7d = analytics
+    ? Object.values(analytics.workflows.runs_by_status).reduce((a, b) => a + b, 0)
+    : null;
+  const wfSucceeded = analytics?.workflows.runs_by_status["succeeded"] ?? 0;
+  const wfFailed = analytics?.workflows.runs_by_status["failed"] ?? 0;
+  const wfSuccessRate = analytics && wfSucceeded + wfFailed > 0
+    ? `${Math.round((wfSucceeded / (wfSucceeded + wfFailed)) * 100)}%`
+    : "—";
+
   const kpis = data
     ? [
-        { icon: Users, chip: "bg-brand-100 text-brand-800", value: String(data.counts.active_agents), label: "Agent Aktif", trend: `dari ${data.counts.total_agents} agent`, trendColor: "text-brand-800", spark: "green" as const },
-        { icon: UserRound, chip: "bg-warning/15 text-warning", value: String(data.counts.connected_accounts), label: "Akun Muse", trend: `${data.counts.healthy_accounts} sehat`, trendColor: "text-warning", spark: "amber" as const },
-        { icon: Layers, chip: "bg-brand-100 text-brand-800", value: "—", label: "Total Task", trend: "mulai M2", trendColor: "text-brand-800", spark: "green" as const },
-        { icon: Share2, chip: "bg-[#EDE9FE] text-[#7C3AED]", value: "—", label: "Agent Room", trend: "mulai M2", trendColor: "text-[#7C3AED]", spark: "purple" as const },
+        { icon: Users, chip: "bg-brand-100 text-brand-800", value: String(data.counts.active_agents), label: "Agent Aktif", trend: `dari ${data.counts.total_agents} agent`, trendColor: "text-brand-800", spark: null as number[] | null },
+        { icon: UserRound, chip: "bg-warning/15 text-warning", value: String(data.counts.connected_accounts), label: "Akun Muse", trend: `${data.counts.healthy_accounts} sehat`, trendColor: "text-warning", spark: null as number[] | null },
+        { icon: Layers, chip: "bg-brand-100 text-brand-800", value: analytics ? String(analytics.runs.tasks_total) : "—", label: "Total Task (7 hari)", trend: analytics ? `${analytics.runs.total} run · sukses ${analytics.runs.success_rate_percent != null ? `${Math.round(analytics.runs.success_rate_percent)}%` : "—"}` : "memuat…", trendColor: "text-brand-800", spark: dailyRuns as number[] | null },
+        { icon: Share2, chip: "bg-[#EDE9FE] text-[#7C3AED]", value: analytics ? String(analytics.rooms.total) : "—", label: "Agent Room", trend: analytics ? `${analytics.rooms.messages} pesan (7 hari)` : "memuat…", trendColor: "text-[#7C3AED]", spark: null as number[] | null },
       ]
     : [];
 
@@ -169,7 +190,7 @@ export function Dashboard() {
                   <span className={`flex items-center gap-1 text-[11px] font-semibold ${k.trendColor}`}>
                     <ArrowRight className="h-3 w-3 -rotate-45" /> {k.trend}
                   </span>
-                  <Sparkline variant={k.spark} />
+                  {k.spark && <DailySparkline values={k.spark} />}
                 </div>
               </Card>
             ))}
@@ -232,10 +253,10 @@ export function Dashboard() {
                         </div>
                       </div>
                       <div className="grid grid-cols-4 gap-1.5">
-                        <button type="button" title="Run task (M2)" disabled className="flex h-9 cursor-not-allowed items-center justify-center rounded-lg bg-brand-100 text-brand-700 opacity-70"><Play className="h-4 w-4" /></button>
+                        <button type="button" title="Buat task untuk agent ini" onClick={() => navigate("/tasks")} className="flex h-9 cursor-pointer items-center justify-center rounded-lg bg-brand-100 text-brand-700 hover:bg-brand-100/70"><Play className="h-4 w-4" /></button>
                         <button type="button" title="Buka room agent ini" onClick={() => { void (async () => { try { navigate(`/rooms/${await resolveAgentRoomId(p.id, p.name)}`); } catch { navigate("/rooms"); } })(); }} className="flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted hover:bg-surface-muted"><MessagesSquare className="h-4 w-4" /></button>
-                        <button type="button" title="Kelola" onClick={() => navigate("/agents")} className="flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted hover:bg-surface-muted"><Settings className="h-4 w-4" /></button>
-                        <button type="button" title="Lainnya (M2)" disabled className="flex h-9 cursor-not-allowed items-center justify-center rounded-lg border border-border bg-surface text-text-muted opacity-70"><MoreHorizontal className="h-4 w-4" /></button>
+                        <button type="button" title="Kelola" onClick={() => navigate(`/agents/${p.id}`)} className="flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted hover:bg-surface-muted"><Settings className="h-4 w-4" /></button>
+                        <button type="button" title="Detail agent" onClick={() => navigate(`/agents/${p.id}`)} className="flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted hover:bg-surface-muted"><MoreHorizontal className="h-4 w-4" /></button>
                       </div>
                     </Card>
                   );
@@ -265,7 +286,7 @@ export function Dashboard() {
                 <div className="flex min-w-0 flex-col gap-2">
                   <GatewayNode icon={Users} label="Agents" count={data.counts.total_agents} onClick={() => navigate("/agents")} />
                   <GatewayNode icon={Boxes} label="MCP Server" count={mcpTotal} onClick={() => navigate("/mcp")} />
-                  <GatewayNode icon={Workflow} label="Workflow" count={0} onClick={() => navigate("/workflows")} />
+                  <GatewayNode icon={Workflow} label="Workflow" count={analytics?.workflows.total ?? "—"} onClick={() => navigate("/workflows")} />
                 </div>
 
                 <div className="flex shrink-0 items-center gap-0">
@@ -289,7 +310,7 @@ export function Dashboard() {
                 <div className="flex min-w-0 flex-col gap-2">
                   <GatewayNode icon={CloudUpload} label="Integrasi Eksternal" count={mcpConnected} onClick={() => navigate("/mcp")} />
                   <GatewayNode icon={Layers} label="Akun Muse" count={data.counts.connected_accounts} onClick={() => navigate("/accounts")} />
-                  <GatewayNode icon={Code2} label="API & Webhook" count={0} onClick={() => navigate("/gateway")} />
+                  <GatewayNode icon={Code2} label="Webhook Trigger" count={webhookTriggers ?? "—"} onClick={() => navigate("/workflows")} />
                 </div>
               </div>
 
@@ -297,26 +318,26 @@ export function Dashboard() {
                 <div className="flex items-center gap-2">
                   <Zap className="h-4 w-4 shrink-0 text-brand-800" />
                   <span className="flex min-w-0 flex-col">
-                    <span className="text-[11px] text-text-muted">Latency</span>
-                    <span className="whitespace-nowrap text-[13px] font-semibold tabular-nums text-text">—</span>
+                    <span className="text-[11px] text-text-muted">Latency MCP (24 jam)</span>
+                    <span className="whitespace-nowrap text-[13px] font-semibold tabular-nums text-text">{gateway?.avg_latency_ms != null ? `${Math.round(gateway.avg_latency_ms)} ms` : "—"}</span>
                   </span>
                 </div>
                 <div className="flex items-center gap-2 sm:pl-3">
                   <BarChart3 className="h-4 w-4 shrink-0 text-brand-800" />
                   <span className="flex min-w-0 flex-col">
-                    <span className="text-[11px] text-text-muted">Throughput</span>
-                    <span className="whitespace-nowrap text-[13px] font-semibold tabular-nums text-text">—</span>
+                    <span className="text-[11px] text-text-muted">Invokasi MCP (24 jam)</span>
+                    <span className="whitespace-nowrap text-[13px] font-semibold tabular-nums text-text">{gateway ? gateway.invocations_24h : "—"}</span>
                   </span>
                 </div>
                 <div className="flex items-center gap-2 sm:pl-3">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-brand-800" />
                   <span className="flex min-w-0 flex-col">
-                    <span className="text-[11px] text-text-muted">Uptime</span>
-                    <span className="text-[13px] font-semibold tabular-nums text-text">—</span>
+                    <span className="text-[11px] text-text-muted">Error Rate MCP</span>
+                    <span className="text-[13px] font-semibold tabular-nums text-text">{gateway?.error_rate_percent != null ? `${gateway.error_rate_percent.toFixed(1)}%` : "—"}</span>
                   </span>
                 </div>
               </div>
-              <p className="text-[11px] text-text-muted">Metrik real-time aktif mulai M6.</p>
+              <p className="text-[11px] text-text-muted">Angka dari gateway overview & analytics 7 hari; “—” berarti belum ada data terukur.</p>
             </Card>
 
             {/* Activity timeline */}
@@ -362,7 +383,9 @@ export function Dashboard() {
                   <button type="button" onClick={() => navigate("/rooms")} className="cursor-pointer text-[12px] font-semibold text-brand-800 hover:underline">Lihat Semua</button>
                 </div>
                 <p className="rounded-lg bg-surface-muted p-3 text-[12px] text-text-muted">
-                  Buka Agent Room untuk kolaborasi antar-agent dalam satu ruang.
+                  {analytics
+                    ? `${analytics.rooms.total} room · ${analytics.rooms.messages} pesan dalam 7 hari terakhir.`
+                    : "Buka Agent Room untuk kolaborasi antar-agent dalam satu ruang."}
                 </p>
               </Card>
 
@@ -377,21 +400,21 @@ export function Dashboard() {
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="rounded-lg bg-surface-muted p-3">
                     <Play className="mx-auto h-4 w-4 text-brand-700" />
-                    <p className="mt-1 text-lg font-extrabold text-text">0</p>
+                    <p className="mt-1 text-lg font-extrabold text-text">{analytics ? analytics.workflows.published : "—"}</p>
                     <p className="text-[10px] leading-tight text-text-muted">Workflow Aktif</p>
                   </div>
                   <div className="rounded-lg bg-surface-muted p-3">
                     <ShieldCheck className="mx-auto h-4 w-4 text-brand-700" />
-                    <p className="mt-1 text-lg font-extrabold text-text">0</p>
+                    <p className="mt-1 text-lg font-extrabold text-text">{wfRuns7d ?? "—"}</p>
                     <p className="text-[10px] leading-tight text-text-muted">Eksekusi (7 hari)</p>
                   </div>
                   <div className="rounded-lg bg-surface-muted p-3">
                     <Workflow className="mx-auto h-4 w-4 text-brand-700" />
-                    <p className="mt-1 text-lg font-extrabold text-text">—</p>
+                    <p className="mt-1 text-lg font-extrabold text-text">{wfSuccessRate}</p>
                     <p className="text-[10px] leading-tight text-text-muted">Tingkat Sukses</p>
                   </div>
                 </div>
-                <p className="text-[11px] text-text-muted">Workflow engine tiba di M6.</p>
+                <p className="text-[11px] text-text-muted">{analytics ? `${analytics.workflows.total} workflow total · ${analytics.workflows.published} published.` : "Memuat data workflow…"}</p>
               </Card>
             </div>
           </section>
