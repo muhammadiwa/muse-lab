@@ -8,7 +8,7 @@ Build vertical slices: tiap milestone menghasilkan alur end-to-end yang dapat di
 
 > **Status per 18 Desember 2026:** M0–M6 pada dasarnya selesai untuk cakupan yang benar-benar
 > dibangun; M7 hardening selesai tanpa RBAC (single-user); mobile/responsif selesai.
-> M8 di bawah adalah plan yang disetujui pemilik, **belum diimplementasikan**.
+> M8-A dan M8-B selesai 18 Desember 2026; M8-C/D masih direncanakan.
 > Detail batasan dan permukaan yang belum utuh ada di `docs/PROJECT_CONTEXT.md`.
 
 ### M0 — Foundation ✅ (pada dasarnya selesai)
@@ -99,11 +99,11 @@ tidak dibangun dan bukan blocker.
 **Exit:** production readiness checklist complete untuk single-user
 self-host, dengan batas verifikasi Docker/TLS nyata di atas.
 
-### M8 — Adopsi REA 1–4 📋 (direncanakan, belum diimplementasikan)
+### M8 — Adopsi REA 1–4 🚧 (A+B selesai 18 Desember 2026, C+D direncanakan)
 Plan lengkap: `docs/PLAN_ADOPSI_REA_1_4.md`. Keputusan pemilik 18 Des 2026:
 empat fitur adopsi dari aplikasi sumber REA ini perlu dibangun, berurutan:
-- M8-A Pencarian isi percakapan + ekspor Markdown (room/task/workflow).
-- M8-B Health-check akun berkala + cooldown/failover tengah run.
+- M8-A ✅ Pencarian isi percakapan + ekspor Markdown (room/task/workflow), migrasi 0035.
+- M8-B ✅ Health-check akun berkala + cooldown/failover tengah run, migrasi 0036, ADR-010.
 - M8-C Proxy/egress per akun fail-closed (HTTP CONNECT/SOCKS5, tanpa pool).
 - M8-D Profil browser persisten + login manusia (screencast), menggantikan
   tempel cookie sebagai jalur utama; eksekusi tetap jalur Noise yang ada,

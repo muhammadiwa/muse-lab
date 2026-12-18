@@ -32,6 +32,11 @@ function cooldownLabel(a: Account): string {
   return mins < 60 ? `cooldown ${mins} mnt lagi` : `cooldown ${Math.ceil(mins / 60)} jam lagi`;
 }
 
+function healthTone(a: Account): string {
+  return a.connection_status === "connected" && !cooldownLabel(a)
+    ? "text-text-muted" : "text-warning";
+}
+
 function healthLine(a: Account): string {
   const parts: string[] = [];
   const cd = cooldownLabel(a);
@@ -351,7 +356,7 @@ export function Accounts() {
                   </div>
                 )}
                 {a.last_error && <p className="mt-2 break-words text-[12px] text-danger">{a.last_error}</p>}
-                {healthLine(a) && <p className="mt-1 text-[12px] font-medium text-warning">{healthLine(a)}</p>}
+                {healthLine(a) && <p className={`mt-1 text-[12px] font-medium ${healthTone(a)}`}>{healthLine(a)}</p>}
               </div>
               <div className="mt-3 flex items-center gap-2 border-t border-border pt-3">
                 <p className="min-w-0 flex-1 truncate text-[12px] text-text-muted">
@@ -410,7 +415,7 @@ export function Accounts() {
                   </td>
                   <td className="px-4 py-3">
                     <StatusPill status={a.connection_status} />
-                    {healthLine(a) && <p className="mt-1 text-[11px] font-medium text-warning">{healthLine(a)}</p>}
+                    {healthLine(a) && <p className={`mt-1 text-[11px] font-medium ${healthTone(a)}`}>{healthLine(a)}</p>}
                   </td>
                   <td className="px-4 py-3">
                     {a.quota?.plan_label && <p className="font-semibold text-text">{a.quota.plan_label}</p>}
@@ -495,7 +500,7 @@ export function Accounts() {
                     <p className="text-sm font-bold text-success">{detail.connection_status === "connected" ? "Valid & Terhubung" : detail.connection_status.replace(/_/g, " ")}</p>
                   </div>
                   <p className="mt-2 text-[12px] text-text-muted">Validasi terakhir {relTime(detail.health_checked_at)}.</p>
-                  {healthLine(detail) && <p className="mt-1 text-[12px] font-medium text-warning">{healthLine(detail)}</p>}
+                  {healthLine(detail) && <p className={`mt-1 text-[12px] font-medium ${healthTone(detail)}`}>{healthLine(detail)}</p>}
                   {detail.last_health_error && <p className="mt-1 break-words text-[12px] text-danger">Error terakhir: {detail.last_health_error}</p>}
                   <p className="mt-1 text-[12px] text-text-muted">Health-check berkala aktif (ringan + penuh, diatur di Pengaturan). Tombol health check membersihkan cooldown bila sukses.</p>
                 </div>

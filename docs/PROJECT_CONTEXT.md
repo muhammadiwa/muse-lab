@@ -300,7 +300,7 @@ periksa kode sebelum menganggap default di dokumen itu sudah diterapkan.
 - `muse-creative-lab-technical-docs/`: baseline PRD, arsitektur, database, API, orchestration, keamanan, desain, operasi, QA, roadmap, panduan AI coding, ADR, dan riset referensi.
 - `docs/review-and-implementation/`: audit Stage 1, spec final, feasibility, security review, open decisions, dan traceability.
 - `docs/AGENT_IMPLEMENTATION_PLAN.md`: catatan epic dan polish implementasi; baca bagian terakhir bila ada supersesi.
-- `docs/PLAN_ADOPSI_REA_1_4.md`: plan implementasi M8 (pencarian/ekspor percakapan, health-check+failover, egress per akun, profil browser login manusia) — **direncanakan, belum diimplementasikan**.
+- `docs/PLAN_ADOPSI_REA_1_4.md`: plan implementasi M8 — **M8-A (pencarian/ekspor) dan M8-B (health-check+failover) selesai 18 Desember 2026**; M8-C egress per akun dan M8-D profil browser login manusia masih direncanakan.
 - `docs/qa/`: laporan QA auth dan artefak/prompt desain Stitch.
 
 Dokumen lama dapat memuat status, endpoint, nomor migrasi, atau design token yang sudah
@@ -316,7 +316,7 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 6. **Lisensi:** repo mempunyai `LICENSE` Apache-2.0.
 7. **Integrasi Muse rapuh terhadap perubahan provider:** cookie dan protokol internal dapat berubah; akun CVM tidak dieksekusi melalui jalur ini.
 8. **Konfigurasi contoh:** `.env.example` dan `deploy/docker/.env.prod.example` diselaraskan dengan variabel yang dibaca kode pada M7.
-9. **Adopsi REA 1–4 belum diimplementasikan:** profil browser login manusia (hari ini tempel cookie), proxy/egress per akun (kolom `egress_policy` akun masih mati), health-check berkala + cooldown/failover tengah run (hari ini health-check manual, tanpa failover), pencarian isi percakapan + ekspor percakapan (hari ini belum ada; ⌘K kosmetik). Plan lengkap + urutan M8-A→D di `docs/PLAN_ADOPSI_REA_1_4.md`; statusnya direncanakan, bukan selesai.
+9. **Adopsi REA 1–4 sebagian:** M8-A selesai (FTS messages/task_runs/tasks/workflow steps migrasi 0035, ⌘K nyata + deep-link, ekspor Markdown room/task/workflow + redaksi secret + audit `conversation.exported`; jawaban agent terindeks dari `result_summary` maks 20.000 karakter) dan M8-B selesai (health-check berkala ringan/penuh migrasi 0036, degraded+cooldown eksponensial, selector hormat cooldown/kuota, failover tengah run hanya sebelum teks ter-emit tercatat di run_events+audit, ADR-010; interval + cap failover di Pengaturan). Belum: M8-C proxy/egress per akun (kolom `egress_policy` masih mati) dan M8-D profil browser login manusia (hari ini tempel cookie). Plan: `docs/PLAN_ADOPSI_REA_1_4.md`.
 
 ## 15. Konvensi kerja berikutnya
 
@@ -324,9 +324,9 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 - Repository menerima workspace; mutasi sensitif menulis audit; secret hanya melalui vault.
 - Provider baru wajib melalui adapter boundary dengan Capabilities jujur.
 - Halaman nyata harus memanggil API nyata melalui `lib/api.ts`; tidak ada halaman placeholder — kontrol yang tampil harus berfungsi nyata atau tidak ditampilkan.
-- Migrasi baru memakai nomor berikutnya setelah 0034 dan harus diverifikasi pada database kosong.
+- Migrasi baru memakai nomor berikutnya setelah 0036 dan harus diverifikasi pada database kosong.
 - Setiap milestone selesai wajib mempunyai test sesuai risiko, tanpa secret di log, dan dokumentasi status diperbarui.
-- Urutan pekerjaan berikutnya yang masuk akal: push + verifikasi CI, verifikasi deploy Docker/TLS di server nyata, lalu M8 sesuai `docs/PLAN_ADOPSI_REA_1_4.md` (M8-A pencarian/ekspor → M8-B health-check/failover → M8-C egress per akun → M8-D profil browser, diawali spike). Pengirim Web Push dan RAG semantik tunda ber-pemicu; workflow masuk room diparkir.
+- Urutan pekerjaan berikutnya yang masuk akal: push + verifikasi CI, verifikasi deploy Docker/TLS di server nyata, lalu M8-C egress per akun → M8-D profil browser (diawali spike) sesuai `docs/PLAN_ADOPSI_REA_1_4.md`; M8-A/B sudah selesai. Pengirim Web Push dan RAG semantik tunda ber-pemicu; workflow masuk room diparkir.
 
 ---
 

@@ -1,9 +1,17 @@
 # Plan Implementasi Adopsi REA 1–4
 
-Status: **DIRANCANG, belum diimplementasikan** (18 Desember 2026).
-Keputusan pemilik: empat fitur ini perlu dibangun. Dokumen ini adalah plan
-lengkapnya; tidak ada satu pun bagian di bawah yang boleh dibaca sebagai
-klaim sudah jadi. Status nyata hari ini tetap di `docs/PROJECT_CONTEXT.md`.
+Status: **M8-A dan M8-B SELESAI** (18 Desember 2026, instruksi pemilik
+"Mulai A dan B dulu aja"); **M8-C dan M8-D belum diimplementasikan**.
+M8-A: migrasi 0035, FTS messages/task_runs/tasks/workflow steps, ⌘K nyata
++ deep-link, ekspor Markdown room/task/workflow + redaksi + audit.
+M8-B: migrasi 0036, health-check berkala ringan/penuh + cooldown,
+selector hormat cooldown, failover tengah run hanya sebelum teks
+ter-emit (ADR-010). Bukti: go vet bersih, go test ./... lulus,
+lint 0 error, build lulus, e2e `m8-search-health.spec.ts` 3/3,
+migrasi terverifikasi di DB kosong (36 migrasi). Batas jujur: jawaban
+agent terindeks dari `result_summary` maks 20.000 karakter; marker
+failure-injection mock hanya local/test. Status nyata tetap di
+`docs/PROJECT_CONTEXT.md`.
 
 Empat fitur, dari audit adopsi REA (`audit-adopsi-rea-2026-12-18.md` di
 folder riset):

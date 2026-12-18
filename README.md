@@ -2,7 +2,7 @@
 
 Multi-Agent Management & Orchestration Platform — control plane untuk mengelola akun Muse, agent/persona, room kolaborasi, task/run durable, MCP tools, approval, dan observability dasar.
 
-> **Status per 18 Desember 2026:** implementasi M0–M6 pada dasarnya selesai (M6: workflow, analytics, notifikasi in-app, backup/restore terenkripsi), dan UI workflow disamakan dengan desain Stitch Juragan (layar 07/07b/07c). M7 hardening selesai tanpa RBAC (keputusan pemilik: single account, single user — RBAC/manajemen member tidak berlaku): fail-fast secret/APP_ENV, rate limit endpoint publik, deploy produksi Caddy TLS (`docs/DEPLOY_PRODUCTION.md`), backup DR lengkap + terjadwal, idempotency trigger/run, policy binding agent di node MCP, draft-vs-live workflow, logout server-side + MFA TOTP + reset password CLI, dan security/load test dasar (`docs/qa/security-load-test-m7-2026-12-18.md`). Antrean berikutnya yang sudah direncanakan (belum diimplementasikan): M8 adopsi REA 1–4 — pencarian/ekspor percakapan, health-check+failover, egress per akun, profil browser login manusia (`docs/PLAN_ADOPSI_REA_1_4.md`). Status rinci dan batasannya ada di [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md).
+> **Status per 18 Desember 2026:** implementasi M0–M6 pada dasarnya selesai (M6: workflow, analytics, notifikasi in-app, backup/restore terenkripsi), dan UI workflow disamakan dengan desain Stitch Juragan (layar 07/07b/07c). M7 hardening selesai tanpa RBAC (keputusan pemilik: single account, single user — RBAC/manajemen member tidak berlaku): fail-fast secret/APP_ENV, rate limit endpoint publik, deploy produksi Caddy TLS (`docs/DEPLOY_PRODUCTION.md`), backup DR lengkap + terjadwal, idempotency trigger/run, policy binding agent di node MCP, draft-vs-live workflow, logout server-side + MFA TOTP + reset password CLI, dan security/load test dasar (`docs/qa/security-load-test-m7-2026-12-18.md`). M8-A pencarian/ekspor percakapan dan M8-B health-check berkala + cooldown/failover selesai 18 Desember 2026; antrean berikutnya M8-C egress per akun dan M8-D profil browser login manusia (`docs/PLAN_ADOPSI_REA_1_4.md`). Status rinci dan batasannya ada di [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md).
 
 ## Yang sudah terhubung
 
@@ -37,7 +37,7 @@ Multi-Agent Management & Orchestration Platform — control plane untuk mengelol
 
 - Status implementasi terkini: [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md)
 - Roadmap milestone: [`muse-creative-lab-technical-docs/10_IMPLEMENTATION_ROADMAP.md`](muse-creative-lab-technical-docs/10_IMPLEMENTATION_ROADMAP.md)
-- Plan M8 adopsi REA 1–4 (direncanakan, belum diimplementasikan): [`docs/PLAN_ADOPSI_REA_1_4.md`](docs/PLAN_ADOPSI_REA_1_4.md)
+- Plan M8 adopsi REA 1–4 (A+B selesai, C+D direncanakan): [`docs/PLAN_ADOPSI_REA_1_4.md`](docs/PLAN_ADOPSI_REA_1_4.md)
 - Baseline teknis: [`muse-creative-lab-technical-docs/`](muse-creative-lab-technical-docs/)
 - Audit dan perencanaan: [`docs/review-and-implementation/`](docs/review-and-implementation/)
 
