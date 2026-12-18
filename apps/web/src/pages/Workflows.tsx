@@ -16,15 +16,60 @@ import {
 
 const PAGE_SIZE = 10;
 
+// StepForm carries every persisted step field, not just the editable
+// ones: saving from this modal must never drop a node's config, canvas
+// position, retry backoff, or escalation target (audit F2). Non-agent
+// nodes keep their config/agent exactly as loaded; their detail config
+// is edited in the Visual Builder.
 interface StepForm {
   step_key: string;
   name: string;
+  kind: string; // agent | approval | mcp | adapter | condition
   agent_id: string;
   prompt_template: string;
   depends_on: string;
+  timeout_seconds: number;
+  max_retry: number;
+  on_error: string;
+  output_artifact: string;
+  config: Record<string, unknown>;
+  pos_x: number;
+  pos_y: number;
+  retry_backoff_seconds: number;
+  escalate_to: string;
 }
 
-const emptyStep = (): StepForm => ({ step_key: "", name: "", agent_id: "", prompt_template: "", depends_on: "" });
+const emptyStep = (): StepForm => ({
+  step_key: "", name: "", kind: "agent", agent_id: "", prompt_template: "",
+  depends_on: "", timeout_seconds: 0, max_retry: 0, on_error: "stop",
+  output_artifact: "", config: {}, pos_x: 0, pos_y: 0,
+  retry_backoff_seconds: 0, escalate_to: "",
+});
+
+const stepKindLabel: Record<string, string> = {
+  agent: "Agent",
+  approval: "Approval Gate",
+  mcp: "MCP Tool",
+  adapter: "Platform Adapter",
+  condition: "Condition / Branch",
+};
+
+function stepConfigSummary(s: StepForm): string {
+  const text = (key: string) => (typeof s.config?.[key] === "string" ? (s.config[key] as string) : "");
+  switch (s.kind) {
+    case "mcp":
+      return `Server ${text("server_name") || text("server_id") || "—"} · tool ${text("tool_name") || "—"}`;
+    case "adapter":
+      return `Platform ${text("platform") || "—"} · server ${text("server_name") || text("server_id") || "—"} · tool ${text("tool_name") || "—"}`;
+    case "condition":
+      return `Sumber ${text("source_step") || "—"} · ${text("operator") || "—"} ${text("value")}` +
+        (text("loop_target") ? ` · QA loop ke ${text("loop_target")}` : "");
+    case "approval":
+      return "Pause sampai disetujui manusia";
+    default:
+      return "";
+  }
+}
 
 // Workflows is Stitch screen 07: header + active badge, featured template
 // card, workflow table (trigger/agents/status/last run/success rate from
@@ -104,8 +149,15 @@ export function Workflows() {
     setEditing(wf);
     setForm({ name: wf.name, slug: wf.slug, description: wf.description ?? "" });
     setSteps(wf.steps.map((s) => ({
-      step_key: s.step_key, name: s.name, agent_id: s.agent_id ?? "",
+      step_key: s.step_key, name: s.name, kind: s.kind || "agent",
+      agent_id: s.agent_id ?? "",
       prompt_template: s.prompt_template, depends_on: s.depends_on.join(", "),
+      timeout_seconds: s.timeout_seconds ?? 0, max_retry: s.max_retry ?? 0,
+      on_error: s.on_error || "stop", output_artifact: s.output_artifact ?? "",
+      config: structuredClone(s.config ?? {}),
+      pos_x: s.pos_x ?? 0, pos_y: s.pos_y ?? 0,
+      retry_backoff_seconds: s.retry_backoff_seconds ?? 0,
+      escalate_to: s.escalate_to ?? "",
     })));
     setFormError("");
     setFormOpen(true);
@@ -119,21 +171,26 @@ export function Workflows() {
       name: form.name.trim(),
       slug: form.slug.trim() || slugify(form.name),
       description: form.description.trim(),
-      steps: steps.map((s, i) => {
-        const original = editing?.steps.find((x) => x.step_key === (s.step_key.trim() || slugify(s.name)));
-        return {
-          step_key: s.step_key.trim() || slugify(s.name) || `langkah-${i + 1}`,
-          name: s.name.trim(),
-          kind: original?.kind ?? "agent",
-          agent_id: s.agent_id,
-          prompt_template: s.prompt_template.trim(),
-          depends_on: s.depends_on.split(",").map((d) => d.trim()).filter(Boolean),
-          timeout_seconds: original?.timeout_seconds ?? 0,
-          max_retry: original?.max_retry ?? 0,
-          on_error: original?.on_error ?? "stop",
-          output_artifact: original?.output_artifact ?? "",
-        };
-      }),
+      // Every field round-trips: editing name/description/agent here
+      // must not destroy MCP/condition/approval/adapter config, canvas
+      // positions, backoff, or escalation wiring loaded in openEdit.
+      steps: steps.map((s, i) => ({
+        step_key: s.step_key.trim() || slugify(s.name) || `langkah-${i + 1}`,
+        name: s.name.trim(),
+        kind: s.kind || "agent",
+        agent_id: s.agent_id,
+        prompt_template: s.prompt_template.trim(),
+        depends_on: s.depends_on.split(",").map((d) => d.trim()).filter(Boolean),
+        timeout_seconds: s.timeout_seconds,
+        max_retry: s.max_retry,
+        on_error: s.on_error,
+        output_artifact: s.output_artifact,
+        config: s.config ?? {},
+        pos_x: s.pos_x,
+        pos_y: s.pos_y,
+        retry_backoff_seconds: s.retry_backoff_seconds,
+        escalate_to: s.escalate_to,
+      })),
     };
     try {
       if (editing) await api.patch(`/workflows/${editing.id}`, body);
@@ -389,20 +446,35 @@ export function Workflows() {
                     onChange={(v) => setSteps(steps.map((x, j) => j === i ? { ...x, depends_on: v } : x))}
                     placeholder={i === 0 ? "—" : steps[i - 1].step_key || "key sebelumnya"} />
                 </div>
+                {s.kind !== "agent" && (
+                  <div className="rounded-md border border-border bg-surface-muted/50 px-3 py-2 text-[12px] leading-snug text-text-muted">
+                    <span className="font-bold text-text">{stepKindLabel[s.kind] ?? s.kind}</span>
+                    {stepConfigSummary(s) && <> · {stepConfigSummary(s)}</>}
+                    <br />
+                    Konfigurasi node ini dipertahankan apa adanya saat disimpan
+                    dari modal ini; ubah detailnya di Visual Builder.
+                  </div>
+                )}
+                {s.kind === "agent" && (
+                  <div>
+                    <label htmlFor={`wf-step-agent-${i}`} className="mb-0.5 block text-[13px] font-semibold text-text">Agent</label>
+                    <select id={`wf-step-agent-${i}`} required value={s.agent_id}
+                      onChange={(e) => setSteps(steps.map((x, j) => j === i ? { ...x, agent_id: e.target.value } : x))}
+                      className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand-700/20">
+                      <option value="">— pilih agent</option>
+                      {agents.map((a) => <option key={a.id} value={a.id}>{a.display_name}</option>)}
+                    </select>
+                  </div>
+                )}
                 <div>
-                  <label htmlFor={`wf-step-agent-${i}`} className="mb-0.5 block text-[13px] font-semibold text-text">Agent</label>
-                  <select id={`wf-step-agent-${i}`} required value={s.agent_id}
-                    onChange={(e) => setSteps(steps.map((x, j) => j === i ? { ...x, agent_id: e.target.value } : x))}
-                    className="h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand-700/20">
-                    <option value="">— pilih agent</option>
-                    {agents.map((a) => <option key={a.id} value={a.id}>{a.display_name}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor={`wf-step-prompt-${i}`} className="mb-0.5 block text-[13px] font-semibold text-text">Template prompt</label>
-                  <textarea id={`wf-step-prompt-${i}`} required value={s.prompt_template} rows={3}
+                  <label htmlFor={`wf-step-prompt-${i}`} className="mb-0.5 block text-[13px] font-semibold text-text">
+                    {s.kind === "approval" ? "Pesan persetujuan" : "Template prompt"}
+                  </label>
+                  <textarea id={`wf-step-prompt-${i}`} required={s.kind === "agent"} value={s.prompt_template} rows={3}
                     onChange={(e) => setSteps(steps.map((x, j) => j === i ? { ...x, prompt_template: e.target.value } : x))}
-                    placeholder={"Instruksi untuk agent. Pakai {{input}} dan {{previous_result}} bila perlu."}
+                    placeholder={s.kind === "agent"
+                      ? "Instruksi untuk agent. Pakai {{input}} dan {{previous_result}} bila perlu."
+                      : "Opsional untuk node ini."}
                     className="w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted/70 focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
                 </div>
               </div>
