@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
+	"github.com/muse-lab/muse-creative-lab/internal/egress"
 )
 
 // GatewayOutcome classifies gateway credential acquisition (S701).
@@ -62,8 +63,7 @@ func credHashKey(cookie string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (a *Adapter) cachedCreds(cookie string) (GatewayCreds, bool) {
-	key := credHashKey(cookie)
+func (a *Adapter) cachedCreds(key string) (GatewayCreds, bool) {
 	a.credMu.Lock()
 	defer a.credMu.Unlock()
 	if a.credCache == nil {
@@ -76,8 +76,7 @@ func (a *Adapter) cachedCreds(cookie string) (GatewayCreds, bool) {
 	return entry.creds, true
 }
 
-func (a *Adapter) storeCreds(cookie string, creds GatewayCreds) {
-	key := credHashKey(cookie)
+func (a *Adapter) storeCreds(key string, creds GatewayCreds) {
 	a.credMu.Lock()
 	defer a.credMu.Unlock()
 	if a.credCache == nil {
@@ -101,8 +100,15 @@ func (a *Adapter) postGatewayJSON(ctx context.Context, path, cookie string, body
 	a.applyHeaders(req, cookie)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := a.client.Do(req)
+	client, cerr := a.httpClient(ctx)
+	if cerr != nil {
+		return 0, nil, cerr
+	}
+	resp, err := client.Do(req)
 	if err != nil {
+		if resolved, rerr := resolvedEgress(ctx); rerr == nil && resolved.IsProxy() {
+			return 0, nil, egress.WrapTransportError(resolved, err)
+		}
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
@@ -133,7 +139,10 @@ func (a *Adapter) FetchGatewayCreds(ctx context.Context, cookie string) (Gateway
 	if strings.TrimSpace(cookie) == "" {
 		return GatewayCreds{}, GatewayPermanent, domain.ErrInvalidInput
 	}
-	if creds, ok := a.cachedCreds(cookie); ok {
+	// Cache identity includes account + egress fingerprint (M8-C):
+	// creds minted via one proxy are never reused under another.
+	cacheKey := accountEgressKey(ctx, cookie)
+	if creds, ok := a.cachedCreds(cacheKey); ok {
 		return creds, GatewayReady, nil
 	}
 
@@ -219,6 +228,6 @@ func (a *Adapter) FetchGatewayCreds(ctx context.Context, cookie string) (Gateway
 		return *leased, GatewayUnsupportedCVM, nil
 	}
 
-	a.storeCreds(cookie, *leased)
+	a.storeCreds(cacheKey, *leased)
 	return *leased, GatewayReady, nil
 }

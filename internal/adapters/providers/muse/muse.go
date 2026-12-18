@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
+	"github.com/muse-lab/muse-creative-lab/internal/egress"
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
@@ -45,6 +46,12 @@ type Adapter struct {
 
 	credMu    sync.Mutex
 	credCache map[string]cachedGatewayCreds
+
+	// clients caches one HTTP client per egress fingerprint (M8-C):
+	// each account's traffic is pinned to its own proxy or explicit
+	// direct, never to a shared client or HTTP_PROXY env.
+	clientsMu sync.Mutex
+	clients   map[string]*http.Client
 
 	// noiseEnabled is the EP-07 S705 kill switch: when false, Execute
 	// refuses to dial the Noise gateway even with ready credentials.
@@ -89,6 +96,7 @@ func New(opts ...Option) *Adapter {
 		actionID:     defaultActionID,
 		client:       &http.Client{Timeout: 30 * time.Second},
 		credCache:    make(map[string]cachedGatewayCreds),
+		clients:      make(map[string]*http.Client),
 		noiseEnabled: true,
 		limiter:      newNoiseLimiter(1, 8),
 	}
@@ -96,6 +104,72 @@ func New(opts ...Option) *Adapter {
 		o(a)
 	}
 	return a
+}
+
+// resolvedEgress extracts the call's egress. A configured-but-
+// unresolvable proxy (EgressErr) is a hard error: fail-closed.
+func resolvedEgress(ctx context.Context) (*ports.ResolvedEgress, error) {
+	call, ok := ports.ProviderCallFrom(ctx)
+	if !ok {
+		return &ports.ResolvedEgress{Mode: domain.EgressModeDirect}, nil
+	}
+	if call.EgressErr != nil {
+		return nil, call.EgressErr
+	}
+	if call.Egress == nil {
+		return &ports.ResolvedEgress{Mode: domain.EgressModeDirect}, nil
+	}
+	return call.Egress, nil
+}
+
+// accountEgressKey identifies (account, egress) for caches and the
+// concurrency limiter: changing an account's proxy invalidates gateway
+// credentials minted under the old egress.
+func accountEgressKey(ctx context.Context, cookie string) string {
+	call, _ := ports.ProviderCallFrom(ctx)
+	fp := "direct"
+	if call.Egress != nil {
+		fp = call.Egress.Fingerprint()
+	}
+	return credHashKey(cookie) + "|" + call.AccountID.String() + "|" + fp
+}
+
+// httpClient returns the client pinned to this call's egress. Direct
+// is explicit (Proxy=nil): HTTP_PROXY-style environment variables
+// never apply to account traffic (M8-C).
+func (a *Adapter) httpClient(ctx context.Context) (*http.Client, error) {
+	resolved, err := resolvedEgress(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := resolved.Fingerprint()
+	a.clientsMu.Lock()
+	defer a.clientsMu.Unlock()
+	if a.clients == nil {
+		a.clients = make(map[string]*http.Client)
+	}
+	if c, ok := a.clients[key]; ok {
+		return c, nil
+	}
+	var base *http.Transport
+	if a.client != nil && a.client.Transport != nil {
+		tr, ok := a.client.Transport.(*http.Transport)
+		if !ok {
+			if resolved.IsProxy() {
+				return nil, fmt.Errorf("%w: transport HTTP kustom tidak dapat di-route lewat proxy akun",
+					domain.ErrProxyUnavailable)
+			}
+			return a.client, nil
+		}
+		base = tr
+	}
+	timeout := 30 * time.Second
+	if a.client != nil && a.client.Timeout > 0 {
+		timeout = a.client.Timeout
+	}
+	c := egress.HTTPClient(resolved, base, timeout)
+	a.clients[key] = c
+	return c, nil
 }
 
 func (a *Adapter) ProviderKey() string { return ProviderKey }
@@ -161,7 +235,12 @@ func (a *Adapter) authHealth(ctx context.Context, acc *domain.MuseAccount) (map[
 	}
 	info, status, err := a.authCheck(ctx, cred)
 	if err != nil {
-		return nil, cred, ports.HealthResult{Healthy: false, ErrorCode: "provider_unreachable"}, err
+		code := "provider_unreachable"
+		if errors.Is(err, domain.ErrProxyUnavailable) {
+			// Proxy mati/salah bukan sesi mati (M8-C).
+			code = "proxy_unavailable"
+		}
+		return nil, cred, ports.HealthResult{Healthy: false, ErrorCode: code}, err
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return nil, cred, ports.HealthResult{Healthy: false, ErrorCode: "session_expired"}, nil
@@ -224,6 +303,7 @@ func (a *Adapter) HealthCheck(ctx context.Context, acc *domain.MuseAccount) (por
 // singleErrorStream emits exactly one provider error event then EOF.
 type singleErrorStream struct {
 	code string
+	text string
 	sent bool
 }
 
@@ -232,7 +312,7 @@ func (s *singleErrorStream) Next(context.Context) (ports.ExecutionEvent, error) 
 		return ports.ExecutionEvent{}, errors.New("EOF")
 	}
 	s.sent = true
-	return ports.ExecutionEvent{Kind: "error", Code: s.code}, nil
+	return ports.ExecutionEvent{Kind: "error", Code: s.code, Text: s.text}, nil
 }
 
 // Execute gates chat execution on gateway credential classification
@@ -247,7 +327,10 @@ func (a *Adapter) Execute(ctx context.Context, req ports.ExecuteRequest) (ports.
 	if !ok || strings.TrimSpace(cred) == "" {
 		return &singleErrorStream{code: "missing_credential"}, nil
 	}
-	creds, outcome, _ := a.FetchGatewayCreds(ctx, cred)
+	creds, outcome, ferr := a.FetchGatewayCreds(ctx, cred)
+	if errors.Is(ferr, domain.ErrProxyUnavailable) {
+		return &singleErrorStream{code: "proxy_unavailable", text: ferr.Error()}, nil
+	}
 	switch outcome {
 	case GatewayNeedsAuth:
 		return &singleErrorStream{code: "needs_auth"}, nil
@@ -261,7 +344,7 @@ func (a *Adapter) Execute(ctx context.Context, req ports.ExecuteRequest) (ports.
 	if !a.noiseEnabled {
 		return &singleErrorStream{code: "noise_disabled"}, nil
 	}
-	release, acquired := a.limiter.tryAcquire(credHashKey(cred))
+	release, acquired := a.limiter.tryAcquire(accountEgressKey(ctx, cred))
 	if !acquired {
 		return &singleErrorStream{code: "concurrency_limited"}, nil
 	}
@@ -312,8 +395,15 @@ func (a *Adapter) authCheck(ctx context.Context, cookie string) (map[string]any,
 	a.applyHeaders(req, cookie)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := a.client.Do(req)
+	client, cerr := a.httpClient(ctx)
+	if cerr != nil {
+		return nil, 0, cerr
+	}
+	resp, err := client.Do(req)
 	if err != nil {
+		if resolved, rerr := resolvedEgress(ctx); rerr == nil && resolved.IsProxy() {
+			return nil, 0, egress.WrapTransportError(resolved, err)
+		}
 		return nil, 0, fmt.Errorf("%w: %v", domain.ErrProviderUnreachable, err)
 	}
 	defer resp.Body.Close()
@@ -394,7 +484,12 @@ func (a *Adapter) postSubAction(ctx context.Context, cookie, actionID string) (*
 	req.Header.Set("Content-Type", "text/plain;charset=UTF-8")
 	req.Header.Set("Next-Action", actionID)
 
-	resp, err := a.client.Do(req)
+	client, cerr := a.httpClient(ctx)
+	if cerr != nil {
+		slog.Debug("muse: egress tidak dapat dipakai", "err", cerr)
+		return nil, nil, nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		slog.Debug("muse: sub action request failed", "err", err)
 		return nil, nil, nil
@@ -432,7 +527,11 @@ func (a *Adapter) fetchIdentity(ctx context.Context, cookie string) string {
 		req.Header.Set("Content-Type", "text/plain;charset=UTF-8")
 		req.Header.Set("Next-Action", pid)
 
-		resp, err := a.client.Do(req)
+		client, cerr := a.httpClient(ctx)
+		if cerr != nil {
+			return ""
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			continue
 		}
@@ -534,7 +633,11 @@ func (a *Adapter) fetchPage(ctx context.Context, targetURL, cookie string) strin
 	}
 	a.applyHeaders(req, cookie)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
-	resp, err := a.client.Do(req)
+	client, cerr := a.httpClient(ctx)
+	if cerr != nil {
+		return ""
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return ""
 	}

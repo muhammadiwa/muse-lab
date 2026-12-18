@@ -40,7 +40,8 @@ func TestNoiseLimiterPerKeyAndGlobal(t *testing.T) {
 func TestExecuteConcurrencyLimited(t *testing.T) {
 	f := &gatewayFake{notaryToken: "notary-ok"}
 	a, _ := newGatewayAdapter(t, f)
-	release, ok := a.limiter.tryAcquire(credHashKey("cookie-x"))
+	// Limiter identity is (account, egress) since M8-C.
+	release, ok := a.limiter.tryAcquire(accountEgressKey(context.Background(), "cookie-x"))
 	if !ok {
 		t.Fatal("pre-acquire failed")
 	}
