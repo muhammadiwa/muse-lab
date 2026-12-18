@@ -1,7 +1,8 @@
 # Plan Implementasi Adopsi REA 1–4
 
 Status: **M8-A dan M8-B SELESAI** (18 Desember 2026, instruksi pemilik
-"Mulai A dan B dulu aja"); **M8-C dan M8-D belum diimplementasikan**.
+"Mulai A dan B dulu aja"); **M8-C SELESAI** (19 Desember 2026);
+**M8-D belum diimplementasikan**.
 M8-A: migrasi 0035, FTS messages/task_runs/tasks/workflow steps, ⌘K nyata
 + deep-link, ekspor Markdown room/task/workflow + redaksi + audit.
 M8-B: migrasi 0036, health-check berkala ringan/penuh + cooldown,
@@ -12,6 +13,22 @@ migrasi terverifikasi di DB kosong (36 migrasi). Batas jujur: jawaban
 agent terindeks dari `result_summary` maks 20.000 karakter; marker
 failure-injection mock hanya local/test. Status nyata tetap di
 `docs/PROJECT_CONTEXT.md`.
+M8-C: `egress_policy` hidup (tanpa migrasi baru), kredensial proxy di
+vault, ctx provider membawa akun+egress (fondasi M8-D), HTTP per akun
++ WebSocket Noise kedua kandidat + approval sentinel + health-check +
+profile-fetch tertutup egress akun, fail-closed invarian
+(`proxy_unavailable` = degraded+cooldown/failover, tidak pernah
+reconnect/direct), `HTTP_PROXY` env tidak lagi berlaku untuk trafik
+akun, tombol Uji Egress melaporkan IP keluar nyata (echo ipify,
+override `EGRESS_TEST_URL`), UI tab Egress + badge desktop/mobile,
+backup metadata egress tanpa kredensial. Bukti: go vet bersih,
+go test ./... dengan TEST_DATABASE_URL lulus, lint 0 error, build
+lulus, e2e `m8-egress.spec.ts` + regresi m8-search-health/accounts
+lulus, uji egress nyata lewat proxy lokal ber-auth di VM (IP keluar
+publik terdeteksi, latensi terukur), screenshot 70–72. Batas jujur:
+tanpa sing-box/WireGuard/pool; akun direct di lingkungan yang hanya
+punya internet lewat env proxy (VM dev ini) akan gagal uji egress
+direct secara jujur karena env proxy sengaja tidak dipakai.
 
 Empat fitur, dari audit adopsi REA (`audit-adopsi-rea-2026-12-18.md` di
 folder riset):

@@ -420,7 +420,18 @@ func parseExitIP(body []byte) string {
 // and only the classified cause is shown).
 func describeTestError(resolved *ports.ResolvedEgress, err error) string {
 	if errors.Is(err, domain.ErrProxyUnavailable) {
-		return err.Error()
+		// Unwrap url.Error so the UI shows the classified cause, not
+		// a Go transport prefix like Get "https://...":.
+		target := err
+		for {
+			var urlErr *url.Error
+			if errors.As(target, &urlErr) && urlErr.Err != nil {
+				target = urlErr.Err
+				continue
+			}
+			break
+		}
+		return target.Error()
 	}
 	if resolved.IsProxy() {
 		var urlErr *url.Error
