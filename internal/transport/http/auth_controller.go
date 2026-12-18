@@ -73,7 +73,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		UserID:       sess.UserID.String(),
 		AccessToken:  sess.AccessToken,
 		AccessExpiry: sess.AccessExpiry.Unix(),
-		RefreshToken: sess.RefreshToken,
 		User:         userResponse{ID: u.ID.String(), Email: u.Email, DisplayName: u.DisplayName},
 	})
 }
@@ -105,7 +104,6 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		UserID:       res.UserID.String(),
 		AccessToken:  res.AccessToken,
 		AccessExpiry: res.AccessExpiry.Unix(),
-		RefreshToken: res.RefreshToken,
 		User:         userResponse{ID: u.ID.String(), Email: u.Email, DisplayName: u.DisplayName},
 	})
 }

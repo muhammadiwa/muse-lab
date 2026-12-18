@@ -174,7 +174,6 @@ export interface AuthResponse {
   user_id: string;
   access_token: string;
   access_expires_at: number;
-  refresh_token: string;
   user: User;
 }
 

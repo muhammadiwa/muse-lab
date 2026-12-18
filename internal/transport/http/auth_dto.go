@@ -18,11 +18,11 @@ type refreshRequest struct {
 }
 
 type authResponse struct {
-	UserID       string       `json:"user_id"`
-	AccessToken  string       `json:"access_token"`
-	AccessExpiry int64        `json:"access_expires_at"`
-	RefreshToken string       `json:"refresh_token"`
-	User         userResponse `json:"user"`
+	UserID       string `json:"user_id"`
+	AccessToken  string `json:"access_token"`
+	AccessExpiry int64  `json:"access_expires_at"`
+	// Refresh token hanya di cookie HttpOnly, tidak pernah di body.
+	User userResponse `json:"user"`
 }
 
 type userResponse struct {
