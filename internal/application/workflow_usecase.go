@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -380,11 +381,31 @@ func (u *OpsUseCase) UpdateWorkflow(ctx context.Context, workflowID uuid.UUID, i
 	if err := u.store.UpdateWorkflow(ctx, w); err != nil {
 		return nil, err
 	}
+	// Orphan pins must not survive a definition change: a pin keyed by a
+	// removed step would otherwise resurrect when the key is reused for
+	// a different node (e.g. a new approval gate).
+	newKeys := map[string]bool{}
+	for _, st := range steps {
+		newKeys[st.StepKey] = true
+	}
+	removedPins := []string{}
+	for _, pin := range existing.PinnedData {
+		if newKeys[pin.StepKey] {
+			continue
+		}
+		if err := u.store.DeleteWorkflowPinnedData(ctx, in.WorkspaceID, workflowID, pin.StepKey); err == nil {
+			removedPins = append(removedPins, pin.StepKey)
+		}
+	}
+	meta := map[string]any{"slug": slug, "steps": len(steps), "version": w.Version}
+	if len(removedPins) > 0 {
+		meta["removed_orphan_pins"] = removedPins
+	}
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &in.WorkspaceID, ActorType: "user", ActorID: in.UserID.String(),
 		Action: "workflow.updated", ResourceType: "workflow", ResourceID: workflowID.String(),
 		Result: "success", TraceID: TraceIDFrom(ctx),
-		Metadata: map[string]any{"slug": slug, "steps": len(steps), "version": w.Version},
+		Metadata: meta,
 	})
 	return u.store.GetWorkflow(ctx, in.WorkspaceID, workflowID)
 }
@@ -1038,9 +1059,36 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 		createdBy = &userID
 	}
 
+	// Pin data is an editor/test affordance (n8n parity): it substitutes
+	// execution only in manual, test, and partial runs. Production
+	// trigger runs (webhook/schedule/github) ignore pins entirely so a
+	// stale pin can never silently skip an approval gate, MCP/adapter
+	// node, or agent step; the ignored keys are recorded on the run.
+	honorPins := opts.source == "manual" || opts.source == "test" || opts.source == "partial"
+	stepKeys := map[string]bool{}
+	for _, st := range ordered {
+		stepKeys[st.StepKey] = true
+	}
 	pins := map[string]domain.WorkflowPinnedData{}
+	ignoredPinKeys := []string{}
 	for _, pin := range w.PinnedData {
-		pins[pin.StepKey] = pin
+		if !stepKeys[pin.StepKey] {
+			continue // orphan pin (step removed); cleaned up on update
+		}
+		if honorPins {
+			pins[pin.StepKey] = pin
+		} else {
+			ignoredPinKeys = append(ignoredPinKeys, pin.StepKey)
+		}
+	}
+	if len(ignoredPinKeys) > 0 {
+		sort.Strings(ignoredPinKeys)
+		copied := make(map[string]any, len(input)+1)
+		for k, v := range input {
+			copied[k] = v
+		}
+		copied["pinned_steps_ignored"] = ignoredPinKeys
+		input = copied
 	}
 
 	// Partial execution sets: execute = start node + downstream (plus
@@ -1156,8 +1204,9 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 			step.FinishedAt = &now
 			reusedCount++
 		case pinned:
-			// Pinned data substitutes execution in every run kind
-			// (full, test, trigger, partial upstream or downstream).
+			// Pinned data substitutes execution in manual/test/partial
+			// runs only; trigger runs never reach this branch because
+			// their pins were filtered out above.
 			text := pinnedDataResultText(pin.Data)
 			step.Status = domain.WorkflowStepSucceeded
 			step.DataSource = "pinned"
@@ -1179,6 +1228,9 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 	meta := map[string]any{
 		"workflow_id": w.ID.String(), "steps": len(run.Steps),
 		"trigger_source": opts.source, "pinned_steps": pinnedCount,
+	}
+	if len(ignoredPinKeys) > 0 {
+		meta["ignored_pinned_steps"] = ignoredPinKeys
 	}
 	if opts.partialFrom != "" {
 		meta["partial_from_step_key"] = opts.partialFrom

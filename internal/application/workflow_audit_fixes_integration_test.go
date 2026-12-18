@@ -109,3 +109,155 @@ func TestWorkflowPublishValidationGateIntegration(t *testing.T) {
 		t.Fatalf("valid workflow status = %s, want published", published.Status)
 	}
 }
+
+// Pin scope: pins substitute execution in manual runs but are ignored by
+// production trigger runs (webhook + schedule), recorded on the run, and
+// orphan pins are cleaned when the step disappears from the definition.
+func TestWorkflowPinIgnoredOnTriggerRunsIntegration(t *testing.T) {
+	h := setupOps(t)
+	a := h.makeMockAgent(t, "pintrig-a-"+h.suffix)
+	wf := h.makeWorkflow(t, "pintrig-"+h.suffix, []WorkflowStepInput{
+		{StepKey: "kerja", Name: "Kerja", AgentID: a.ID, PromptTemplate: "Kerja {{input}}"},
+		{StepKey: "gate", Name: "Gate", Kind: "approval", PromptTemplate: "Setujui?",
+			DependsOn: []string{"kerja"}},
+	}, true)
+	for _, key := range []string{"kerja", "gate"} {
+		if _, err := h.ops.PinWorkflowStepData(h.ctx, h.wsID, h.userID, wf.ID, key,
+			map[string]any{"result": "PIN-" + key}); err != nil {
+			t.Fatalf("pin %s: %v", key, err)
+		}
+	}
+
+	// Manual run: pins honored, gate does not park.
+	manual, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID,
+		map[string]any{"prompt": "manual"})
+	if err != nil {
+		t.Fatalf("manual run: %v", err)
+	}
+	manualFinal := h.driveWorkflow(t, manual.ID)
+	if manualFinal.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("manual pinned run status = %s steps=%+v", manualFinal.Status, manualFinal.Steps)
+	}
+	for _, st := range manualFinal.Steps {
+		if st.DataSource != "pinned" || st.Attempt != 0 {
+			t.Fatalf("manual run step %s should be pinned, got %+v", st.StepKey, st)
+		}
+	}
+
+	// Webhook run: pins ignored, agent executes, gate parks for real.
+	_, secret, err := h.ops.SetWorkflowTrigger(h.ctx, h.wsID, h.userID, wf.ID,
+		WorkflowTriggerInput{TriggerType: "webhook"})
+	if err != nil {
+		t.Fatalf("set webhook trigger: %v", err)
+	}
+	hookRun, err := h.ops.FireWorkflowWebhook(h.ctx, wf.ID, secret,
+		map[string]any{"prompt": "dari webhook"})
+	if err != nil {
+		t.Fatalf("fire webhook: %v", err)
+	}
+	ignored, _ := hookRun.Input["pinned_steps_ignored"].([]any)
+	if len(ignored) != 2 {
+		t.Fatalf("webhook run input pinned_steps_ignored = %v, want both keys recorded", hookRun.Input)
+	}
+	// Drive until the gate parks; neither step may be pinned.
+	var gateApproval *domain.WorkflowRunStep
+	for i := 0; i < 200 && gateApproval == nil; i++ {
+		_, _ = h.runtime.ProcessNext(h.ctx, "pintrig-worker")
+		h.ops.ReconcileWorkflows(h.ctx)
+		current, err := h.ops.GetWorkflowRun(h.ctx, h.wsID, hookRun.ID)
+		if err != nil {
+			t.Fatalf("get webhook run: %v", err)
+		}
+		for j := range current.Steps {
+			st := &current.Steps[j]
+			if st.DataSource == "pinned" {
+				t.Fatalf("webhook run step %s used pin data: %+v", st.StepKey, st)
+			}
+			if st.StepKey == "gate" && st.Status == domain.WorkflowStepRunning && st.ApprovalID != nil {
+				gateApproval = st
+			}
+		}
+		if current.Status.IsTerminal() {
+			t.Fatalf("webhook run terminal before gate parked: %s steps=%+v", current.Status, current.Steps)
+		}
+	}
+	if gateApproval == nil {
+		t.Fatalf("approval gate never parked on webhook run (pin skipped it?)")
+	}
+	note := "oke"
+	if _, err := h.store.DecideApproval(h.ctx, h.wsID, *gateApproval.ApprovalID,
+		h.userID, domain.ApprovalApproved, &note); err != nil {
+		t.Fatalf("approve gate: %v", err)
+	}
+	if final := h.driveWorkflow(t, hookRun.ID); final.Status != domain.WorkflowRunSucceeded {
+		t.Fatalf("webhook run final status = %s steps=%+v", final.Status, final.Steps)
+	}
+
+	// Schedule run: same pin-ignoring behavior.
+	schedWf := h.makeWorkflow(t, "pinsched-"+h.suffix, []WorkflowStepInput{
+		{StepKey: "kerja", Name: "Kerja", AgentID: a.ID, PromptTemplate: "Kerja terjadwal"},
+	}, true)
+	if _, err := h.ops.PinWorkflowStepData(h.ctx, h.wsID, h.userID, schedWf.ID, "kerja",
+		map[string]any{"result": "PIN-SCHED"}); err != nil {
+		t.Fatalf("pin schedule step: %v", err)
+	}
+	if _, _, err := h.ops.SetWorkflowTrigger(h.ctx, h.wsID, h.userID, schedWf.ID,
+		WorkflowTriggerInput{TriggerType: "schedule", ScheduleKind: "interval",
+			ScheduleIntervalMinutes: 60, ScheduleTimezone: "Asia/Jakarta"}); err != nil {
+		t.Fatalf("set schedule trigger: %v", err)
+	}
+	if _, err := h.pool.Exec(h.ctx,
+		`UPDATE workflows SET next_run_at = now() - interval '1 minute' WHERE id = $1`, schedWf.ID); err != nil {
+		t.Fatalf("force schedule due: %v", err)
+	}
+	h.ops.ReconcileWorkflows(h.ctx)
+	runs, err := h.ops.ListWorkflowRuns(h.ctx, h.wsID, schedWf.ID, domain.PageRequest{Page: 1, PerPage: 5})
+	if err != nil || len(runs.Items) != 1 || runs.Items[0].TriggerSource != "schedule" {
+		t.Fatalf("schedule runs = %+v err=%v", runs.Items, err)
+	}
+	schedFinal := h.driveWorkflow(t, runs.Items[0].ID)
+	st := runStepByKey(schedFinal, "kerja")
+	if st.DataSource == "pinned" || st.Attempt < 1 || st.TaskID == nil {
+		t.Fatalf("schedule run step should execute for real, got %+v", st)
+	}
+	if _, ok := schedFinal.Input["pinned_steps_ignored"]; !ok {
+		t.Fatalf("schedule run input missing pinned_steps_ignored: %v", schedFinal.Input)
+	}
+
+	// Orphan pin cleanup: removing the step deletes its pin, and reusing
+	// the key for a new node does not resurrect it.
+	orphanWf := h.makeWorkflow(t, "pinorphan-"+h.suffix, []WorkflowStepInput{
+		{StepKey: "satu", Name: "Satu", AgentID: a.ID, PromptTemplate: "satu"},
+		{StepKey: "dua", Name: "Dua", AgentID: a.ID, PromptTemplate: "dua", DependsOn: []string{"satu"}},
+	}, false)
+	if _, err := h.ops.PinWorkflowStepData(h.ctx, h.wsID, h.userID, orphanWf.ID, "dua",
+		map[string]any{"result": "PIN-YATIM"}); err != nil {
+		t.Fatalf("pin dua: %v", err)
+	}
+	updated, err := h.ops.UpdateWorkflow(h.ctx, orphanWf.ID, WorkflowInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: orphanWf.Slug, Name: orphanWf.Name,
+		Steps: []WorkflowStepInput{
+			{StepKey: "satu", Name: "Satu", AgentID: a.ID, PromptTemplate: "satu"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("update removing step: %v", err)
+	}
+	if len(updated.PinnedData) != 0 {
+		t.Fatalf("orphan pin survived step removal: %+v", updated.PinnedData)
+	}
+	updated, err = h.ops.UpdateWorkflow(h.ctx, orphanWf.ID, WorkflowInput{
+		WorkspaceID: h.wsID, UserID: h.userID, Slug: orphanWf.Slug, Name: orphanWf.Name,
+		Steps: []WorkflowStepInput{
+			{StepKey: "satu", Name: "Satu", AgentID: a.ID, PromptTemplate: "satu"},
+			{StepKey: "dua", Name: "Gate Baru", Kind: "approval", PromptTemplate: "Setujui?",
+				DependsOn: []string{"satu"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("update reusing key: %v", err)
+	}
+	if len(updated.PinnedData) != 0 {
+		t.Fatalf("pin resurrected on reused key: %+v", updated.PinnedData)
+	}
+}

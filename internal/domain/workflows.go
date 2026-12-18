@@ -113,7 +113,9 @@ type WorkflowStickyNote struct {
 }
 
 // WorkflowPinnedData is pinned output for one step: while a pin exists,
-// runs substitute this data instead of executing the step (n8n pin data).
+// manual/test/partial runs substitute this data instead of executing the
+// step (n8n pin data). Production trigger runs (webhook/schedule/github)
+// ignore pins so a stale pin never skips a gate or node silently.
 // Data is arbitrary JSON (string, object, array, number, bool).
 type WorkflowPinnedData struct {
 	ID          uuid.UUID

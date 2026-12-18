@@ -1738,8 +1738,13 @@ export function WorkflowBuilder() {
                       )}
                     </p>
                     <p className="mt-1 text-[11px] leading-snug text-text-muted">
-                      Selama ter-pin, run berikutnya memakai data ini untuk node
-                      tersebut tanpa mengeksekusinya (tercatat sebagai data pin di run).
+                      Pin hanya berlaku untuk run manual, Test Run, dan partial
+                      execution: node memakai data ini tanpa dieksekusi
+                      (tercatat sebagai data pin di run). Run dari trigger
+                      produksi (webhook, schedule, GitHub) mengabaikan pin —
+                      node dieksekusi sungguhan, termasuk approval gate dan
+                      node MCP, dan pin yang diabaikan dicatat di input run
+                      sebagai pinned_steps_ignored.
                     </p>
                     <label htmlFor="builder-pin-data" className="mb-0.5 mt-2 block text-[12px] font-semibold text-text-muted">
                       Data Pin (JSON)
