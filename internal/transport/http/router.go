@@ -24,6 +24,8 @@ type Server struct {
 	tokens    ports.TokenManager
 	ready     func(ctx context.Context) error
 	log       *slog.Logger
+	hardening HardeningOptions
+	limiter   *rateLimiter
 }
 
 // NewServer constructs the HTTP controller set. `ready` reports dependency
@@ -42,6 +44,7 @@ func NewServer(
 	return &Server{
 		auth: auth, workspace: workspace, accounts: accounts,
 		agents: agents, runtime: runtime, dashboard: dashboard, tokens: tokens, log: log, ready: ready,
+		limiter: newRateLimiter(),
 	}
 }
 
@@ -49,6 +52,10 @@ func NewServer(
 // notifications, backup). Optional so existing constructions keep working;
 // M6 handlers answer 500 until it is set.
 func (s *Server) SetOps(ops *application.OpsUseCase) { s.ops = ops }
+
+// SetHardening applies the M7 transport settings (trusted proxy, cookie
+// Secure mode, public-endpoint rate limits) from config.
+func (s *Server) SetHardening(opts HardeningOptions) { s.hardening = opts }
 
 // Handler returns the fully wired router with middleware.
 func (s *Server) Handler(corsOrigins []string) http.Handler {
@@ -58,20 +65,23 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 	r.Use(requestIDMiddleware)
 	r.Use(loggerMiddleware(s.log))
 	r.Use(recovererMiddleware(s.log))
+	r.Use(s.securityHeadersMiddleware)
 	r.Use(corsMiddleware(corsOrigins))
 
 	r.Get("/healthz", s.handleLiveness)
 	r.Get("/readyz", s.handleReadiness)
 
 	r.Route("/api/v1", func(api chi.Router) {
-		api.Post("/auth/register", s.handleRegister)
-		api.Post("/auth/login", s.handleLogin)
-		api.Post("/auth/refresh", s.handleRefresh)
+		authLimit := s.rateLimitIPMiddleware("auth", s.hardening.authPerMinute)
+		webhookLimit := s.rateLimitIPMiddleware("webhook", s.hardening.webhookPerMinute)
+		api.With(authLimit).Post("/auth/register", s.handleRegister)
+		api.With(authLimit).Post("/auth/login", s.handleLogin)
+		api.With(authLimit).Post("/auth/refresh", s.handleRefresh)
 		// Public workflow webhook trigger: authenticated by the
 		// per-workflow secret, not a user session.
-		api.Post("/hooks/workflows/{workflowId}", s.handleWorkflowWebhook)
+		api.With(webhookLimit).Post("/hooks/workflows/{workflowId}", s.handleWorkflowWebhook)
 		// Public GitHub trigger: authenticated by HMAC-SHA256 signature.
-		api.Post("/hooks/github/{workflowId}", s.handleGitHubWebhook)
+		api.With(webhookLimit).Post("/hooks/github/{workflowId}", s.handleGitHubWebhook)
 		// WebSocket upgrade authenticates via single-use ticket (S402),
 		// so it lives outside the bearer-protected group.
 		api.Get("/ws", s.handleWS)
@@ -226,7 +236,9 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 		})
 	})
 
-	return r
+	// Global request-body ceiling (largest legitimate body is the
+	// 12 MiB backup import / 11 MiB room upload, capped tighter there).
+	return http.MaxBytesHandler(r, 16<<20)
 }
 
 // --- Health ---

@@ -98,6 +98,9 @@ func corsMiddleware(origins []string) func(http.Handler) http.Handler {
 					w.Header().Set("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Workspace-ID, X-Request-ID, Idempotency-Key")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+					// Refresh-token cookie: credentialed requests only from
+					// allowlisted origins (never with a wildcard origin).
+					w.Header().Set("Access-Control-Allow-Credentials", "true")
 				}
 			}
 			if r.Method == http.MethodOptions {

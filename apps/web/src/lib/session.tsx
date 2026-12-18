@@ -1,7 +1,7 @@
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode,
 } from "react";
-import { api, setWorkspaceId, type User, type Workspace } from "./api";
+import { api, setWorkspaceId, tryRefresh, type User, type Workspace } from "./api";
 import { isAuthenticated } from "./auth";
 
 interface SessionState {
@@ -20,8 +20,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     if (!isAuthenticated()) {
-      setLoading(false);
-      return;
+      // Tab was closed/reopened: sessionStorage is empty but the
+      // HttpOnly refresh cookie may still be valid.
+      const restored = await tryRefresh();
+      if (!restored) {
+        setLoading(false);
+        return;
+      }
     }
     try {
       const me = await api.get<User>("/me");

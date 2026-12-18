@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,6 +16,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req registerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	if ok, retry := s.limiter.allow("register:account:"+strings.ToLower(strings.TrimSpace(req.Email)), s.hardening.accountPerMinute()); !ok {
+		writeRateLimited(w, r, retry)
 		return
 	}
 	res, err := s.auth.Register(r.Context(), application.RegisterInput{
@@ -43,11 +49,21 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, domain.ErrInvalidInput)
 		return
 	}
+	accountKey := "login:account:" + strings.ToLower(strings.TrimSpace(req.Email))
+	if blocked, retry := s.limiter.peek(accountKey, s.hardening.accountPerMinute()); blocked {
+		writeRateLimited(w, r, retry)
+		return
+	}
 	sess, err := s.auth.Login(r.Context(), application.LoginInput{Email: req.Email, Password: req.Password})
 	if err != nil {
+		if errors.Is(err, domain.ErrUnauthenticated) {
+			s.limiter.record(accountKey)
+		}
 		writeError(w, r, err)
 		return
 	}
+	s.limiter.clear(accountKey)
+	s.setRefreshCookie(w, r, sess.RefreshToken)
 	u, err := s.auth.UserByID(r.Context(), sess.UserID)
 	if err != nil {
 		writeError(w, r, err)
@@ -68,11 +84,18 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, domain.ErrInvalidInput)
 		return
 	}
-	res, err := s.auth.Refresh(r.Context(), req.RefreshToken)
+	refreshToken := refreshTokenFromRequest(r, req.RefreshToken)
+	tokenSum := sha256.Sum256([]byte(refreshToken))
+	if ok, retry := s.limiter.allow("refresh:token:"+hex.EncodeToString(tokenSum[:8]), s.hardening.accountPerMinute()); !ok {
+		writeRateLimited(w, r, retry)
+		return
+	}
+	res, err := s.auth.Refresh(r.Context(), refreshToken)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	s.setRefreshCookie(w, r, res.RefreshToken)
 	u, err := s.auth.UserByID(r.Context(), res.UserID)
 	if err != nil {
 		writeError(w, r, err)

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Eye, EyeOff, Github, Lock, LogIn, Mail } from "lucide-react";
 import { api, type AuthResponse } from "../lib/api";
-import { setAccessToken, setRefreshToken } from "../lib/auth";
+import { setAccessToken } from "../lib/auth";
 import { useSession } from "../lib/session";
 import { Button, Input, Checkbox } from "../components/ui";
 import { AuthLayout } from "../components/AuthLayout";
@@ -39,7 +39,7 @@ export function Login() {
         localStorage.removeItem(REMEMBER_KEY);
       }
       setAccessToken(res.access_token);
-      setRefreshToken(res.refresh_token);
+      // Refresh token: HttpOnly cookie set by the API, never stored in JS.
       await refresh();
       navigate("/");
     } catch (err) {

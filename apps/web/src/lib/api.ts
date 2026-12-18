@@ -1,4 +1,4 @@
-import { getAccessToken, getRefreshToken, setAccessToken, setRefreshToken, clearTokens } from "./auth";
+import { getAccessToken, setAccessToken, clearTokens } from "./auth";
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
@@ -28,23 +28,22 @@ export class ApiError extends Error {
 
 let refreshInFlight: Promise<boolean> | null = null;
 
-// tryRefresh exchanges the stored refresh token for a rotated access+refresh
-// pair. Concurrent 401s share a single in-flight refresh.
-async function tryRefresh(): Promise<boolean> {
-  const rt = getRefreshToken();
-  if (!rt) return false;
+// tryRefresh exchanges the HttpOnly refresh cookie for a rotated
+// access token (the API rotates the cookie in the same response).
+// Concurrent 401s share a single in-flight refresh.
+export async function tryRefresh(): Promise<boolean> {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
       try {
         const res = await fetch(`${BASE_URL}/auth/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refresh_token: rt }),
+          credentials: "include",
+          body: JSON.stringify({}),
         });
         if (!res.ok) return false;
         const b = await res.json();
         setAccessToken(b.access_token);
-        setRefreshToken(b.refresh_token);
         return true;
       } catch {
         return false;
@@ -64,7 +63,7 @@ async function authedFetch(path: string, init: RequestInit = {}): Promise<Respon
     const token = getAccessToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
     if (workspaceId) headers.set("X-Workspace-ID", workspaceId);
-    return fetch(`${BASE_URL}${path}`, { ...init, headers });
+    return fetch(`${BASE_URL}${path}`, { ...init, headers, credentials: "include" });
   };
 
   let res = await send();

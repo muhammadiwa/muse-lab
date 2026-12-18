@@ -152,10 +152,24 @@ func run() error {
 		},
 	)
 	server.SetOps(opsSvc)
+	server.SetHardening(httpapi.HardeningOptions{
+		AppEnv:                    cfg.AppEnv,
+		TrustProxy:                cfg.TrustProxy,
+		CookieSecure:              cfg.CookieSecure,
+		RateLimitAuthPerMinute:    cfg.RateLimitAuthPerMinute,
+		RateLimitWebhookPerMinute: cfg.RateLimitWebhookPerMinute,
+		RefreshCookieMaxAge:       cfg.RefreshTokenTTL,
+	})
 
 	srv := &http.Server{
 		Addr:    cfg.HTTPAddr,
 		Handler: server.Handler(cfg.CORSAllowedOrigins),
+		// Slow-loris guards. No Read/WriteTimeout: WebSocket streams and
+		// long agent runs are legitimate long-lived responses; the body
+		// ceiling lives in the router (MaxBytesHandler).
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	errCh := make(chan error, 1)
