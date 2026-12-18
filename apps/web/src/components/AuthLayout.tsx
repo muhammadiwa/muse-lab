@@ -18,13 +18,13 @@ export function AuthLayout({
   return (
     <div className="relative flex min-h-[100svh] items-center justify-center bg-bg px-4 py-6">
       <div
-        className="relative z-10 flex w-full max-w-[480px] flex-col overflow-hidden rounded-card border border-border/60 bg-surface p-6 shadow-auth sm:px-8 sm:py-7"
+        className="relative z-10 flex w-full max-w-[480px] flex-col overflow-hidden rounded-card border border-border/60 bg-surface p-6 shadow-auth sm:px-8 sm:py-6"
         style={{ height: "min(740px, calc(100svh - 48px))" }}
       >
         <BrandLogo />
 
         {/* full-card-width mascot row with ocean wave band */}
-        <div className="relative -mx-6 mt-3 h-[120px] sm:-mx-8 sm:h-[128px]">
+        <div className="relative -mx-6 mt-2 h-[88px] sm:-mx-8 sm:h-[92px]">
           <svg
             className="absolute inset-x-0 bottom-0 h-12 w-full"
             viewBox="0 0 480 48"
@@ -109,7 +109,7 @@ export function AuthLayout({
 
         <div
           key={mascotSrc}
-          className="relative z-10 mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto motion-safe:animate-[fade-up_0.35s_ease-out]"
+          className="relative z-10 mt-1 flex min-h-0 flex-1 flex-col overflow-y-auto motion-safe:animate-[fade-up_0.35s_ease-out]"
         >
           {children}
         </div>
