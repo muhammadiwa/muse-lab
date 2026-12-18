@@ -129,7 +129,9 @@ func agentStatusFilter(status string) []string {
 	case "":
 		return nil
 	case "online":
-		return []string{"ready", "idle", "busy"}
+		// Published/active agents, including degraded/error ones that
+		// need attention; otherwise they vanish from every tab count.
+		return []string{"ready", "idle", "busy", "degraded", "error"}
 	case "paused":
 		return []string{"disabled"}
 	case "draft":

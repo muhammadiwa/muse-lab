@@ -9,7 +9,7 @@ import { Button, Card, HeroBand, Modal, Pagination, StatusPill } from "../compon
 
 const PAGE_SIZES = [6, 12, 24];
 
-const ONLINE = new Set(["ready", "idle", "busy"]);
+const ONLINE = new Set(["ready", "idle", "busy", "degraded", "error"]);
 
 // sessionLabel maps the computed presence/status to the session wording
 // used on the card (design: "Sesi" row). Values come from backend state.

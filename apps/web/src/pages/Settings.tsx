@@ -183,7 +183,9 @@ export function Settings() {
           </p>
         </div>
         <span className="shrink-0 rounded-full bg-brand-50 px-3 py-1 text-[12px] font-bold text-brand-800">
-          Aktif · Terkunci
+          {data?.token_masking
+            ? `${data.token_masking.enabled ? "Aktif" : "Nonaktif"}${data.token_masking.locked ? " · Terkunci" : ""}`
+            : "—"}
         </span>
       </div>
       <div className="py-3.5">

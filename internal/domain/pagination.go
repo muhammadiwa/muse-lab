@@ -55,7 +55,7 @@ func NewPageMeta(req PageRequest, total int) PageMeta {
 }
 
 // AgentListFilter narrows the agent list. Status uses the UI filter keys:
-// "online" (ready/idle/busy), "paused" (disabled), "draft"; empty means all.
+// "online" (ready/idle/busy/degraded/error), "paused" (disabled), "draft"; empty means all.
 // Query matches display name or slug case-insensitively.
 type AgentListFilter struct {
 	Status string
@@ -74,11 +74,11 @@ type AccountListFilter struct {
 // AccountListSummary holds workspace-wide account aggregates for KPI cards,
 // computed over the full set regardless of page or filter.
 type AccountListSummary struct {
-	Total             int  `json:"total"`
-	Connected         int  `json:"connected"`
-	NearLimit         int  `json:"near_limit"`
-	BoundAgents       int  `json:"bound_agents"`
-	AvgQuotaPercent   *int `json:"avg_quota_percent"`
+	Total           int  `json:"total"`
+	Connected       int  `json:"connected"`
+	NearLimit       int  `json:"near_limit"`
+	BoundAgents     int  `json:"bound_agents"`
+	AvgQuotaPercent *int `json:"avg_quota_percent"`
 }
 
 // PageResult is one page of items plus its meta.
