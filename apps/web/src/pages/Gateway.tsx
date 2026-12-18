@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Network, RefreshCw, ShieldCheck, User } from "lucide-react";
+import { ChevronRight, Network, RefreshCw, ShieldCheck, Stamp, User } from "lucide-react";
 import { api, type GatewayOverview } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, HeroBand, StatusPill } from "../components/ui";
@@ -38,7 +38,7 @@ function Metric({ label, value, sub }: { label: string; value: string; sub?: str
     <Card className="!p-4">
       <p className="text-[12px] font-medium text-text-muted">{label}</p>
       <p className="mt-1 text-[22px] font-bold leading-7 text-text">{value}</p>
-      {sub && <p className="text-[12px] text-text-muted">{sub}</p>}
+      {sub && <p className="text-[12px] leading-[17px] text-text-muted">{sub}</p>}
     </Card>
   );
 }
@@ -58,12 +58,14 @@ export function Gateway() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>("overview");
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
 
   const load = useCallback(async () => {
     if (!workspace) return;
     setLoading(true);
     try {
       setData(await api.get<GatewayOverview>("/gateway/overview"));
+      setUpdatedAt(new Date());
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal memuat gateway");
@@ -91,22 +93,28 @@ export function Gateway() {
         }
       />
 
-      <div className="mb-4 flex flex-wrap gap-1.5" role="tablist" aria-label="Tab gateway">
+      <div className="no-scrollbar -mx-4 mb-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0" role="tablist" aria-label="Tab gateway">
         {TABS.map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
             onClick={() => setTab(t.key)}
-            className={`cursor-pointer rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition-colors ${tab === t.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
+            className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-1.5 ${tab === t.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
             {t.label}
           </button>
         ))}
         {data && (
-          <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-3 py-1.5 text-[12px] font-semibold text-brand-800">
+          <span className="ml-auto hidden items-center gap-1.5 rounded-full bg-brand-50 px-3 py-1.5 text-[12px] font-semibold text-brand-800 md:inline-flex">
             <span className="h-2 w-2 rounded-full bg-brand-700" />
             Router aktif · {data.agents_ready}/{data.agents_total} agent siap
           </span>
         )}
       </div>
 
+      {updatedAt && (
+        <p className="-mt-2 mb-3 text-[12px] text-text-muted md:hidden" aria-live="polite">
+          Diperbarui {updatedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+          {data ? ` · Router aktif, ${data.agents_ready}/${data.agents_total} agent siap` : ""}
+        </p>
+      )}
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
       {loading && !data ? (
         <Card className="py-12 text-center text-sm text-text-muted">Memuat gateway…</Card>
@@ -127,6 +135,25 @@ export function Gateway() {
               sub={data.error_rate_percent === null ? "belum ada invokasi 24 jam" : `${data.invocation_errors_24h} gagal/ditolak`} />
             <Metric label="Persetujuan Menunggu" value={String(data.pending_approvals)}
               sub="approval gate gateway" />
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-2 md:hidden">
+            <Link
+              to="/approvals"
+              className="flex min-h-[48px] items-center gap-2 rounded-md border border-border bg-surface px-3 text-[13px] font-semibold text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+            >
+              <Stamp className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">Persetujuan ({data.pending_approvals})</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+            </Link>
+            <Link
+              to="/mcp"
+              className="flex min-h-[48px] items-center gap-2 rounded-md border border-border bg-surface px-3 text-[13px] font-semibold text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+            >
+              <Network className="h-4 w-4 shrink-0 text-brand-700" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">MCP Tools</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+            </Link>
           </div>
 
           {tab === "overview" && (
@@ -208,7 +235,29 @@ export function Gateway() {
           )}
 
           {tab === "agents" && (
-            <Card className="mt-4 overflow-x-auto !p-0">
+            <>
+            <div className="mt-4 flex flex-col gap-3 md:hidden">
+              {data.agents.length === 0 ? (
+                <Card className="py-10 text-center text-sm text-text-muted">Belum ada agent terdaftar.</Card>
+              ) : data.agents.map((a) => (
+                <Card key={a.id} className="p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <Link to={`/agents/${a.id}`} className="block truncate text-[15px] font-bold text-text">{a.name}</Link>
+                      <p className="truncate text-[12px] text-text-muted">{a.slug}{a.role_key ? ` · ${a.role_key}` : ""}</p>
+                    </div>
+                    <StatusPill status={a.status} />
+                  </div>
+                  <dl className="mt-3 space-y-1.5 border-t border-border pt-3 text-[12px]">
+                    <div className="flex justify-between gap-3"><dt className="text-text-muted">Akun terikat</dt><dd className="truncate font-semibold text-text">{a.account_label || "—"}</dd></div>
+                    <div className="flex justify-between gap-3"><dt className="text-text-muted">Kuota</dt><dd className="font-semibold text-text">{a.quota_percent === null ? "—" : `${Math.round(a.quota_percent)}%`}</dd></div>
+                    <div className="flex justify-between gap-3"><dt className="text-text-muted">Tools aktif</dt><dd className="font-semibold text-text">{a.tools_enabled}</dd></div>
+                    <div className="flex justify-between gap-3"><dt className="text-text-muted">Heartbeat</dt><dd className="font-semibold text-text">{fmtTime(a.last_heartbeat_at)}</dd></div>
+                  </dl>
+                </Card>
+              ))}
+            </div>
+            <Card className="mt-4 hidden overflow-x-auto !p-0 md:block">
               <table className="w-full min-w-[720px] text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
@@ -240,10 +289,33 @@ export function Gateway() {
                 </tbody>
               </table>
             </Card>
+            </>
           )}
 
           {tab === "sessions" && (
-            <Card className="mt-4 overflow-x-auto !p-0">
+            <>
+            <div className="mt-4 flex flex-col gap-3 md:hidden">
+              {data.sessions.length === 0 ? (
+                <Card className="py-10 text-center text-sm text-text-muted">Tidak ada sesi aktif.</Card>
+              ) : data.sessions.map((sess) => (
+                <Card key={`${sess.kind}-${sess.id}`} className="p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      {sess.kind === "room" ? (
+                        <Link to={`/rooms/${sess.id}`} className="block truncate text-[15px] font-bold text-text">{sess.name}</Link>
+                      ) : (
+                        <p className="truncate text-[15px] font-bold text-text">{sess.name}</p>
+                      )}
+                      <p className="text-[12px] capitalize text-text-muted">{sess.kind.replace("_", " ")}</p>
+                    </div>
+                    <StatusPill status={sess.status} />
+                  </div>
+                  <p className="mt-2 break-words text-[13px] text-text-muted">{sess.detail}</p>
+                  <p className="mt-1 text-[12px] text-text-muted">Diperbarui {fmtTime(sess.updated_at)}</p>
+                </Card>
+              ))}
+            </div>
+            <Card className="mt-4 hidden overflow-x-auto !p-0 md:block">
               <table className="w-full min-w-[640px] text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
@@ -272,10 +344,35 @@ export function Gateway() {
                 </tbody>
               </table>
             </Card>
+            </>
           )}
 
           {tab === "mcp" && (
-            <Card className="mt-4 overflow-x-auto !p-0">
+            <>
+            <div className="mt-4 flex flex-col gap-3 md:hidden">
+              {data.mcp_servers.length === 0 ? (
+                <Card className="py-10 text-center text-sm text-text-muted">
+                  Belum ada MCP server. <Link to="/mcp/new" className="font-semibold text-brand-700">Tambah MCP server</Link>
+                </Card>
+              ) : data.mcp_servers.map((m) => (
+                <Card key={m.id} className="p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <Link to={`/mcp/${m.id}`} className="block truncate text-[15px] font-bold text-text">{m.name}</Link>
+                      <p className="truncate font-mono text-[12px] text-text-muted">{m.transport} · {m.endpoint || "—"}</p>
+                    </div>
+                    <StatusPill status={m.status} />
+                  </div>
+                  <dl className="mt-3 space-y-1.5 border-t border-border pt-3 text-[12px]">
+                    <div className="flex justify-between gap-3"><dt className="text-text-muted">Tools</dt><dd className="font-semibold text-text">{m.tools_enabled}/{m.tools_total} aktif</dd></div>
+                    <div className="flex justify-between gap-3"><dt className="text-text-muted">Invokasi 24j</dt><dd className="font-semibold text-text">{m.invocations_24h} · {m.errors_24h} error</dd></div>
+                    <div className="flex justify-between gap-3"><dt className="text-text-muted">Latensi rata-rata</dt><dd className="font-semibold text-text">{fmtMs(m.avg_latency_ms)}</dd></div>
+                    <div className="flex justify-between gap-3"><dt className="text-text-muted">Egress</dt><dd className="text-right font-semibold text-text">{m.allow_local ? "lokal diizinkan" : "privat diblokir"}{m.allowed_hosts.length > 0 ? ` · allowlist ${m.allowed_hosts.length} host` : ""}</dd></div>
+                  </dl>
+                </Card>
+              ))}
+            </div>
+            <Card className="mt-4 hidden overflow-x-auto !p-0 md:block">
               <table className="w-full min-w-[760px] text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
@@ -314,6 +411,7 @@ export function Gateway() {
                 </tbody>
               </table>
             </Card>
+            </>
           )}
 
           {tab === "policy" && <PolicyPanel data={data} />}
@@ -362,14 +460,14 @@ function PolicyPanel({ data }: { data: GatewayOverview }) {
       <div className="mb-1 flex items-center gap-2">
         <ShieldCheck className="h-5 w-5 text-brand-700" />
         <h2 className="text-[16px] font-bold text-text">Policy Gateway Aktif</h2>
-        <Link to="/settings" className="ml-auto text-[13px] font-semibold text-brand-700">Ubah di Pengaturan</Link>
+        <Link to="/settings" className="ml-auto flex min-h-[44px] items-center px-1 text-[13px] font-semibold text-brand-700 md:min-h-0">Ubah di Pengaturan</Link>
       </div>
-      <p className="mb-3 text-[13px] text-text-muted">Aturan yang benar-benar ditegakkan engine saat agent memanggil tool dan berkomunikasi.</p>
+      <p className="mb-3 text-[13px] text-text-muted">Aturan yang benar-benar ditegakkan engine saat agent memanggil tool dan berkomunikasi. <span className="md:hidden">Hanya baca di mobile — ubah lewat Pengaturan.</span></p>
       <div className="divide-y divide-border/70">
         {rows.map((r) => (
           <div key={r.name} className="flex flex-wrap items-center gap-3 py-3">
             <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${r.on ? "bg-brand-700" : "bg-text-muted/40"}`} />
-            <div className="min-w-[220px] flex-1">
+            <div className="min-w-0 flex-1 sm:min-w-[220px]">
               <p className="text-[14px] font-semibold text-text">{r.name}</p>
               <p className="text-[12px] leading-5 text-text-muted">{r.desc}</p>
             </div>

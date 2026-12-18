@@ -6,6 +6,8 @@ import {
 import { api, resolveAgentRoomId, type Account, type AccountListSummary, type Agent, type AgentVersion, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, HeroBand, Modal, Pagination, StatusPill } from "../components/ui";
+import { LoadMore, useIsMobile } from "../components/mobile";
+import { Search } from "lucide-react";
 
 const PAGE_SIZES = [6, 12, 24];
 
@@ -28,7 +30,9 @@ function fmtDate(iso?: string): string {
 
 export function Agents() {
   const { workspace } = useSession();
-  const [params] = useSearchParams();
+  const isMobile = useIsMobile();
+  const [params, setParams] = useSearchParams();
+  const [searchDraft, setSearchDraft] = useState(params.get("q") ?? "");
   const navigate = useNavigate();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -54,9 +58,16 @@ export function Agents() {
     if (filter !== "all") query.set("status", filter);
     if (q) query.set("q", q);
     api.get<{ agents: Agent[]; pagination: PaginationMeta }>(`/agents?${query}`)
-      .then((r) => { setAgents(r.agents); setMeta(r.pagination); })
+      .then((r) => {
+        setAgents((prev) => {
+          if (!isMobile || page <= 1) return r.agents;
+          const seen = new Set(prev.map((a) => a.id));
+          return [...prev, ...r.agents.filter((a) => !seen.has(a.id))];
+        });
+        setMeta(r.pagination);
+      })
       .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
-  }, [workspace, page, perPage, filter, q]);
+  }, [workspace, page, perPage, filter, q, isMobile]);
 
   const loadCounts = useCallback(() => {
     if (!workspace) return;
@@ -139,17 +150,42 @@ export function Agents() {
 
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
 
+      <p className="-mt-2 mb-3 text-[13px] text-text-muted md:hidden">
+        {counts.all} agent terdaftar · {counts.online} online
+      </p>
+      <form
+        className="mb-3 md:hidden"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const next = new URLSearchParams(params);
+          if (searchDraft.trim()) next.set("q", searchDraft.trim());
+          else next.delete("q");
+          setParams(next);
+        }}
+      >
+        <label className="flex min-h-[48px] items-center gap-2 rounded-full border border-border bg-surface px-4">
+          <Search className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+          <input
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
+            placeholder="Cari agent atau role…"
+            aria-label="Cari agent atau role"
+            className="w-full bg-transparent text-[14px] text-text placeholder:text-text-muted focus:outline-none"
+          />
+        </label>
+      </form>
+
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
+        <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
           <Pill active={filter === "all"} onClick={() => setFilter("all")}>Semua ({counts.all})</Pill>
           <Pill active={filter === "online"} onClick={() => setFilter("online")}>Online ({counts.online})</Pill>
           <Pill active={filter === "paused"} onClick={() => setFilter("paused")}>Paused ({counts.paused})</Pill>
           <Pill active={filter === "draft"} onClick={() => setFilter("draft")}>Draft ({counts.draft})</Pill>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="hidden items-center gap-2 md:flex">
           <span className="text-[12px] text-text-muted">{accountSummary ? `${accountSummary.total} Akun Muse · ${accountSummary.connected} terhubung` : `${accounts.length} Akun Muse`}</span>
-          <button type="button" onClick={() => setView("grid")} className={`cursor-pointer rounded-lg border p-2 ${view === "grid" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Grid"><Grid className="h-4 w-4" /></button>
-          <button type="button" onClick={() => setView("table")} className={`cursor-pointer rounded-lg border p-2 ${view === "table" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Tabel"><List className="h-4 w-4" /></button>
+          <button type="button" onClick={() => setView("grid")} className={`flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg border md:h-auto md:w-auto md:p-2 ${view === "grid" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Grid"><Grid className="h-4 w-4" /></button>
+          <button type="button" onClick={() => setView("table")} className={`flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg border md:h-auto md:w-auto md:p-2 ${view === "table" ? "bg-brand-700 text-white" : "border-border text-text-muted"}`} aria-label="Tabel"><List className="h-4 w-4" /></button>
         </div>
       </div>
 
@@ -157,7 +193,7 @@ export function Agents() {
         <Card className="mt-4 py-12 text-center text-sm text-text-muted">
           {counts.all === 0 ? "Belum ada agent. Klik \"Buat Agent\" untuk memulai." : "Tidak ada agent yang cocok dengan filter saat ini."}
         </Card>
-      ) : view === "table" ? (
+      ) : view === "table" && !isMobile ? (
         <Card className="mt-4 overflow-x-auto p-0">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-[11px] uppercase text-text-muted"><tr>
@@ -201,33 +237,49 @@ export function Agents() {
       ) : (
         <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {agents.map((a) => (
-            <Card key={a.id} className="flex flex-col p-4">
+            <Card key={a.id} className="flex min-w-0 flex-col p-4">
               <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
                   <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-100 text-base font-bold text-brand-800">{a.display_name.slice(0, 1).toUpperCase()}</span>
-                  <div className="min-w-0">
-                    <button type="button" onClick={() => navigate(`/agents/${a.id}`)} className="cursor-pointer text-left">
+                  <div className="min-w-0 flex-1">
+                    <button type="button" onClick={() => navigate(`/agents/${a.id}`)} className="block max-w-full cursor-pointer text-left">
                       <h3 className="truncate text-[15px] font-bold text-text hover:text-brand-700">{a.display_name}</h3>
                     </button>
                     <p className="truncate text-[12px] text-text-muted">{a.role_key ?? "—"}</p>
                   </div>
                 </div>
-                <StatusPill status={a.presence ?? a.status} />
+                <span className="shrink-0"><StatusPill status={a.presence ?? a.status} /></span>
               </div>
               {a.description && <p className="mt-2.5 line-clamp-2 text-[12px] text-text-muted">{a.description}</p>}
-              <div className="mt-3">
-                <div className="flex items-center justify-between text-[12px]"><span className="text-text-muted">Kapasitas</span><span className="font-semibold text-text">{a.capacity_percent ?? 0}% terpakai</span></div>
-                <div className="mt-1 h-1.5 w-full rounded-full bg-surface-muted"><div className={`h-1.5 rounded-full ${(a.capacity_percent ?? 0) >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${a.capacity_percent ?? 0}%` }} /></div>
-              </div>
+              {a.capacity_percent != null && (
+                <div className="mt-3">
+                  <div className="flex items-center justify-between text-[12px]"><span className="text-text-muted">Kapasitas</span><span className="font-semibold text-text">{a.capacity_percent}% terpakai</span></div>
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-surface-muted"><div className={`h-1.5 rounded-full ${a.capacity_percent >= 80 ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${Math.min(100, a.capacity_percent)}%` }} /></div>
+                </div>
+              )}
               <div className="mt-3 space-y-1 text-[12px]">
-                <p className="flex items-center justify-between"><span className="text-text-muted">Sesi</span><span className="font-semibold text-text">{sessionLabel(a)}</span></p>
-                <p className="flex items-center justify-between"><span className="text-text-muted">Akun</span><span className="font-semibold text-text">{a.account_label ?? "belum di-bind"}</span></p>
+                <p className="flex items-center justify-between gap-3"><span className="shrink-0 text-text-muted">Sesi</span><span className="truncate text-right font-semibold text-text">{sessionLabel(a)}</span></p>
+                <p className="flex items-center justify-between gap-3"><span className="shrink-0 text-text-muted">Akun</span><span className="truncate text-right font-semibold text-text">{a.account_label ?? "belum di-bind"}</span></p>
               </div>
-              <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
+              <p className="mt-2 text-[12px] leading-relaxed text-text-muted">
                 {a.last_heartbeat_at ? `Heartbeat terakhir ${fmtDate(a.last_heartbeat_at)}` : "Belum ada heartbeat"}
                 {a.created_at ? ` · Dibuat ${fmtDate(a.created_at)}` : ""}
               </p>
-              <div className="mt-auto flex gap-1.5 pt-4">
+              <div className="mt-auto flex gap-2 pt-4">
+                <button
+                  type="button"
+                  onClick={() => { void (async () => { try { navigate(`/rooms/${await resolveAgentRoomId(a.id, a.display_name)}`); } catch { navigate("/rooms"); } })(); }}
+                  className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-brand-100 px-3 text-[13px] font-semibold text-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:hidden"
+                >
+                  <MessagesSquare className="h-4 w-4" aria-hidden="true" /> Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/agents/${a.id}`)}
+                  className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-md border border-border bg-surface px-3 text-[13px] font-semibold text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:hidden"
+                >
+                  Detail
+                </button>
                 {a.status === "disabled" ? (
                   <IconBtn title="Resume" onClick={() => void setStatus(a, "ready")}><Play className="h-4 w-4" /></IconBtn>
                 ) : ONLINE.has(a.status) || a.status === "degraded" || a.status === "error" ? (
@@ -235,15 +287,25 @@ export function Agents() {
                 ) : (
                   <IconBtn title="Pause tersedia setelah publish" disabled><Pause className="h-4 w-4" /></IconBtn>
                 )}
-                <IconBtn title="Buka room agent ini" onClick={() => { void (async () => { try { navigate(`/rooms/${await resolveAgentRoomId(a.id, a.display_name)}`); } catch { navigate("/rooms"); } })(); }}><MessagesSquare className="h-4 w-4" /></IconBtn>
-                <IconBtn title="Detail & versi" onClick={() => navigate(`/agents/${a.id}?tab=versions`)}><Settings className="h-4 w-4" /></IconBtn>
+                <span className="hidden md:contents">
+                  <IconBtn title="Buka room agent ini" onClick={() => { void (async () => { try { navigate(`/rooms/${await resolveAgentRoomId(a.id, a.display_name)}`); } catch { navigate("/rooms"); } })(); }}><MessagesSquare className="h-4 w-4" /></IconBtn>
+                  <IconBtn title="Detail & versi" onClick={() => navigate(`/agents/${a.id}?tab=versions`)}><Settings className="h-4 w-4" /></IconBtn>
+                </span>
               </div>
             </Card>
           ))}
         </div>
       )}
 
-      {meta && meta.total_items > 0 && (
+      {meta && meta.total_items > 0 && isMobile && (
+        <LoadMore
+          shown={agents.length}
+          total={meta.total_items}
+          noun="agent"
+          onLoadMore={() => setPage((p) => p + 1)}
+        />
+      )}
+      {meta && meta.total_items > 0 && !isMobile && (
         <div className="mt-5">
           <Pagination
             page={meta.page}
@@ -283,12 +345,12 @@ export function Agents() {
 
 function Pill({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className={`cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
+    <button type="button" onClick={onClick} className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-3 md:py-1.5 ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
   );
 }
 
 function IconBtn({ title, onClick, disabled, children }: { title: string; onClick?: () => void; disabled?: boolean; children: React.ReactNode }) {
   return (
-    <button type="button" title={title} onClick={onClick} disabled={disabled} className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-40">{children}</button>
+    <button type="button" title={title} aria-label={title} onClick={onClick} disabled={disabled} className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-40 md:h-9 md:w-9">{children}</button>
   );
 }

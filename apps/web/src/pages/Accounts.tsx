@@ -4,6 +4,8 @@ import { Plus, RefreshCw, Zap, RotateCw, Link2Off, Lock, X, Trash2 } from "lucid
 import { api, type Account, type AccountBinding, type AccountListSummary, type AccountUsage, type ActivityItem, type Agent, type AgentBindingRow, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, HeroBand, Modal, Pagination, StatusPill } from "../components/ui";
+import { LoadMore, useIsMobile } from "../components/mobile";
+import { Search } from "lucide-react";
 
 type Filter = "all" | "active" | "limit";
 type Tab = "overview" | "agents" | "quota" | "session" | "log";
@@ -40,7 +42,9 @@ function formatReset(epochSec: number): string {
 
 export function Accounts() {
   const { workspace } = useSession();
-  const [searchParams] = useSearchParams();
+  const isMobile = useIsMobile();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchDraft, setSearchDraft] = useState(searchParams.get("q") ?? "");
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -74,9 +78,17 @@ export function Accounts() {
     if (filter === "limit") params.set("min_used_percent", "80");
     if (query) params.set("q", query);
     api.get<{ accounts: Account[]; pagination: PaginationMeta; summary: AccountListSummary }>(`/accounts?${params}`)
-      .then((r) => { setAccounts(r.accounts); setMeta(r.pagination); setSummary(r.summary); })
+      .then((r) => {
+        setAccounts((prev) => {
+          if (!isMobile || page <= 1) return r.accounts;
+          const seen = new Set(prev.map((a) => a.id));
+          return [...prev, ...r.accounts.filter((a) => !seen.has(a.id))];
+        });
+        setMeta(r.pagination);
+        setSummary(r.summary);
+      })
       .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat"));
-  }, [workspace, page, perPage, filter, query]);
+  }, [workspace, page, perPage, filter, query, isMobile]);
 
   const loadDetail = useCallback((id: string) => {
     api.get<Account>(`/accounts/${id}`).then(setDetail).catch(() => setDetail(null));
@@ -228,15 +240,108 @@ export function Accounts() {
         <Kpi label="Rata-rata Kuota" value={avgQuota == null ? "—" : `${avgQuota}%`} right={<span className="text-[12px] text-text-muted">dari semua akun</span>} />
       </div>
 
+      <form
+        className="mt-4 md:hidden"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const next = new URLSearchParams(searchParams);
+          if (searchDraft.trim()) next.set("q", searchDraft.trim());
+          else next.delete("q");
+          setSearchParams(next);
+        }}
+      >
+        <label className="flex min-h-[48px] items-center gap-2 rounded-full border border-border bg-surface px-4">
+          <Search className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+          <input
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
+            placeholder="Cari akun Muse atau email…"
+            aria-label="Cari akun Muse atau email"
+            className="w-full bg-transparent text-[14px] text-text placeholder:text-text-muted focus:outline-none"
+          />
+        </label>
+      </form>
+
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
+        <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
           <Chip active={filter === "all"} onClick={() => setFilter("all")}>Semua ({totalCount})</Chip>
           <Chip active={filter === "active"} onClick={() => setFilter("active")}>Aktif ({activeCount})</Chip>
           <Chip active={filter === "limit"} onClick={() => setFilter("limit")}>Mendekati Batas ({limitCount})</Chip>
         </div>
       </div>
 
-      <Card className="mt-4 overflow-x-auto p-0">
+      {/* Mobile: account cards (Stitch 02m) instead of the wide table */}
+      <div className="mt-4 flex flex-col gap-3 md:hidden">
+        {accounts.length === 0 ? (
+          <Card className="py-10 text-center text-sm text-text-muted">
+            {totalCount === 0 ? "Belum ada akun. Hubungkan akun pertama Anda." : "Tidak ada akun yang cocok dengan filter saat ini."}
+          </Card>
+        ) : accounts.map((a, i) => {
+          const pct = a.quota?.percent_used;
+          const nearLimit = pct != null && pct >= 80;
+          return (
+            <Card key={a.id} className={`p-4 ${selectedId === a.id ? "border-brand-700/50" : ""}`}>
+              <div className="flex items-start gap-3">
+                <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[15px] font-bold ${AVATAR_BG[i % AVATAR_BG.length]}`}>
+                  {a.label.slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[15px] font-bold text-text">{a.label}</p>
+                  <p className="truncate text-[12px] text-text-muted">
+                    {a.email ?? a.display_identity ?? "—"} · {authType(a.provider_key)}
+                  </p>
+                </div>
+                {nearLimit && a.connection_status === "connected" ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2.5 py-1 text-[12px] font-semibold text-warning">
+                    <span className="h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" /> Mendekati Batas
+                  </span>
+                ) : (
+                  <StatusPill status={a.connection_status} />
+                )}
+              </div>
+              <div className="mt-3">
+                <div className="flex items-center justify-between gap-3 text-[12px]">
+                  <span className="min-w-0 truncate text-text-muted">
+                    Kuota{a.quota?.text ? `: ${a.quota.text}` : a.quota?.plan_value ? `: ${a.quota.plan_value}` : ""}
+                  </span>
+                  <span className="shrink-0 font-semibold text-text">
+                    {pct != null ? `${pct}%` : a.quota?.state === "UNLIMITED" ? "∞" : "—"}
+                  </span>
+                </div>
+                {pct != null && (
+                  <div className="mt-1.5 h-2 w-full rounded-full bg-surface-muted">
+                    <div className={`h-2 rounded-full ${nearLimit ? "bg-warning" : "bg-brand-700"}`} style={{ width: `${Math.min(100, pct)}%` }} />
+                  </div>
+                )}
+                {a.last_error && <p className="mt-2 break-words text-[12px] text-danger">{a.last_error}</p>}
+              </div>
+              <div className="mt-3 flex items-center gap-2 border-t border-border pt-3">
+                <p className="min-w-0 flex-1 truncate text-[12px] text-text-muted">
+                  {a.bound_count} Agent · {relTime(a.health_checked_at)}
+                </p>
+                <button
+                  type="button"
+                  title="Health check"
+                  aria-label={`Health check ${a.label}`}
+                  onClick={() => void act(a.id, "health-check")}
+                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                >
+                  {busy === a.id + "health-check" ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setSelectedId(a.id); setTab("overview"); }}
+                  className="flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-md bg-brand-100 px-4 text-[13px] font-semibold text-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                >
+                  Detail
+                </button>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+
+      <Card className="mt-4 hidden overflow-x-auto p-0 md:block">
         {accounts.length === 0 ? (
           <p className="p-8 text-center text-sm text-text-muted">{totalCount === 0 ? "Belum ada akun. Hubungkan akun pertama Anda." : "Tidak ada akun yang cocok dengan filter saat ini."}</p>
         ) : (
@@ -298,7 +403,10 @@ export function Accounts() {
         )}
       </Card>
 
-      {meta && meta.total_items > 0 && (
+      {meta && meta.total_items > 0 && isMobile && (
+        <LoadMore shown={accounts.length} total={meta.total_items} noun="akun" onLoadMore={() => setPage((pg) => pg + 1)} />
+      )}
+      {meta && meta.total_items > 0 && !isMobile && (
         <div className="mt-5">
           <Pagination
             page={meta.page}
@@ -321,14 +429,14 @@ export function Accounts() {
               <h3 className="text-[16px] font-bold text-text">Detail Akun: {detail.label}</h3>
               <code className="rounded-md bg-surface-muted px-2 py-0.5 text-[11px] text-text-muted">acc_{detail.id.slice(0, 12)}</code>
             </div>
-            <button type="button" onClick={() => setSelectedId(null)} className="cursor-pointer rounded-md p-1 text-text-muted hover:bg-surface-muted" aria-label="Tutup detail"><X className="h-4 w-4" /></button>
+            <button type="button" onClick={() => setSelectedId(null)} className="-mr-2 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted md:mr-0 md:h-8 md:w-8" aria-label="Tutup detail"><X className="h-5 w-5 md:h-4 md:w-4" /></button>
           </div>
           <div className="flex gap-1 overflow-x-auto border-b border-border px-5">
             {([["overview", "Overview"], ["agents", "Agent Terhubung"], ["quota", "Kuota & Pemakaian"], ["session", "Sesi & Kredensial"], ["log", "Log Aktivitas"]] as const).map(([key, lbl]) => (
-              <button key={key} type="button" onClick={() => setTab(key)} className={`whitespace-nowrap cursor-pointer border-b-2 px-3 py-2.5 text-[13px] font-semibold ${tab === key ? "border-brand-700 text-brand-700" : "border-transparent text-text-muted hover:text-text"}`}>{lbl}</button>
+              <button key={key} type="button" onClick={() => setTab(key)} className={`flex min-h-[44px] shrink-0 cursor-pointer items-center whitespace-nowrap border-b-2 px-3 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${tab === key ? "border-brand-700 text-brand-700" : "border-transparent text-text-muted hover:text-text"}`}>{lbl}</button>
             ))}
           </div>
-          <div className="p-5">
+          <div className="p-4 md:p-5">
             {tab === "overview" && (
               <div className="grid gap-4 lg:grid-cols-3">
                 <div className="rounded-xl bg-surface-muted p-4">
@@ -498,7 +606,7 @@ function Kpi({ label, value, right }: { label: string; value: string; right: Rea
 
 function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className={`cursor-pointer rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition-colors ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
+    <button type="button" onClick={onClick} className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-1.5 ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
   );
 }
 
