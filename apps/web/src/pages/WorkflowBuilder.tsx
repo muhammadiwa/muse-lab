@@ -346,7 +346,7 @@ export function WorkflowBuilder() {
     }
   }, [workflowId]);
 
-  const persistNotesDebounced = useCallback((_next: WorkflowStickyNote[]) => {
+  const persistNotesDebounced = useCallback(() => {
     notesDirtyRef.current = true;
     if (notesSaveTimer.current) window.clearTimeout(notesSaveTimer.current);
     // Read the latest notes at fire time, not the captured snapshot.
@@ -649,7 +649,7 @@ export function WorkflowBuilder() {
     const next = notesRef.current.map((n) => (n.id === note.id ? { ...n, ...patch } : n));
     setNotesSync(next);
     if (immediate) void persistNotes(next);
-    else persistNotesDebounced(next);
+    else persistNotesDebounced();
   }
 
   function onPortPointerDown(e: React.PointerEvent, fromKey: string) {
