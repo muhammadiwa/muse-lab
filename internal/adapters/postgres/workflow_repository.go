@@ -212,6 +212,9 @@ func (s *Store) GetWorkflow(ctx context.Context, workspaceID, id uuid.UUID) (*do
 		return nil, err
 	}
 	w.Steps = steps
+	if err := s.loadWorkflowCanvasData(ctx, w); err != nil {
+		return nil, err
+	}
 	return w, nil
 }
 
@@ -225,6 +228,9 @@ func (s *Store) GetWorkflowBySlug(ctx context.Context, workspaceID uuid.UUID, sl
 		return nil, err
 	}
 	w.Steps = steps
+	if err := s.loadWorkflowCanvasData(ctx, w); err != nil {
+		return nil, err
+	}
 	return w, nil
 }
 
@@ -238,6 +244,9 @@ func (s *Store) GetWorkflowByID(ctx context.Context, id uuid.UUID) (*domain.Work
 		return nil, err
 	}
 	w.Steps = steps
+	if err := s.loadWorkflowCanvasData(ctx, w); err != nil {
+		return nil, err
+	}
 	return w, nil
 }
 
@@ -479,6 +488,7 @@ func (s *Store) ListWorkflowRevisions(ctx context.Context, workspaceID, workflow
 
 const workflowRunSelect = `
 	SELECT r.id, r.workspace_id, r.workflow_id, COALESCE(w.name, ''), r.status, r.trigger_source, r.input,
+	       r.partial_from_step_key,
 	       r.error_code, r.retry_of_id, r.created_by, r.started_at, r.finished_at,
 	       r.created_at, r.updated_at
 	FROM workflow_runs r
@@ -489,6 +499,7 @@ func scanWorkflowRun(row rowScanner) (*domain.WorkflowRun, error) {
 	var status string
 	var input []byte
 	err := row.Scan(&r.ID, &r.WorkspaceID, &r.WorkflowID, &r.WorkflowName, &status, &r.TriggerSource, &input,
+		&r.PartialFromStepKey,
 		&r.ErrorCode, &r.RetryOfID, &r.CreatedBy, &r.StartedAt, &r.FinishedAt,
 		&r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -512,7 +523,7 @@ func (s *Store) loadWorkflowRunSteps(ctx context.Context, workspaceID, runID uui
 		       st.kind, st.agent_id, COALESCE(a.display_name, ''), `+primaryAccountLabel+`,
 		       st.prompt_template, st.depends_on, st.timeout_seconds, st.max_retry,
 		       st.on_error, st.output_artifact, st.config, st.retry_backoff_seconds,
-		       st.escalate_to, st.status, st.attempt, st.approval_id,
+		       st.escalate_to, st.status, st.attempt, st.data_source, st.approval_id,
 		       st.task_id, st.task_run_id, st.result_summary, st.error_code,
 		       st.branch_result, st.iteration, st.next_attempt_at, st.last_backoff_seconds,
 		       st.started_at, st.finished_at, st.created_at, st.updated_at
@@ -529,15 +540,19 @@ func (s *Store) loadWorkflowRunSteps(ctx context.Context, workspaceID, runID uui
 		var st domain.WorkflowRunStep
 		var deps, config []byte
 		var status, kind, onError string
+		var dataSource *string
 		if err := rows.Scan(&st.ID, &st.WorkspaceID, &st.WorkflowRunID, &st.StepKey, &st.Position,
 			&st.Name, &kind, &st.AgentID, &st.AgentName, &st.AccountLabel,
 			&st.PromptTemplate, &deps, &st.TimeoutSeconds, &st.MaxRetry,
 			&onError, &st.OutputArtifact, &config, &st.RetryBackoffSeconds,
-			&st.EscalateTo, &status, &st.Attempt, &st.ApprovalID,
+			&st.EscalateTo, &status, &st.Attempt, &dataSource, &st.ApprovalID,
 			&st.TaskID, &st.TaskRunID, &st.ResultSummary, &st.ErrorCode,
 			&st.BranchResult, &st.Iteration, &st.NextAttemptAt, &st.LastBackoffSeconds,
 			&st.StartedAt, &st.FinishedAt, &st.CreatedAt, &st.UpdatedAt); err != nil {
 			return nil, err
+		}
+		if dataSource != nil {
+			st.DataSource = *dataSource
 		}
 		st.Status = domain.WorkflowRunStepStatus(status)
 		st.Kind = domain.WorkflowStepKind(kind)
@@ -571,9 +586,9 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, r *domain.WorkflowRun) er
 	}
 	input, _ := json.Marshal(r.Input)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO workflow_runs (id, workspace_id, workflow_id, status, trigger_source, input, retry_of_id, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		r.ID, r.WorkspaceID, r.WorkflowID, string(r.Status), r.TriggerSource, input, r.RetryOfID, r.CreatedBy); err != nil {
+		INSERT INTO workflow_runs (id, workspace_id, workflow_id, status, trigger_source, input, partial_from_step_key, retry_of_id, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		r.ID, r.WorkspaceID, r.WorkflowID, string(r.Status), r.TriggerSource, input, r.PartialFromStepKey, r.RetryOfID, r.CreatedBy); err != nil {
 		if isForeignKeyViolation(err) {
 			return domain.ErrConflict
 		}
@@ -603,15 +618,15 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, r *domain.WorkflowRun) er
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO workflow_run_steps (id, workspace_id, workflow_run_id, step_key, position, name,
 			    kind, agent_id, prompt_template, depends_on, timeout_seconds, max_retry, on_error,
-			    output_artifact, config, retry_backoff_seconds, escalate_to, status, attempt,
+			    output_artifact, config, retry_backoff_seconds, escalate_to, status, attempt, data_source,
 			    approval_id, task_id, task_run_id, result_summary,
 			    error_code, branch_result, iteration, next_attempt_at, last_backoff_seconds,
 			    started_at, finished_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
 			st.ID, st.WorkspaceID, st.WorkflowRunID, st.StepKey, st.Position, st.Name,
 			string(st.Kind), st.AgentID, st.PromptTemplate, deps, st.TimeoutSeconds, st.MaxRetry,
 			string(st.OnError), st.OutputArtifact, config, st.RetryBackoffSeconds, st.EscalateTo,
-			string(st.Status), st.Attempt, st.ApprovalID,
+			string(st.Status), st.Attempt, dataSourceArg(st.DataSource), st.ApprovalID,
 			st.TaskID, st.TaskRunID, st.ResultSummary, st.ErrorCode,
 			st.BranchResult, st.Iteration, st.NextAttemptAt, st.LastBackoffSeconds,
 			st.StartedAt, st.FinishedAt); err != nil {
@@ -851,6 +866,186 @@ func tokensFromUsage(usage map[string]any) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// dataSourceArg maps the empty data source to SQL NULL.
+func dataSourceArg(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+
+// loadWorkflowCanvasData attaches sticky notes and pinned data to a
+// workflow definition (builder canvas state, n8n parity).
+func (s *Store) loadWorkflowCanvasData(ctx context.Context, w *domain.Workflow) error {
+	w.StickyNotes = []domain.WorkflowStickyNote{}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, workspace_id, workflow_id, text, color, pos_x, pos_y, width, height,
+		       created_at, updated_at
+		FROM workflow_sticky_notes
+		WHERE workspace_id = $1 AND workflow_id = $2
+		ORDER BY created_at ASC, id ASC`, w.WorkspaceID, w.ID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var n domain.WorkflowStickyNote
+		if err := rows.Scan(&n.ID, &n.WorkspaceID, &n.WorkflowID, &n.Text, &n.Color,
+			&n.PosX, &n.PosY, &n.Width, &n.Height, &n.CreatedAt, &n.UpdatedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		w.StickyNotes = append(w.StickyNotes, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	w.PinnedData = []domain.WorkflowPinnedData{}
+	pinRows, err := s.pool.Query(ctx, `
+		SELECT id, workspace_id, workflow_id, step_key, data, source, source_run_id,
+		       created_by, created_at, updated_at
+		FROM workflow_pinned_data
+		WHERE workspace_id = $1 AND workflow_id = $2
+		ORDER BY step_key ASC`, w.WorkspaceID, w.ID)
+	if err != nil {
+		return err
+	}
+	defer pinRows.Close()
+	for pinRows.Next() {
+		var pin domain.WorkflowPinnedData
+		var raw []byte
+		if err := pinRows.Scan(&pin.ID, &pin.WorkspaceID, &pin.WorkflowID, &pin.StepKey,
+			&raw, &pin.Source, &pin.SourceRunID, &pin.CreatedBy,
+			&pin.CreatedAt, &pin.UpdatedAt); err != nil {
+			return err
+		}
+		_ = json.Unmarshal(raw, &pin.Data)
+		w.PinnedData = append(w.PinnedData, pin)
+	}
+	return pinRows.Err()
+}
+
+// ReplaceWorkflowStickyNotes replaces all canvas notes of one workflow
+// in a single transaction; note IDs come from the client so undo/redo
+// snapshots keep stable identities.
+func (s *Store) ReplaceWorkflowStickyNotes(ctx context.Context, workspaceID, workflowID uuid.UUID, notes []domain.WorkflowStickyNote) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workflows WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL)`,
+		workspaceID, workflowID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return domain.ErrNotFound
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM workflow_sticky_notes WHERE workspace_id = $1 AND workflow_id = $2`,
+		workspaceID, workflowID); err != nil {
+		return err
+	}
+	for i := range notes {
+		n := &notes[i]
+		if n.ID == uuid.Nil {
+			n.ID = uuid.New()
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workflow_sticky_notes (id, workspace_id, workflow_id, text, color,
+			    pos_x, pos_y, width, height)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, color = EXCLUDED.color,
+			    pos_x = EXCLUDED.pos_x, pos_y = EXCLUDED.pos_y,
+			    width = EXCLUDED.width, height = EXCLUDED.height, updated_at = now()
+			WHERE workflow_sticky_notes.workspace_id = EXCLUDED.workspace_id
+			  AND workflow_sticky_notes.workflow_id = EXCLUDED.workflow_id`,
+			n.ID, workspaceID, workflowID, n.Text, n.Color,
+			n.PosX, n.PosY, n.Width, n.Height); err != nil {
+			if isUniqueViolation(err) || isForeignKeyViolation(err) {
+				return domain.ErrConflict
+			}
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) UpsertWorkflowPinnedData(ctx context.Context, pin *domain.WorkflowPinnedData) error {
+	if pin.ID == uuid.Nil {
+		pin.ID = uuid.New()
+	}
+	raw, err := json.Marshal(pin.Data)
+	if err != nil {
+		return domain.ErrInvalidInput
+	}
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workflows WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL)`,
+		pin.WorkspaceID, pin.WorkflowID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return domain.ErrNotFound
+	}
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO workflow_pinned_data (id, workspace_id, workflow_id, step_key, data,
+		    source, source_run_id, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT (workflow_id, step_key) DO UPDATE SET
+		    data = EXCLUDED.data, source = EXCLUDED.source,
+		    source_run_id = EXCLUDED.source_run_id, created_by = EXCLUDED.created_by,
+		    updated_at = now()`,
+		pin.ID, pin.WorkspaceID, pin.WorkflowID, pin.StepKey, raw,
+		pin.Source, pin.SourceRunID, pin.CreatedBy)
+	if isForeignKeyViolation(err) {
+		return domain.ErrConflict
+	}
+	return err
+}
+
+func (s *Store) DeleteWorkflowPinnedData(ctx context.Context, workspaceID, workflowID uuid.UUID, stepKey string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM workflow_pinned_data
+		WHERE workspace_id = $1 AND workflow_id = $2 AND step_key = $3`,
+		workspaceID, workflowID, stepKey)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// LatestWorkflowStepResults returns the newest succeeded result per step
+// key across all runs of the workflow (partial execution + pin source).
+func (s *Store) LatestWorkflowStepResults(ctx context.Context, workspaceID, workflowID uuid.UUID) (map[string]ports.LatestWorkflowStepResult, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ON (st.step_key)
+		       st.step_key, COALESCE(st.result_summary, ''), st.branch_result,
+		       st.workflow_run_id, st.finished_at
+		FROM workflow_run_steps st
+		JOIN workflow_runs r ON r.id = st.workflow_run_id
+		WHERE st.workspace_id = $1 AND r.workflow_id = $2 AND st.status = 'succeeded'
+		ORDER BY st.step_key, r.created_at DESC, st.finished_at DESC NULLS LAST`,
+		workspaceID, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ports.LatestWorkflowStepResult{}
+	for rows.Next() {
+		var res ports.LatestWorkflowStepResult
+		if err := rows.Scan(&res.StepKey, &res.Result, &res.BranchResult,
+			&res.RunID, &res.FinishedAt); err != nil {
+			return nil, err
+		}
+		out[res.StepKey] = res
+	}
+	return out, rows.Err()
 }
 
 var _ ports.WorkflowRepository = (*Store)(nil)

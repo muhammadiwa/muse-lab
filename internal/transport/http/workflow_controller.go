@@ -43,16 +43,16 @@ type workflowRequest struct {
 }
 
 type workflowStepResponse struct {
-	ID             string   `json:"id"`
-	StepKey        string   `json:"step_key"`
-	Position       int      `json:"position"`
-	Name           string   `json:"name"`
-	Kind           string   `json:"kind"`
-	AgentID        string   `json:"agent_id,omitempty"`
-	AgentName      string   `json:"agent_name,omitempty"`
-	AccountLabel   string   `json:"account_label,omitempty"`
-	PromptTemplate string   `json:"prompt_template"`
-	DependsOn      []string `json:"depends_on"`
+	ID                  string         `json:"id"`
+	StepKey             string         `json:"step_key"`
+	Position            int            `json:"position"`
+	Name                string         `json:"name"`
+	Kind                string         `json:"kind"`
+	AgentID             string         `json:"agent_id,omitempty"`
+	AgentName           string         `json:"agent_name,omitempty"`
+	AccountLabel        string         `json:"account_label,omitempty"`
+	PromptTemplate      string         `json:"prompt_template"`
+	DependsOn           []string       `json:"depends_on"`
 	TimeoutSeconds      int            `json:"timeout_seconds"`
 	MaxRetry            int            `json:"max_retry"`
 	OnError             string         `json:"on_error"`
@@ -79,23 +79,43 @@ type workflowTriggerResponse struct {
 	GitHubPath              string     `json:"github_path,omitempty"`
 }
 
+type workflowStickyNoteResponse struct {
+	ID     string  `json:"id"`
+	Text   string  `json:"text"`
+	Color  string  `json:"color"`
+	PosX   float64 `json:"pos_x"`
+	PosY   float64 `json:"pos_y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+type workflowPinnedDataResponse struct {
+	StepKey     string    `json:"step_key"`
+	Data        any       `json:"data"`
+	Source      string    `json:"source"`
+	SourceRunID *string   `json:"source_run_id,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 type workflowResponse struct {
-	ID                 string                  `json:"id"`
-	Slug               string                  `json:"slug"`
-	Name               string                  `json:"name"`
-	Description        *string                 `json:"description,omitempty"`
-	Status             string                  `json:"status"`
-	Version            int                     `json:"version"`
-	Steps              []workflowStepResponse  `json:"steps"`
-	RunCount           int                     `json:"run_count"`
-	RunsSucceeded      int                     `json:"runs_succeeded"`
-	RunsFailed         int                     `json:"runs_failed"`
-	SuccessRatePercent *float64                `json:"success_rate_percent,omitempty"`
-	LastRunAt          *time.Time              `json:"last_run_at,omitempty"`
-	LastRunStatus      *string                 `json:"last_run_status,omitempty"`
-	Trigger            workflowTriggerResponse `json:"trigger"`
-	CreatedAt          time.Time               `json:"created_at"`
-	UpdatedAt          time.Time               `json:"updated_at"`
+	ID                 string                       `json:"id"`
+	Slug               string                       `json:"slug"`
+	Name               string                       `json:"name"`
+	Description        *string                      `json:"description,omitempty"`
+	Status             string                       `json:"status"`
+	Version            int                          `json:"version"`
+	Steps              []workflowStepResponse       `json:"steps"`
+	RunCount           int                          `json:"run_count"`
+	RunsSucceeded      int                          `json:"runs_succeeded"`
+	RunsFailed         int                          `json:"runs_failed"`
+	SuccessRatePercent *float64                     `json:"success_rate_percent,omitempty"`
+	LastRunAt          *time.Time                   `json:"last_run_at,omitempty"`
+	LastRunStatus      *string                      `json:"last_run_status,omitempty"`
+	Trigger            workflowTriggerResponse      `json:"trigger"`
+	StickyNotes        []workflowStickyNoteResponse `json:"sticky_notes"`
+	PinnedData         []workflowPinnedDataResponse `json:"pinned_data"`
+	CreatedAt          time.Time                    `json:"created_at"`
+	UpdatedAt          time.Time                    `json:"updated_at"`
 }
 
 func toWorkflowResponse(w *domain.Workflow) workflowResponse {
@@ -136,7 +156,22 @@ func toWorkflowResponse(w *domain.Workflow) workflowResponse {
 	if w.TriggerType == domain.WorkflowTriggerGitHub {
 		trigger.GitHubPath = "/api/v1/hooks/github/" + w.ID.String()
 	}
+	notes := make([]workflowStickyNoteResponse, 0, len(w.StickyNotes))
+	for _, n := range w.StickyNotes {
+		notes = append(notes, workflowStickyNoteResponse{
+			ID: n.ID.String(), Text: n.Text, Color: n.Color,
+			PosX: n.PosX, PosY: n.PosY, Width: n.Width, Height: n.Height,
+		})
+	}
+	pins := make([]workflowPinnedDataResponse, 0, len(w.PinnedData))
+	for _, pin := range w.PinnedData {
+		pins = append(pins, workflowPinnedDataResponse{
+			StepKey: pin.StepKey, Data: pin.Data, Source: pin.Source,
+			SourceRunID: uuidPtrStr(pin.SourceRunID), UpdatedAt: pin.UpdatedAt,
+		})
+	}
 	return workflowResponse{
+		StickyNotes: notes, PinnedData: pins,
 		ID: w.ID.String(), Slug: w.Slug, Name: w.Name, Description: w.Description,
 		Status: string(w.Status), Version: w.Version, Steps: steps, RunCount: w.RunCount,
 		RunsSucceeded: w.RunsSucceeded, RunsFailed: w.RunsFailed,
@@ -158,16 +193,16 @@ type workflowToolCallResponse struct {
 }
 
 type workflowRunStepResponse struct {
-	ID             string                     `json:"id"`
-	StepKey        string                     `json:"step_key"`
-	Position       int                        `json:"position"`
-	Name           string                     `json:"name"`
-	Kind           string                     `json:"kind"`
-	AgentID        string                     `json:"agent_id,omitempty"`
-	AgentName      string                     `json:"agent_name,omitempty"`
-	AccountLabel   string                     `json:"account_label,omitempty"`
-	PromptTemplate string                     `json:"prompt_template"`
-	DependsOn      []string                   `json:"depends_on"`
+	ID                  string                     `json:"id"`
+	StepKey             string                     `json:"step_key"`
+	Position            int                        `json:"position"`
+	Name                string                     `json:"name"`
+	Kind                string                     `json:"kind"`
+	AgentID             string                     `json:"agent_id,omitempty"`
+	AgentName           string                     `json:"agent_name,omitempty"`
+	AccountLabel        string                     `json:"account_label,omitempty"`
+	PromptTemplate      string                     `json:"prompt_template"`
+	DependsOn           []string                   `json:"depends_on"`
 	TimeoutSeconds      int                        `json:"timeout_seconds"`
 	MaxRetry            int                        `json:"max_retry"`
 	OnError             string                     `json:"on_error"`
@@ -177,20 +212,21 @@ type workflowRunStepResponse struct {
 	EscalateTo          *string                    `json:"escalate_to,omitempty"`
 	Status              string                     `json:"status"`
 	Attempt             int                        `json:"attempt"`
+	DataSource          string                     `json:"data_source,omitempty"`
 	BranchResult        *bool                      `json:"branch_result,omitempty"`
 	Iteration           int                        `json:"iteration"`
 	NextAttemptAt       *time.Time                 `json:"next_attempt_at,omitempty"`
 	LastBackoffSeconds  int                        `json:"last_backoff_seconds"`
-	ApprovalID     *string                    `json:"approval_id,omitempty"`
-	TaskID         *string                    `json:"task_id,omitempty"`
-	TaskRunID      *string                    `json:"task_run_id,omitempty"`
-	ResultSummary  *string                    `json:"result_summary,omitempty"`
-	ErrorCode      *string                    `json:"error_code,omitempty"`
-	StartedAt      *time.Time                 `json:"started_at,omitempty"`
-	FinishedAt     *time.Time                 `json:"finished_at,omitempty"`
-	DurationMs     *int64                     `json:"duration_ms,omitempty"`
-	Tokens         *int64                     `json:"tokens,omitempty"`
-	ToolCalls      []workflowToolCallResponse `json:"tool_calls"`
+	ApprovalID          *string                    `json:"approval_id,omitempty"`
+	TaskID              *string                    `json:"task_id,omitempty"`
+	TaskRunID           *string                    `json:"task_run_id,omitempty"`
+	ResultSummary       *string                    `json:"result_summary,omitempty"`
+	ErrorCode           *string                    `json:"error_code,omitempty"`
+	StartedAt           *time.Time                 `json:"started_at,omitempty"`
+	FinishedAt          *time.Time                 `json:"finished_at,omitempty"`
+	DurationMs          *int64                     `json:"duration_ms,omitempty"`
+	Tokens              *int64                     `json:"tokens,omitempty"`
+	ToolCalls           []workflowToolCallResponse `json:"tool_calls"`
 }
 
 type workflowRunResponse struct {
@@ -199,6 +235,7 @@ type workflowRunResponse struct {
 	WorkflowName  string                    `json:"workflow_name,omitempty"`
 	Status        string                    `json:"status"`
 	TriggerSource string                    `json:"trigger_source"`
+	PartialFrom   *string                   `json:"partial_from_step_key,omitempty"`
 	Input         map[string]any            `json:"input"`
 	ErrorCode     *string                   `json:"error_code,omitempty"`
 	RetryOfID     *string                   `json:"retry_of_id,omitempty"`
@@ -256,11 +293,11 @@ func toWorkflowRunResponse(r *domain.WorkflowRun) workflowRunResponse {
 			OnError: string(st.OnError), OutputArtifact: st.OutputArtifact,
 			Config: config, RetryBackoffSeconds: st.RetryBackoffSeconds,
 			EscalateTo: st.EscalateTo,
-			Status:     string(st.Status), Attempt: st.Attempt,
+			Status:     string(st.Status), Attempt: st.Attempt, DataSource: st.DataSource,
 			BranchResult: st.BranchResult, Iteration: st.Iteration,
 			NextAttemptAt: st.NextAttemptAt, LastBackoffSeconds: st.LastBackoffSeconds,
 			ApprovalID: uuidPtrStr(st.ApprovalID),
-			TaskID: uuidPtrStr(st.TaskID), TaskRunID: uuidPtrStr(st.TaskRunID),
+			TaskID:     uuidPtrStr(st.TaskID), TaskRunID: uuidPtrStr(st.TaskRunID),
 			ResultSummary: st.ResultSummary, ErrorCode: st.ErrorCode,
 			StartedAt: st.StartedAt, FinishedAt: st.FinishedAt,
 			DurationMs: durationMs, Tokens: st.Tokens, ToolCalls: toolCalls,
@@ -272,7 +309,8 @@ func toWorkflowRunResponse(r *domain.WorkflowRun) workflowRunResponse {
 	}
 	return workflowRunResponse{
 		ID: r.ID.String(), WorkflowID: r.WorkflowID.String(), WorkflowName: r.WorkflowName,
-		Status: string(r.Status), TriggerSource: r.TriggerSource, Input: input, ErrorCode: r.ErrorCode,
+		Status: string(r.Status), TriggerSource: r.TriggerSource, PartialFrom: r.PartialFromStepKey,
+		Input: input, ErrorCode: r.ErrorCode,
 		RetryOfID: uuidPtrStr(r.RetryOfID), Steps: steps,
 		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
@@ -592,11 +630,11 @@ func (s *Server) handleSetWorkflowTrigger(w http.ResponseWriter, r *http.Request
 	}
 	uid, _ := UserID(r.Context())
 	var req struct {
-		Type                    string `json:"type"`
-		ScheduleKind            string `json:"schedule_kind"`
-		ScheduleTime            string `json:"schedule_time"`
-		ScheduleIntervalMinutes int    `json:"schedule_interval_minutes"`
-		ScheduleTimezone        string `json:"schedule_timezone"`
+		Type                    string   `json:"type"`
+		ScheduleKind            string   `json:"schedule_kind"`
+		ScheduleTime            string   `json:"schedule_time"`
+		ScheduleIntervalMinutes int      `json:"schedule_interval_minutes"`
+		ScheduleTimezone        string   `json:"schedule_timezone"`
 		RotateWebhookSecret     bool     `json:"rotate_webhook_secret"`
 		GitHubEvents            []string `json:"github_events"`
 	}
@@ -803,4 +841,137 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		"matched": true, "run_id": run.ID.String(),
 		"workflow_id": run.WorkflowID.String(), "status": string(run.Status),
 	})
+}
+
+// --- Canvas data handlers: sticky notes, pin data, partial execution ---
+
+func (s *Server) handleReplaceStickyNotes(w http.ResponseWriter, r *http.Request) {
+	if !s.opsOr500(w, r) {
+		return
+	}
+	ws, id, ok := s.workflowIDFromURL(w, r, "workflowId")
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	var req struct {
+		Notes []struct {
+			ID     string  `json:"id"`
+			Text   string  `json:"text"`
+			Color  string  `json:"color"`
+			PosX   float64 `json:"pos_x"`
+			PosY   float64 `json:"pos_y"`
+			Width  float64 `json:"width"`
+			Height float64 `json:"height"`
+		} `json:"notes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	inputs := make([]application.StickyNoteInput, 0, len(req.Notes))
+	for _, n := range req.Notes {
+		var noteID uuid.UUID
+		if strings.TrimSpace(n.ID) != "" {
+			parsed, err := uuid.Parse(n.ID)
+			if err != nil {
+				writeError(w, r, domain.ErrInvalidInput)
+				return
+			}
+			noteID = parsed
+		}
+		inputs = append(inputs, application.StickyNoteInput{
+			ID: noteID, Text: n.Text, Color: n.Color,
+			PosX: n.PosX, PosY: n.PosY, Width: n.Width, Height: n.Height,
+		})
+	}
+	wf, err := s.ops.ReplaceWorkflowStickyNotes(r.Context(), ws, uid, id, inputs)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowResponse(wf))
+}
+
+func (s *Server) handlePinWorkflowStep(w http.ResponseWriter, r *http.Request) {
+	if !s.opsOr500(w, r) {
+		return
+	}
+	ws, id, ok := s.workflowIDFromURL(w, r, "workflowId")
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	var req struct {
+		Data any `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
+		writeError(w, r, &domain.ValidationError{Message: "Body pin harus JSON berbentuk {\"data\": <nilai JSON> }."})
+		return
+	}
+	wf, err := s.ops.PinWorkflowStepData(r.Context(), ws, uid, id, chi.URLParam(r, "stepKey"), req.Data)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowResponse(wf))
+}
+
+func (s *Server) handlePinWorkflowStepFromLastRun(w http.ResponseWriter, r *http.Request) {
+	if !s.opsOr500(w, r) {
+		return
+	}
+	ws, id, ok := s.workflowIDFromURL(w, r, "workflowId")
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	wf, err := s.ops.PinWorkflowStepFromLastRun(r.Context(), ws, uid, id, chi.URLParam(r, "stepKey"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowResponse(wf))
+}
+
+func (s *Server) handleUnpinWorkflowStep(w http.ResponseWriter, r *http.Request) {
+	if !s.opsOr500(w, r) {
+		return
+	}
+	ws, id, ok := s.workflowIDFromURL(w, r, "workflowId")
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	wf, err := s.ops.UnpinWorkflowStepData(r.Context(), ws, uid, id, chi.URLParam(r, "stepKey"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowResponse(wf))
+}
+
+func (s *Server) handlePartialRunWorkflow(w http.ResponseWriter, r *http.Request) {
+	if !s.opsOr500(w, r) {
+		return
+	}
+	ws, id, ok := s.workflowIDFromURL(w, r, "workflowId")
+	if !ok {
+		return
+	}
+	uid, _ := UserID(r.Context())
+	var req struct {
+		FromStepKey string         `json:"from_step_key"`
+		Input       map[string]any `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.FromStepKey) == "" {
+		writeError(w, r, &domain.ValidationError{Message: "Partial execution butuh from_step_key: node awal eksekusi."})
+		return
+	}
+	run, err := s.ops.StartWorkflowPartialRun(r.Context(), ws, uid, id, req.FromStepKey, req.Input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toWorkflowRunResponse(run))
 }

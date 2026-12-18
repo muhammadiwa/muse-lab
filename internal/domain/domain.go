@@ -9,13 +9,24 @@ import (
 
 // Sentinel domain errors.
 var (
-	ErrNotFound        = errors.New("not found")
-	ErrConflict        = errors.New("conflict")
-	ErrInvalidInput    = errors.New("invalid input")
+	ErrNotFound            = errors.New("not found")
+	ErrConflict            = errors.New("conflict")
+	ErrInvalidInput        = errors.New("invalid input")
 	ErrUnauthenticated     = errors.New("unauthenticated")
 	ErrForbidden           = errors.New("forbidden")
 	ErrProviderUnreachable = errors.New("provider unreachable")
 )
+
+// ValidationError carries a human-readable message that is safe to show
+// to the user (expression syntax, partial-run prerequisites, ...). It
+// matches ErrInvalidInput via errors.Is so existing handling still works.
+type ValidationError struct {
+	Message string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
+func (e *ValidationError) Is(target error) bool { return target == ErrInvalidInput }
 
 // UserStatus is a user account's lifecycle state.
 type UserStatus string

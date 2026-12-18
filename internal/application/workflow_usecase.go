@@ -201,6 +201,9 @@ func (u *OpsUseCase) validateWorkflowSteps(ctx context.Context, workspaceID uuid
 			}
 			config["branch"] = branch
 		}
+		if err := validateStepExpressions(name, prompt, config); err != nil {
+			return nil, err
+		}
 		var agentID *uuid.UUID
 		agentName := ""
 		if in.AgentID != uuid.Nil {
@@ -701,7 +704,7 @@ func (u *OpsUseCase) SetWorkflowTrigger(ctx context.Context, workspaceID, userID
 				ref := &domain.SecretRef{
 					ID: uuid.New(), WorkspaceID: workspaceID,
 					Provider: "github", VaultKey: "workflows/" + id.String() + "/github-webhook",
-					SecretType: "github_webhook_secret",
+					SecretType:          "github_webhook_secret",
 					EncryptedCiphertext: ciphertext, WrappedDataKey: wrapped,
 					KekFingerprint: u.vault.Fingerprint(), MaskedHint: maskHint(plainSecret),
 					CreatedBy: &userID,
@@ -752,7 +755,7 @@ func (u *OpsUseCase) FireWorkflowWebhook(ctx context.Context, workflowID uuid.UU
 	if w.CreatedBy != nil {
 		userID = *w.CreatedBy
 	}
-	return u.startWorkflowRun(ctx, w, userID, input, "webhook", true)
+	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "webhook", requirePublished: true})
 }
 
 // FireGitHubWebhook verifies a GitHub delivery (HMAC-SHA256 signature
@@ -817,7 +820,7 @@ func (u *OpsUseCase) FireGitHubWebhook(ctx context.Context, workflowID uuid.UUID
 	if w.CreatedBy != nil {
 		userID = *w.CreatedBy
 	}
-	run, err := u.startWorkflowRun(ctx, w, userID, input, "github", true)
+	run, err := u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "github", requirePublished: true})
 	return run, err == nil, err
 }
 
@@ -875,7 +878,7 @@ func (u *OpsUseCase) runDueSchedules(ctx context.Context) {
 			userID = *fresh.CreatedBy
 		}
 		if _, err := u.startWorkflowRun(ctx, fresh, userID,
-			map[string]any{"prompt": "Jadwal otomatis: " + fresh.Name}, "schedule", true); err != nil && u.log != nil {
+			map[string]any{"prompt": "Jadwal otomatis: " + fresh.Name}, workflowRunOptions{source: "schedule", requirePublished: true}); err != nil && u.log != nil {
 			u.log.Error("scheduled workflow start failed", "workflow_id", w.ID.String(), "err", err)
 		}
 	}
@@ -978,7 +981,7 @@ func (u *OpsUseCase) StartWorkflowRun(ctx context.Context, workspaceID, userID, 
 	if err != nil {
 		return nil, err
 	}
-	return u.startWorkflowRun(ctx, w, userID, input, "manual", true)
+	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "manual", requirePublished: true})
 }
 
 // StartWorkflowTestRun is the builder's Test Run: allowed on drafts so a
@@ -988,11 +991,19 @@ func (u *OpsUseCase) StartWorkflowTestRun(ctx context.Context, workspaceID, user
 	if err != nil {
 		return nil, err
 	}
-	return u.startWorkflowRun(ctx, w, userID, input, "test", false)
+	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "test"})
 }
 
-func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, userID uuid.UUID, input map[string]any, source string, requirePublished bool) (*domain.WorkflowRun, error) {
-	if w.Status == domain.WorkflowArchived || (requirePublished && w.Status != domain.WorkflowPublished) {
+// workflowRunOptions selects how a run starts: trigger source, publish
+// gate, and partial execution start node ("" = full run).
+type workflowRunOptions struct {
+	source           string
+	requirePublished bool
+	partialFrom      string
+}
+
+func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, userID uuid.UUID, input map[string]any, opts workflowRunOptions) (*domain.WorkflowRun, error) {
+	if w.Status == domain.WorkflowArchived || (opts.requirePublished && w.Status != domain.WorkflowPublished) {
 		return nil, domain.ErrConflict
 	}
 	ordered, err := domain.TopoSortSteps(w.Steps)
@@ -1006,13 +1017,97 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 	if userID != uuid.Nil {
 		createdBy = &userID
 	}
+
+	pins := map[string]domain.WorkflowPinnedData{}
+	for _, pin := range w.PinnedData {
+		pins[pin.StepKey] = pin
+	}
+
+	// Partial execution sets: execute = start node + downstream (plus
+	// escalation targets of executing steps); needed = ancestors the
+	// executing set depends on; everything else is skipped honestly.
+	execute := map[string]bool{}
+	needed := map[string]bool{}
+	if opts.partialFrom != "" {
+		dependents := map[string][]string{}
+		byKey := map[string]domain.WorkflowStep{}
+		for _, st := range ordered {
+			byKey[st.StepKey] = st
+			for _, dep := range st.DependsOn {
+				dependents[dep] = append(dependents[dep], st.StepKey)
+			}
+		}
+		queue := []string{opts.partialFrom}
+		for len(queue) > 0 {
+			key := queue[0]
+			queue = queue[1:]
+			if execute[key] {
+				continue
+			}
+			execute[key] = true
+			queue = append(queue, dependents[key]...)
+			if st, ok := byKey[key]; ok && st.OnError == domain.WorkflowOnErrorEscalate && st.EscalateTo != nil {
+				queue = append(queue, *st.EscalateTo)
+			}
+		}
+		var markAncestors func(key string)
+		markAncestors = func(key string) {
+			for _, dep := range byKey[key].DependsOn {
+				if execute[dep] || needed[dep] {
+					continue
+				}
+				needed[dep] = true
+				markAncestors(dep)
+			}
+		}
+		for key := range execute {
+			markAncestors(key)
+		}
+	}
+
+	// Upstream data for partial execution: pin first, then the latest
+	// succeeded run result. Missing data rejects the start before any
+	// run row exists, naming the nodes that need data.
+	var latest map[string]ports.LatestWorkflowStepResult
+	if len(needed) > 0 {
+		latest, err = u.store.LatestWorkflowStepResults(ctx, w.WorkspaceID, w.ID)
+		if err != nil {
+			return nil, err
+		}
+		var missing []string
+		for _, st := range ordered {
+			if !needed[st.StepKey] {
+				continue
+			}
+			if _, pinned := pins[st.StepKey]; pinned {
+				continue
+			}
+			if _, ok := latest[st.StepKey]; !ok {
+				missing = append(missing, fmt.Sprintf("%q (%s)", st.Name, st.StepKey))
+			}
+		}
+		if len(missing) > 0 {
+			return nil, &domain.ValidationError{
+				Message: fmt.Sprintf(
+					"Partial execution dari node %q belum bisa jalan: node upstream %s belum punya data pin dan belum pernah sukses di run sebelumnya. Jalankan workflow penuh dulu, atau pin data node tersebut, lalu coba lagi.",
+					opts.partialFrom, strings.Join(missing, ", ")),
+			}
+		}
+	}
+
 	run := &domain.WorkflowRun{
 		ID: uuid.New(), WorkspaceID: w.WorkspaceID, WorkflowID: w.ID,
-		Status: domain.WorkflowRunQueued, TriggerSource: source,
+		Status: domain.WorkflowRunQueued, TriggerSource: opts.source,
 		Input: input, CreatedBy: createdBy,
 	}
+	if opts.partialFrom != "" {
+		from := opts.partialFrom
+		run.PartialFromStepKey = &from
+	}
+	now := time.Now()
+	pinnedCount, reusedCount := 0, 0
 	for i, st := range ordered {
-		run.Steps = append(run.Steps, domain.WorkflowRunStep{
+		step := domain.WorkflowRunStep{
 			ID: uuid.New(), StepKey: st.StepKey, Position: i + 1, Name: st.Name,
 			Kind: st.Kind, AgentID: st.AgentID, PromptTemplate: st.PromptTemplate,
 			DependsOn: st.DependsOn, TimeoutSeconds: st.TimeoutSeconds,
@@ -1020,20 +1115,60 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 			Config: st.Config, RetryBackoffSeconds: st.RetryBackoffSeconds,
 			EscalateTo: st.EscalateTo,
 			Status:     domain.WorkflowStepPending,
-		})
+		}
+		pin, pinned := pins[st.StepKey]
+		switch {
+		case opts.partialFrom != "" && !execute[st.StepKey] && !needed[st.StepKey]:
+			reason := fmt.Sprintf("Dilewati: partial execution mulai dari node %q; node ini di luar jalur eksekusi.", opts.partialFrom)
+			step.Status = domain.WorkflowStepSkipped
+			step.ResultSummary = &reason
+			step.StartedAt = &now
+			step.FinishedAt = &now
+		case needed[st.StepKey] && !pinned:
+			// Upstream of a partial run: carry the latest succeeded
+			// result without re-executing (attempt stays 0).
+			result := latest[st.StepKey]
+			step.Status = domain.WorkflowStepSucceeded
+			step.DataSource = "reused"
+			step.ResultSummary = &result.Result
+			step.BranchResult = result.BranchResult
+			step.StartedAt = &now
+			step.FinishedAt = &now
+			reusedCount++
+		case pinned:
+			// Pinned data substitutes execution in every run kind
+			// (full, test, trigger, partial upstream or downstream).
+			text := pinnedDataResultText(pin.Data)
+			step.Status = domain.WorkflowStepSucceeded
+			step.DataSource = "pinned"
+			step.ResultSummary = &text
+			step.BranchResult = pinnedBranchResult(pin.Data)
+			step.StartedAt = &now
+			step.FinishedAt = &now
+			pinnedCount++
+		}
+		run.Steps = append(run.Steps, step)
 	}
 	if err := u.store.CreateWorkflowRun(ctx, run); err != nil {
 		return nil, err
 	}
 	actorType := "user"
-	if source == "schedule" || source == "webhook" || source == "github" {
+	if opts.source == "schedule" || opts.source == "webhook" || opts.source == "github" {
 		actorType = "service"
+	}
+	meta := map[string]any{
+		"workflow_id": w.ID.String(), "steps": len(run.Steps),
+		"trigger_source": opts.source, "pinned_steps": pinnedCount,
+	}
+	if opts.partialFrom != "" {
+		meta["partial_from_step_key"] = opts.partialFrom
+		meta["reused_steps"] = reusedCount
 	}
 	u.audit.Record(ctx, &ports.AuditEvent{
 		WorkspaceID: &w.WorkspaceID, ActorType: actorType, ActorID: userID.String(),
 		Action: "workflow_run.started", ResourceType: "workflow_run", ResourceID: run.ID.String(),
 		Result: "success", TraceID: TraceIDFrom(ctx),
-		Metadata: map[string]any{"workflow_id": w.ID.String(), "steps": len(run.Steps), "trigger_source": source},
+		Metadata: meta,
 	})
 	if err := u.AdvanceWorkflowRun(ctx, w.WorkspaceID, run.ID); err != nil && u.log != nil {
 		u.log.Error("workflow advance after start failed", "run_id", run.ID.String(), "err", err)
@@ -1077,33 +1212,11 @@ func (u *OpsUseCase) ListWorkflowRuns(ctx context.Context, workspaceID, workflow
 	return u.store.ListWorkflowRunsPaged(ctx, workspaceID, workflowID, page)
 }
 
-// renderStepPrompt substitutes {{input}}, {{previous_result}}, and
-// {{step.<key>.result}} placeholders. Unknown placeholders stay literal.
+// renderStepPrompt substitutes expression templates ({{input}},
+// {{previous_result}}, {{step.<key>.result}} plus JSON field access).
+// See workflow_expression.go.
 func renderStepPrompt(template string, input map[string]any, steps []domain.WorkflowRunStep, currentKey string) string {
-	inputText, _ := input["prompt"].(string)
-	if strings.TrimSpace(inputText) == "" {
-		if v, ok := input["input"].(string); ok {
-			inputText = v
-		}
-	}
-	results := map[string]string{}
-	previous := ""
-	for _, st := range steps {
-		if st.StepKey == currentKey {
-			break
-		}
-		if st.Status == domain.WorkflowStepSucceeded && st.ResultSummary != nil {
-			results[st.StepKey] = *st.ResultSummary
-			previous = *st.ResultSummary
-		}
-	}
-	out := template
-	out = strings.ReplaceAll(out, "{{input}}", inputText)
-	out = strings.ReplaceAll(out, "{{previous_result}}", previous)
-	for key, res := range results {
-		out = strings.ReplaceAll(out, "{{step."+key+".result}}", res)
-	}
-	return strings.TrimSpace(out)
+	return renderExpressionTemplate(template, input, steps, currentKey)
 }
 
 // AdvanceWorkflowRun moves one run forward as far as current step states
@@ -1713,7 +1826,8 @@ func (u *OpsUseCase) RetryWorkflowRun(ctx context.Context, workspaceID, userID, 
 	run := &domain.WorkflowRun{
 		ID: uuid.New(), WorkspaceID: workspaceID, WorkflowID: old.WorkflowID,
 		Status: domain.WorkflowRunQueued, TriggerSource: "manual", Input: old.Input,
-		RetryOfID: &old.ID, CreatedBy: &userID,
+		PartialFromStepKey: old.PartialFromStepKey,
+		RetryOfID:          &old.ID, CreatedBy: &userID,
 	}
 	for _, st := range old.Steps {
 		next := domain.WorkflowRunStep{
@@ -1732,6 +1846,7 @@ func (u *OpsUseCase) RetryWorkflowRun(ctx context.Context, workspaceID, userID, 
 			next.ApprovalID = st.ApprovalID
 			next.Attempt = st.Attempt
 			next.BranchResult = st.BranchResult
+			next.DataSource = st.DataSource
 			next.ResultSummary = st.ResultSummary
 			next.StartedAt = st.StartedAt
 			next.FinishedAt = st.FinishedAt

@@ -76,6 +76,16 @@ type WorkflowRunMetrics struct {
 	ToolCalls    []domain.WorkflowToolCall
 }
 
+// LatestWorkflowStepResult is the most recent succeeded result of one
+// step across a workflow's runs (pin-from-last-run + partial execution).
+type LatestWorkflowStepResult struct {
+	StepKey      string
+	Result       string
+	BranchResult *bool
+	RunID        uuid.UUID
+	FinishedAt   *time.Time
+}
+
 // WorkflowRepository persists workflow definitions, runs, and run steps (M6).
 type WorkflowRepository interface {
 	CreateWorkflow(ctx context.Context, w *domain.Workflow) error
@@ -113,4 +123,15 @@ type WorkflowRepository interface {
 	LinkTaskRunWorkflow(ctx context.Context, workspaceID, taskRunID, workflowRunID uuid.UUID) error
 	// WorkflowRunMetrics derives token/tool-call metrics for one run.
 	WorkflowRunMetrics(ctx context.Context, workspaceID, runID uuid.UUID) (*WorkflowRunMetrics, error)
+
+	// ReplaceWorkflowStickyNotes replaces the canvas sticky notes of one
+	// workflow atomically (no version bump, like canvas positions).
+	ReplaceWorkflowStickyNotes(ctx context.Context, workspaceID, workflowID uuid.UUID, notes []domain.WorkflowStickyNote) error
+	// UpsertWorkflowPinnedData creates or replaces the pin for one step.
+	UpsertWorkflowPinnedData(ctx context.Context, pin *domain.WorkflowPinnedData) error
+	// DeleteWorkflowPinnedData removes one step's pin; ErrNotFound when absent.
+	DeleteWorkflowPinnedData(ctx context.Context, workspaceID, workflowID uuid.UUID, stepKey string) error
+	// LatestWorkflowStepResults returns, per step key, the newest
+	// succeeded result across the workflow's runs.
+	LatestWorkflowStepResults(ctx context.Context, workspaceID, workflowID uuid.UUID) (map[string]LatestWorkflowStepResult, error)
 }

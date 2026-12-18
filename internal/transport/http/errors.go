@@ -47,6 +47,12 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func mapError(err error) (int, string, string) {
+	// ValidationError carries a user-safe, specific message (expression
+	// syntax, partial-run prerequisites, pin prerequisites).
+	var validationErr *domain.ValidationError
+	if errors.As(err, &validationErr) {
+		return http.StatusUnprocessableEntity, "VALIDATION_ERROR", validationErr.Message
+	}
 	switch {
 	case errors.Is(err, domain.ErrInvalidInput):
 		return http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Request tidak valid"

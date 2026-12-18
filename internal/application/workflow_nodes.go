@@ -23,9 +23,15 @@ import (
 
 // evaluateCondition applies the configured operator to the source step.
 func evaluateCondition(step *domain.WorkflowRunStep, steps []domain.WorkflowRunStep) (bool, string) {
+	return evaluateConditionWithInput(step, steps, nil)
+}
+
+func evaluateConditionWithInput(step *domain.WorkflowRunStep, steps []domain.WorkflowRunStep, input map[string]any) (bool, string) {
 	sourceKey := configString(step.Config, "source_step")
 	operator := configString(step.Config, "operator")
-	value := configString(step.Config, "value")
+	// The comparison value may itself be an expression template
+	// ({{input}}, {{step.<key>.result.field}}, ...).
+	value := renderExpressionTemplate(configString(step.Config, "value"), input, steps, step.StepKey)
 	var source *domain.WorkflowRunStep
 	for i := range steps {
 		if steps[i].StepKey == sourceKey {
@@ -84,7 +90,7 @@ func evaluateCondition(step *domain.WorkflowRunStep, steps []domain.WorkflowRunS
 // branch decision is only recorded once the loop ends.
 func (u *OpsUseCase) submitConditionStep(ctx context.Context, run *domain.WorkflowRun, step *domain.WorkflowRunStep) (bool, string, error) {
 	attempt := step.Attempt + 1
-	outcome, message := evaluateCondition(step, run.Steps)
+	outcome, message := evaluateConditionWithInput(step, run.Steps, run.Input)
 	loopTarget := configString(step.Config, "loop_target")
 	maxIterations := configInt(step.Config, "max_iterations")
 	if !outcome && loopTarget != "" && step.Iteration < maxIterations {

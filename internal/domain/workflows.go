@@ -91,6 +91,41 @@ type Workflow struct {
 	GitHubEvents      []string
 	GitHubSecretRefID *uuid.UUID
 	GitHubSecretHint  *string
+	// Canvas annotations and pinned node data (n8n parity). Loaded with
+	// the workflow definition; empty slices when none exist.
+	StickyNotes []WorkflowStickyNote
+	PinnedData  []WorkflowPinnedData
+}
+
+// WorkflowStickyNote is a free-text note pinned to the builder canvas.
+type WorkflowStickyNote struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	WorkflowID  uuid.UUID
+	Text        string
+	Color       string // kuning | hijau | biru | pink | ungu | abu
+	PosX        float64
+	PosY        float64
+	Width       float64
+	Height      float64
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+// WorkflowPinnedData is pinned output for one step: while a pin exists,
+// runs substitute this data instead of executing the step (n8n pin data).
+// Data is arbitrary JSON (string, object, array, number, bool).
+type WorkflowPinnedData struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	WorkflowID  uuid.UUID
+	StepKey     string
+	Data        any
+	Source      string // manual | last_run
+	SourceRunID *uuid.UUID
+	CreatedBy   *uuid.UUID
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // SuccessRatePercent returns succeeded/(succeeded+failed)*100, or nil
@@ -176,16 +211,20 @@ type WorkflowRun struct {
 	WorkflowID    uuid.UUID
 	WorkflowName  string
 	Status        WorkflowRunStatus
-	TriggerSource string // manual | schedule | webhook | test | github
-	Input         map[string]any
-	ErrorCode     *string
-	RetryOfID     *uuid.UUID
-	CreatedBy     *uuid.UUID
-	StartedAt     *time.Time
-	FinishedAt    *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	Steps         []WorkflowRunStep
+	TriggerSource string // manual | schedule | webhook | test | github | partial
+	// PartialFromStepKey is set for partial executions ("jalankan dari
+	// sini"): only that step and its downstream executed; upstream steps
+	// reused pinned data or the latest run's results.
+	PartialFromStepKey *string
+	Input              map[string]any
+	ErrorCode          *string
+	RetryOfID          *uuid.UUID
+	CreatedBy          *uuid.UUID
+	StartedAt          *time.Time
+	FinishedAt         *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	Steps              []WorkflowRunStep
 }
 
 // WorkflowRunStepStatus is the lifecycle of one step inside a run.
@@ -203,27 +242,32 @@ const (
 // WorkflowRunStep snapshots a definition step at run start and tracks the
 // task/run that executes it.
 type WorkflowRunStep struct {
-	ID             uuid.UUID
-	WorkspaceID    uuid.UUID
-	WorkflowRunID  uuid.UUID
-	StepKey        string
-	Position       int
-	Name           string
-	Kind           WorkflowStepKind
-	AgentID        *uuid.UUID
-	AgentName      string
-	AccountLabel   string
-	PromptTemplate string
-	DependsOn      []string
-	TimeoutSeconds int
-	MaxRetry       int
-	OnError        WorkflowOnError
-	OutputArtifact *string
-	Config         map[string]any
+	ID                  uuid.UUID
+	WorkspaceID         uuid.UUID
+	WorkflowRunID       uuid.UUID
+	StepKey             string
+	Position            int
+	Name                string
+	Kind                WorkflowStepKind
+	AgentID             *uuid.UUID
+	AgentName           string
+	AccountLabel        string
+	PromptTemplate      string
+	DependsOn           []string
+	TimeoutSeconds      int
+	MaxRetry            int
+	OnError             WorkflowOnError
+	OutputArtifact      *string
+	Config              map[string]any
 	RetryBackoffSeconds int
-	EscalateTo     *string
-	Status         WorkflowRunStepStatus
-	Attempt        int
+	EscalateTo          *string
+	Status              WorkflowRunStepStatus
+	Attempt             int
+	// DataSource records where this step's result came from when it did
+	// not execute in this run: "pinned" (pinned data substituted) or
+	// "reused" (partial execution carried the latest run's result).
+	// Empty means the step executed (or has not run yet).
+	DataSource string
 	// BranchResult is the evaluated outcome of a condition step.
 	BranchResult *bool
 	// Iteration counts QA-loop repeats of this step.
@@ -232,15 +276,15 @@ type WorkflowRunStep struct {
 	// LastBackoffSeconds records the delay that was applied.
 	NextAttemptAt      *time.Time
 	LastBackoffSeconds int
-	ApprovalID     *uuid.UUID
-	TaskID         *uuid.UUID
-	TaskRunID      *uuid.UUID
-	ResultSummary  *string
-	ErrorCode      *string
-	StartedAt      *time.Time
-	FinishedAt     *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ApprovalID         *uuid.UUID
+	TaskID             *uuid.UUID
+	TaskRunID          *uuid.UUID
+	ResultSummary      *string
+	ErrorCode          *string
+	StartedAt          *time.Time
+	FinishedAt         *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 	// Metrics derived at read time from task_runs.usage and
 	// tool_invocations. Tokens is nil unless a provider really reported
 	// token counts; ToolCalls holds the real invocations of this step.
