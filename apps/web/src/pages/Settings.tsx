@@ -1,0 +1,574 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Bell, Lock, Save, ShieldAlert } from "lucide-react";
+import {
+  api, type Account, type GatewayOverview, type McpServer, type WorkspaceSettings,
+} from "../lib/api";
+import { clearTokens } from "../lib/auth";
+import { useSession } from "../lib/session";
+import { Button, Card, Checkbox, HeroBand, Input, Modal, StatusPill } from "../components/ui";
+
+// Pengaturan & Integrasi (Stitch 10, adapted): every control persists to
+// the backend and is enforced — timezone reschedules workflow triggers,
+// strategy drives account selection, destructive approval gates the MCP
+// gateway, quota alert creates notifications, retention drives the
+// purge. Token masking is locked system behaviour, not a fake toggle.
+// Locale is a stored preference (UI stays Indonesian today).
+
+type Tab = "umum" | "akun" | "gateway" | "mcp" | "keamanan";
+const TABS: { key: Tab; label: string }[] = [
+  { key: "umum", label: "Umum" },
+  { key: "akun", label: "Akun Muse" },
+  { key: "gateway", label: "Gateway" },
+  { key: "mcp", label: "MCP" },
+  { key: "keamanan", label: "Keamanan" },
+];
+
+const TIMEZONES = [
+  "Asia/Jakarta", "Asia/Makassar", "Asia/Jayapura", "Asia/Singapore",
+  "Asia/Tokyo", "Europe/London", "America/New_York", "UTC",
+];
+
+interface Form {
+  workspaceName: string;
+  timezone: string;
+  locale: string;
+  strategy: string;
+  destructiveApproval: boolean;
+  quotaAlertEnabled: boolean;
+  quotaAlertThreshold: string;
+  retentionDays: string;
+}
+
+export function Settings() {
+  const { workspace, refresh } = useSession();
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<Tab>("umum");
+  const [data, setData] = useState<WorkspaceSettings | null>(null);
+  const [form, setForm] = useState<Form | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [servers, setServers] = useState<McpServer[]>([]);
+  const [gateway, setGateway] = useState<GatewayOverview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const [displayName, setDisplayName] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [revokeOpen, setRevokeOpen] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!workspace) return;
+    setLoading(true);
+    try {
+      const [settings, accRes, srvRes, gw] = await Promise.all([
+        api.get<WorkspaceSettings>("/settings"),
+        api.get<{ accounts: Account[] }>("/accounts?per_page=100").catch(() => ({ accounts: [] })),
+        api.get<{ servers: McpServer[] }>("/mcp/servers?per_page=100").catch(() => ({ servers: [] })),
+        api.get<GatewayOverview>("/gateway/overview").catch(() => null),
+      ]);
+      setData(settings);
+      setForm({
+        workspaceName: settings.workspace_name,
+        timezone: settings.timezone,
+        locale: settings.locale,
+        strategy: settings.multi_account_strategy,
+        destructiveApproval: settings.mcp_destructive_approval,
+        quotaAlertEnabled: settings.quota_alert_enabled,
+        quotaAlertThreshold: String(settings.quota_alert_threshold),
+        retentionDays: String(settings.notification_retention_days),
+      });
+      setDisplayName(settings.profile?.display_name ?? "");
+      setAccounts(accRes.accounts);
+      setServers(srvRes.servers);
+      setGateway(gw);
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal memuat pengaturan");
+    } finally {
+      setLoading(false);
+    }
+  }, [workspace]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function save(e?: FormEvent) {
+    e?.preventDefault();
+    if (!form) return;
+    setSaving(true);
+    setError("");
+    try {
+      await api.patch("/settings", {
+        workspace_name: form.workspaceName,
+        timezone: form.timezone,
+        locale: form.locale,
+        multi_account_strategy: form.strategy,
+        mcp_destructive_approval: form.destructiveApproval,
+        quota_alert_enabled: form.quotaAlertEnabled,
+        quota_alert_threshold: Number(form.quotaAlertThreshold),
+        notification_retention_days: Number(form.retentionDays),
+      });
+      setNotice("Pengaturan tersimpan dan langsung berlaku.");
+      await load();
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal menyimpan pengaturan");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveProfile() {
+    try {
+      await api.patch("/me", { display_name: displayName });
+      setNotice("Profil tersimpan.");
+      await load();
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal menyimpan profil");
+    }
+  }
+
+  async function changePassword() {
+    try {
+      await api.post("/me/password", {
+        current_password: currentPassword, new_password: newPassword,
+      });
+      // Password change revokes every session including this one.
+      clearTokens();
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal mengganti password");
+    }
+  }
+
+  async function purgeNow() {
+    try {
+      const res = await api.post<{ deleted: number; days: number }>("/notifications/retention/purge", {});
+      setNotice(`Retensi dijalankan: ${res.deleted} notifikasi terbaca lebih dari ${res.days} hari dihapus.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Retensi gagal");
+    }
+  }
+
+  async function confirmRevoke() {
+    setRevoking(true);
+    try {
+      await api.post("/settings/revoke-sessions", {});
+      clearTokens();
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Revoke sesi gagal");
+      setRevoking(false);
+      setRevokeOpen(false);
+    }
+  }
+
+  const selectCls = "h-11 w-full cursor-pointer rounded-md border border-border bg-surface px-3 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20";
+  const labelCls = "mb-0.5 block text-[13px] font-semibold text-text";
+
+  const policyRows = form ? (
+    <div className="divide-y divide-border/70">
+      <div className="flex items-start justify-between gap-4 py-3.5">
+        <div>
+          <p className="flex items-center gap-1.5 text-[14px] font-semibold text-text">
+            Token Masking <Lock className="h-3.5 w-3.5 text-text-muted" />
+          </p>
+          <p className="text-[12px] leading-5 text-text-muted">
+            API key dan session token selalu disembunyikan dari log aktivitas dan catatan invokasi.
+            Ini perilaku sistem yang terkunci, bukan pilihan.
+          </p>
+        </div>
+        <span className="shrink-0 rounded-full bg-brand-50 px-3 py-1 text-[12px] font-bold text-brand-800">
+          Aktif · Terkunci
+        </span>
+      </div>
+      <div className="py-3.5">
+        <Checkbox id="set-destructive" checked={form.destructiveApproval}
+          onChange={(v) => setForm({ ...form, destructiveApproval: v })}>
+          <span className="font-semibold">Approval untuk MCP Destructive Tools</span>
+          <span className="block text-[12px] leading-5 text-text-muted">
+            Minta konfirmasi manual sebelum agent menjalankan tool berisiko high/critical,
+            apa pun mode approval binding-nya.
+          </span>
+        </Checkbox>
+      </div>
+      <div className="py-3.5">
+        <Checkbox id="set-quota-alert" checked={form.quotaAlertEnabled}
+          onChange={(v) => setForm({ ...form, quotaAlertEnabled: v })}>
+          <span className="font-semibold">Alert Kuota Akun Muse</span>
+          <span className="block text-[12px] leading-5 text-text-muted">
+            Kirim notifikasi ke anggota workspace saat kuota terukur melewati ambang.
+          </span>
+        </Checkbox>
+        <div className="ml-7 mt-2 flex items-center gap-2">
+          <label htmlFor="set-quota-threshold" className="text-[13px] text-text-muted">Ambang</label>
+          <input id="set-quota-threshold" type="number" min={1} max={100}
+            value={form.quotaAlertThreshold} disabled={!form.quotaAlertEnabled}
+            onChange={(e) => setForm({ ...form, quotaAlertThreshold: e.target.value })}
+            className="h-9 w-20 rounded-md border border-border bg-surface px-2 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20 disabled:opacity-50" />
+          <span className="text-[13px] text-text-muted">% terpakai</span>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  const revokeCard = (
+    <Card className="mt-4 border-danger/40 bg-danger/5">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-[240px] flex-1">
+          <p className="flex items-center gap-1.5 text-[15px] font-bold text-danger">
+            <ShieldAlert className="h-4 w-4" /> Revoke All Gateway Sessions
+          </p>
+          <p className="text-[13px] leading-5 text-text-muted">
+            Putuskan seluruh sesi login anggota workspace dan sesi akun Muse yang sedang aktif
+            secara paksa. Anda akan keluar dan harus masuk kembali.
+          </p>
+        </div>
+        <button type="button" onClick={() => setRevokeOpen(true)}
+          className="cursor-pointer rounded-md border border-danger/50 bg-surface px-4 py-2.5 text-[14px] font-semibold text-danger transition-colors hover:bg-danger/10">
+          Revoke Sessions
+        </button>
+      </div>
+    </Card>
+  );
+
+  return (
+    <div>
+      <HeroBand
+        title="Pengaturan & Integrasi"
+        description="Kelola konfigurasi sistem, keamanan gateway, integrasi MCP, dan preferensi workspace."
+        actions={<Button onClick={() => void save()} loading={saving}><Save className="h-4 w-4" /> Simpan Perubahan</Button>}
+      />
+
+      <div className="mb-4 flex flex-wrap gap-1.5" role="tablist" aria-label="Tab pengaturan">
+        {TABS.map((t) => (
+          <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className={`cursor-pointer rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition-colors ${tab === t.key ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
+      {notice && <Card className="mb-4 border-brand-700/30 bg-brand-50 text-sm text-brand-800">{notice}</Card>}
+
+      {loading && !data ? (
+        <Card className="py-12 text-center text-sm text-text-muted">Memuat pengaturan…</Card>
+      ) : !data || !form ? (
+        <Card className="py-12 text-center text-sm text-text-muted">Pengaturan belum tersedia.</Card>
+      ) : (
+        <form onSubmit={save}>
+          {tab === "umum" && (
+            <div className="grid items-start gap-4 xl:grid-cols-[1fr_340px]">
+              <div>
+                <Card>
+                  <h2 className="mb-4 text-[16px] font-bold text-text">Informasi Workspace</h2>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Input id="set-ws-name" label="Nama Workspace" value={form.workspaceName} required
+                      onChange={(v) => setForm({ ...form, workspaceName: v })} />
+                    <div>
+                      <label htmlFor="set-tz" className={labelCls}>Zona Waktu</label>
+                      <select id="set-tz" value={form.timezone} className={selectCls}
+                        onChange={(e) => setForm({ ...form, timezone: e.target.value })}>
+                        {TIMEZONES.map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+                        {!TIMEZONES.includes(form.timezone) && <option value={form.timezone}>{form.timezone}</option>}
+                      </select>
+                      <p className="mt-1 text-[12px] text-text-muted">
+                        Mengubah zona waktu menjadwal ulang trigger harian workflow ke zona baru.
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="set-locale" className={labelCls}>Bahasa Antarmuka</label>
+                      <select id="set-locale" value={form.locale} className={selectCls}
+                        onChange={(e) => setForm({ ...form, locale: e.target.value })}>
+                        <option value="id-ID">Bahasa Indonesia</option>
+                        <option value="en-US">English (US)</option>
+                      </select>
+                      <p className="mt-1 text-[12px] text-text-muted">
+                        Preferensi tersimpan; antarmuka saat ini berbahasa Indonesia.
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="set-strategy" className={labelCls}>Strategi Multi Akun</label>
+                      <select id="set-strategy" value={form.strategy} className={selectCls}
+                        onChange={(e) => setForm({ ...form, strategy: e.target.value })}>
+                        <option value="manual">Manual (akun primary binding)</option>
+                        <option value="quota_priority">Auto-Failover (Prioritas Kuota)</option>
+                      </select>
+                      <p className="mt-1 text-[12px] text-text-muted">
+                        Prioritas kuota memilih akun terikat dengan pemakaian terendah saat run dimulai.
+                      </p>
+                    </div>
+                  </div>
+                </Card>
+
+                <Card className="mt-4">
+                  <h2 className="text-[16px] font-bold text-text">Keamanan &amp; Kebijakan Gateway</h2>
+                  {policyRows}
+                </Card>
+
+                {revokeCard}
+              </div>
+
+              <Card>
+                <div className="flex items-center gap-3">
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-brand-700 text-[16px] font-bold text-white">
+                    {(data.profile?.display_name ?? "?").split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-[15px] font-bold text-text">{data.profile?.display_name}</p>
+                    <p className="truncate text-[12px] text-text-muted">{data.profile?.email} · {data.workspace_name}</p>
+                  </div>
+                </div>
+                <div className="mt-4 rounded-md border border-border bg-surface-low p-3.5">
+                  <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-text-muted">Status Workspace</p>
+                  <dl className="space-y-1.5 text-[13px]">
+                    <div className="flex justify-between">
+                      <dt className="text-text-muted">Gateway</dt>
+                      <dd className="font-semibold text-brand-700">
+                        {gateway ? `${gateway.agents_ready}/${gateway.agents_total} agent siap` : "—"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-text-muted">Akun Muse</dt>
+                      <dd className="font-bold text-text">
+                        {data.status ? `${data.status.accounts_connected} Terhubung` : "—"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-text-muted">Agent Aktif</dt>
+                      <dd className="font-bold text-text">
+                        {data.status ? `${data.status.agents_ready} Agent` : "—"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-text-muted">MCP Server</dt>
+                      <dd className="font-bold text-text">
+                        {data.status ? `${data.status.mcp_servers_connected}/${data.status.mcp_servers_total} terhubung` : "—"}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {tab === "akun" && (
+            <div className="space-y-4">
+              <Card>
+                <h2 className="mb-1 text-[16px] font-bold text-text">Strategi Multi Akun</h2>
+                <p className="mb-3 text-[13px] text-text-muted">
+                  Menentukan akun Muse yang dipakai saat agent menjalankan task.
+                </p>
+                <div className="max-w-md">
+                  <label htmlFor="set-strategy-akun" className={labelCls}>Strategi</label>
+                  <select id="set-strategy-akun" value={form.strategy} className={selectCls}
+                    onChange={(e) => setForm({ ...form, strategy: e.target.value })}>
+                    <option value="manual">Manual (akun primary binding)</option>
+                    <option value="quota_priority">Auto-Failover (Prioritas Kuota)</option>
+                  </select>
+                </div>
+                {policyRows}
+              </Card>
+              <Card className="overflow-x-auto !p-0">
+                <div className="flex items-center justify-between px-5 pb-2 pt-4">
+                  <h2 className="text-[16px] font-bold text-text">Akun Muse Terhubung</h2>
+                  <Link to="/accounts" className="text-[13px] font-semibold text-brand-700">Kelola akun →</Link>
+                </div>
+                <table className="w-full min-w-[640px] text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
+                      <th className="px-4 py-3 font-semibold">Akun</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold">Kuota Terpakai</th>
+                      <th className="px-4 py-3 font-semibold">Agent Terikat</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {accounts.map((a) => (
+                      <tr key={a.id} className="border-b border-border/60 last:border-0">
+                        <td className="px-4 py-3 font-semibold text-text">
+                          {a.label}
+                          {a.email && <span className="block text-[12px] font-normal text-text-muted">{a.email}</span>}
+                        </td>
+                        <td className="px-4 py-3"><StatusPill status={a.connection_status} /></td>
+                        <td className="px-4 py-3 text-text-muted">
+                          {a.quota?.percent_used !== undefined ? `${Math.round(a.quota.percent_used)}%` : "—"}
+                        </td>
+                        <td className="px-4 py-3 text-text-muted">{a.bound_count}</td>
+                      </tr>
+                    ))}
+                    {accounts.length === 0 && (
+                      <tr><td colSpan={4} className="px-4 py-8 text-center text-text-muted">Belum ada akun Muse terhubung.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </Card>
+            </div>
+          )}
+
+          {tab === "gateway" && (
+            <div>
+              <Card>
+                <h2 className="text-[16px] font-bold text-text">Keamanan &amp; Kebijakan Gateway</h2>
+                {policyRows}
+                {gateway && (
+                  <div className="mt-2 grid gap-3 border-t border-border/70 pt-4 sm:grid-cols-3">
+                    <div>
+                      <p className="text-[12px] font-medium text-text-muted">Approval binding aktif</p>
+                      <p className="text-[14px] font-bold text-text">
+                        {gateway.policy.bindings_approval_always} always · {gateway.policy.bindings_approval_auto} auto · {gateway.policy.bindings_approval_never} never
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[12px] font-medium text-text-muted">Egress</p>
+                      <p className="text-[14px] font-bold text-text">
+                        {gateway.policy.servers_allow_local} server izinkan lokal · {gateway.policy.servers_with_allowlist} allowlist
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[12px] font-medium text-text-muted">Persetujuan menunggu</p>
+                      <p className="text-[14px] font-bold text-text">{gateway.pending_approvals}</p>
+                    </div>
+                  </div>
+                )}
+                <p className="mt-3 text-[13px]">
+                  <Link to="/gateway" className="font-semibold text-brand-700">Lihat keadaan gateway →</Link>
+                </p>
+              </Card>
+              {revokeCard}
+            </div>
+          )}
+
+          {tab === "mcp" && (
+            <div className="space-y-4">
+              <Card>
+                <h2 className="text-[16px] font-bold text-text">Kebijakan MCP</h2>
+                {policyRows}
+              </Card>
+              <Card className="overflow-x-auto !p-0">
+                <div className="flex items-center justify-between px-5 pb-2 pt-4">
+                  <h2 className="text-[16px] font-bold text-text">MCP Server</h2>
+                  <Link to="/mcp" className="text-[13px] font-semibold text-brand-700">Kelola MCP →</Link>
+                </div>
+                <table className="w-full min-w-[640px] text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
+                      <th className="px-4 py-3 font-semibold">Server</th>
+                      <th className="px-4 py-3 font-semibold">Transport</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold">Secret</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {servers.map((srv) => (
+                      <tr key={srv.id} className="border-b border-border/60 last:border-0">
+                        <td className="px-4 py-3">
+                          <Link to={`/mcp/${srv.id}`} className="font-semibold text-text hover:text-brand-700">{srv.name}</Link>
+                          <span className="block max-w-[320px] truncate text-[12px] text-text-muted">{srv.endpoint || "—"}</span>
+                        </td>
+                        <td className="px-4 py-3 text-text-muted">{srv.transport}</td>
+                        <td className="px-4 py-3"><StatusPill status={srv.status} /></td>
+                        <td className="px-4 py-3 text-text-muted">{srv.has_secret ? "tersimpan (terenkripsi)" : "—"}</td>
+                      </tr>
+                    ))}
+                    {servers.length === 0 && (
+                      <tr><td colSpan={4} className="px-4 py-8 text-center text-text-muted">Belum ada MCP server.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </Card>
+            </div>
+          )}
+
+          {tab === "keamanan" && (
+            <div className="grid items-start gap-4 lg:grid-cols-2">
+              <div className="space-y-4">
+                <Card>
+                  <h2 className="mb-3 text-[16px] font-bold text-text">Profil User</h2>
+                  <div className="space-y-3">
+                    <Input id="set-display-name" label="Nama tampilan" value={displayName}
+                      onChange={setDisplayName} />
+                    <div>
+                      <span className={labelCls}>Email</span>
+                      <p className="text-sm text-text-muted">{data.profile?.email}</p>
+                    </div>
+                    <Button variant="secondary" onClick={() => void saveProfile()}>
+                      Simpan Profil
+                    </Button>
+                  </div>
+                </Card>
+                <Card>
+                  <h2 className="mb-1 text-[16px] font-bold text-text">Ganti Password</h2>
+                  <p className="mb-3 text-[13px] text-text-muted">
+                    Mengganti password mencabut semua sesi login, termasuk sesi ini.
+                  </p>
+                  <div className="space-y-3">
+                    <Input id="set-current-password" label="Password saat ini" type="password"
+                      value={currentPassword} onChange={setCurrentPassword} autoComplete="current-password" />
+                    <Input id="set-new-password" label="Password baru (min. 8 karakter)" type="password"
+                      value={newPassword} onChange={setNewPassword} autoComplete="new-password" />
+                    <Button variant="secondary" onClick={() => void changePassword()}>
+                      Ganti Password
+                    </Button>
+                  </div>
+                </Card>
+              </div>
+              <div className="space-y-4">
+                <Card>
+                  <h2 className="mb-1 flex items-center gap-2 text-[16px] font-bold text-text">
+                    <Bell className="h-5 w-5 text-brand-700" /> Notifikasi
+                  </h2>
+                  <p className="mb-3 text-[13px] text-text-muted">
+                    Retensi menghapus notifikasi yang sudah dibaca melewati batas hari.
+                  </p>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div>
+                      <label htmlFor="set-retention" className={labelCls}>Retensi notifikasi terbaca (hari)</label>
+                      <input id="set-retention" type="number" min={7} max={3650}
+                        value={form.retentionDays}
+                        onChange={(e) => setForm({ ...form, retentionDays: e.target.value })}
+                        className="h-11 w-28 rounded-md border border-border bg-surface px-3 text-sm text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
+                    </div>
+                    <Button variant="secondary" onClick={() => void purgeNow()}>Jalankan Retensi Sekarang</Button>
+                  </div>
+                  <div className="mt-4 rounded-md border border-border bg-surface-low p-3.5 text-[13px]">
+                    <p className="font-semibold text-text">Web Push (VAPID)</p>
+                    <p className="mt-0.5 text-text-muted">
+                      {data.push?.configured
+                        ? `Terkonfigurasi · ${data.push.subscription_count} subscription browser Anda.`
+                        : "Belum terkonfigurasi di server (VAPID keys kosong) — subscription dapat disimpan, tetapi push belum terkirim."}
+                    </p>
+                    <Link to="/notifications" className="mt-1 inline-block font-semibold text-brand-700">
+                      Kelola notifikasi →
+                    </Link>
+                  </div>
+                </Card>
+                {revokeCard}
+              </div>
+            </div>
+          )}
+        </form>
+      )}
+
+      <Modal open={revokeOpen} title="Revoke semua sesi?" onClose={() => setRevokeOpen(false)}>
+        <p className="text-sm leading-6 text-text-muted">
+          Semua sesi login anggota workspace akan dicabut dan seluruh akun Muse diputuskan.
+          Anda akan keluar dari aplikasi dan harus masuk kembali, lalu menghubungkan ulang akun Muse.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setRevokeOpen(false)}>Batal</Button>
+          <button type="button" onClick={() => void confirmRevoke()} disabled={revoking}
+            className="cursor-pointer rounded-md bg-danger px-4 py-2.5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50">
+            {revoking ? "Mencabut…" : "Ya, Revoke Semua Sesi"}
+          </button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

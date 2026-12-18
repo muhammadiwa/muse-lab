@@ -25,7 +25,10 @@ import { WorkflowRunDetail } from "./pages/WorkflowRunDetail";
 import { Analytics } from "./pages/Analytics";
 import { Notifications } from "./pages/Notifications";
 import { Backup } from "./pages/Backup";
-import { ComingSoon } from "./pages/ComingSoon";
+import { Gateway } from "./pages/Gateway";
+import { Knowledge } from "./pages/Knowledge";
+import { KnowledgeDetail } from "./pages/KnowledgeDetail";
+import { Settings } from "./pages/Settings";
 import { ForgotPassword, Terms, Privacy, OAuthInfo } from "./pages/StaticPages";
 
 function ProtectedArea() {
@@ -47,7 +50,7 @@ function ProtectedArea() {
         <Route path="/agents/new" element={<AgentWizard />} />
         <Route path="/agents/:agentId" element={<AgentDetail />} />
         <Route path="/accounts" element={<Accounts />} />
-        <Route path="/gateway" element={<ComingSoon />} />
+        <Route path="/gateway" element={<Gateway />} />
         <Route path="/rooms" element={<RoomsWorkspace />} />
         <Route path="/rooms/new" element={<RoomsNew />} />
         <Route path="/rooms/:roomId" element={<RoomDetail />} />
@@ -61,12 +64,13 @@ function ProtectedArea() {
         <Route path="/skills" element={<Skills />} />
         <Route path="/tasks" element={<Tasks />} />
         <Route path="/approvals" element={<Approvals />} />
-        <Route path="/knowledge" element={<ComingSoon />} />
+        <Route path="/knowledge" element={<Knowledge />} />
+        <Route path="/knowledge/:sourceId" element={<KnowledgeDetail />} />
         <Route path="/analytics" element={<Analytics />} />
         <Route path="/audit" element={<Audit />} />
         <Route path="/notifications" element={<Notifications />} />
         <Route path="/backup" element={<Backup />} />
-        <Route path="/settings" element={<ComingSoon />} />
+        <Route path="/settings" element={<Settings />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppShell>

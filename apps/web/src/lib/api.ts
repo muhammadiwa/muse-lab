@@ -128,9 +128,10 @@ export const api = {
     return { blob: await res.blob(), filename: match?.[1] ?? "muse-lab-backup.json" };
   },
   // Multipart single-file upload; the browser sets the boundary header.
-  upload: async <T>(path: string, file: File): Promise<T> => {
+  upload: async <T>(path: string, file: File, fields?: Record<string, string>): Promise<T> => {
     const form = new FormData();
     form.append("file", file);
+    for (const [k, v] of Object.entries(fields ?? {})) form.append(k, v);
     const res = await authedFetch(path, { method: "POST", body: form });
     if (!res.ok) throw await toApiError(res);
     return (await res.json().catch(() => null)) as T;
@@ -880,4 +881,77 @@ export interface BackupHistoryItem {
   status: string;
   counts: Record<string, unknown>;
   created_at: string;
+}
+
+// --- Gateway / Knowledge / Settings (Stitch 04/08/08b/10) ---
+
+export interface GatewayAgentRow {
+  id: string; name: string; slug: string; status: string; role_key: string;
+  account_label: string; quota_percent: number | null; tools_enabled: number;
+  last_heartbeat_at?: string;
+}
+export interface GatewaySessionRow {
+  kind: string; id: string; name: string; status: string; detail: string; updated_at: string;
+}
+export interface GatewayMcpRow {
+  id: string; name: string; transport: string; status: string; endpoint: string;
+  tools_total: number; tools_enabled: number; invocations_24h: number; errors_24h: number;
+  avg_latency_ms: number | null; last_probe_at?: string;
+  allow_local: boolean; allowed_hosts: string[];
+}
+export interface GatewayOverview {
+  agents_total: number; agents_ready: number; agents_by_status: Record<string, number>;
+  rooms_active: number; runs_active: number; workflow_runs_active: number; workflows_published: number;
+  accounts_total: number; accounts_connected: number;
+  mcp_servers_total: number; mcp_servers_connected: number;
+  mcp_tools_total: number; mcp_tools_enabled: number;
+  invocations_24h: number; invocation_errors_24h: number;
+  error_rate_percent: number | null; avg_latency_ms: number | null;
+  pending_approvals: number; relays_24h: number; messages_24h: number;
+  policy: {
+    destructive_approval: boolean;
+    bindings_approval_always: number; bindings_approval_auto: number; bindings_approval_never: number;
+    servers_allow_local: number; servers_with_allowlist: number;
+  };
+  agents: GatewayAgentRow[]; sessions: GatewaySessionRow[]; mcp_servers: GatewayMcpRow[];
+}
+
+export interface KnowledgeSource {
+  id: string; name: string; source_type: string; collection: string; description: string;
+  status: string; chunk_count: number; query_hits: number; query_hits_24h: number;
+  last_indexed_at?: string; agent_ids: string[]; agent_names: string[];
+  content?: string; chunks?: KnowledgeChunk[];
+  created_at: string; updated_at: string;
+}
+export interface KnowledgeChunk {
+  id: string; source_id: string; source_name: string; chunk_index: number;
+  heading: string; content: string; token_estimate: number; score: number;
+}
+export interface KnowledgeList {
+  sources: KnowledgeSource[];
+  stats: {
+    total_sources: number; skills_active: number; indexed_chunks: number;
+    avg_retrieval_ms: number | null; retrieval_queries: number;
+    by_type: Record<string, number>;
+  };
+}
+export interface KnowledgeSearch {
+  results: KnowledgeChunk[]; duration_ms: number; mode: string;
+}
+
+export interface WorkspaceSettings {
+  workspace_id: string; workspace_name: string; slug: string;
+  timezone: string; locale: string;
+  multi_account_strategy: string; mcp_destructive_approval: boolean;
+  quota_alert_enabled: boolean; quota_alert_threshold: number;
+  notification_retention_days: number;
+  profile?: { id: string; email: string; display_name: string; last_login_at?: string; created_at: string };
+  status?: {
+    accounts_total: number; accounts_connected: number;
+    agents_total: number; agents_ready: number;
+    mcp_servers_total: number; mcp_servers_connected: number;
+    pending_approvals: number;
+  };
+  push?: { configured: boolean; subscription_count: number };
+  token_masking?: { enabled: boolean; locked: boolean };
 }
