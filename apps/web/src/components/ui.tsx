@@ -165,13 +165,17 @@ export function HeroBand({
         <path d="M420 128C540 90 650 106 790 76C910 50 1000 58 1100 28V128H420Z" fill="#078443" fillOpacity="0.10" />
       </svg>
       <div className="relative flex flex-col gap-3 px-4 py-5 sm:flex-row sm:items-start sm:justify-between lg:px-6">
-        <div>
-          <h1 className="text-[24px] font-bold leading-[30px] tracking-[-0.3px] text-text">{title}</h1>
+        <div className="min-w-0">
+          <h1 className="text-[22px] font-bold leading-[28px] tracking-[-0.3px] text-text md:text-[24px] md:leading-[30px]">{title}</h1>
           {description && (
             <p className="mt-1 hidden max-w-xl text-[14px] leading-[21px] text-text-muted sm:block">{description}</p>
           )}
         </div>
-        {actions && <div className="flex shrink-0 items-center gap-2 max-sm:self-start">{actions}</div>}
+        {actions && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 max-md:w-full max-md:[&>*]:flex-1 max-md:[&>a]:flex max-md:[&>a>button]:w-full">
+            {actions}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -199,14 +203,14 @@ export function Modal({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-text/30 p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-text/30 sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onClick={onClose}
     >
       <div
-        className="max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-surface p-6 shadow-popover"
+        className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-[20px] border border-border bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-popover sm:max-h-[calc(100vh-2rem)] sm:rounded-2xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
@@ -215,9 +219,9 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Tutup"
-            className="cursor-pointer rounded-md p-1 text-text-muted hover:bg-surface-muted hover:text-text"
+            className="-mr-2 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-text sm:mr-0 sm:h-8 sm:w-8"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5 sm:h-4 sm:w-4" />
           </button>
         </div>
         {children}
@@ -269,7 +273,7 @@ export function Pagination({
   // Idle and active styles are mutually exclusive class sets. Mixing a
   // base bg/text color with active overrides makes the stylesheet order
   // decide the winner, which left the active page number white on white.
-  const btnBase = "rounded-md border px-2.5 py-1.5 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40";
+  const btnBase = "inline-flex min-h-[44px] items-center justify-center rounded-md border px-3.5 py-1.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 md:min-h-0 md:px-2.5 md:text-[12px]";
   const btnIdle = "cursor-pointer border-border bg-surface text-text-muted hover:bg-surface-muted hover:text-text";
   const btnActive = "border-brand-700 bg-brand-700 font-bold text-white";
   return (
@@ -290,12 +294,12 @@ export function Pagination({
         <button type="button" className={`${btnBase} ${btnIdle}`} disabled={page <= 1} onClick={() => onPage(page - 1)}>Sebelumnya</button>
         {pageWindow(page, pageCount).map((p, i) =>
           p === "…" ? (
-            <span key={`gap-${i}`} className="px-1 text-text-muted">…</span>
+            <span key={`gap-${i}`} className="hidden px-1 text-text-muted md:inline">…</span>
           ) : p === page ? (
-            <span key={p} aria-current="page" className={`${btnBase} ${btnActive} cursor-default`}>{p}</span>
+            <span key={p} aria-current="page" className={`${btnBase} ${btnActive} hidden cursor-default md:inline-flex`}>{p}</span>
           ) : (
             <button key={p} type="button" onClick={() => onPage(p)}
-              className={`${btnBase} ${btnIdle}`}>{p}</button>
+              className={`${btnBase} ${btnIdle} hidden md:inline-flex`}>{p}</button>
           ),
         )}
         <button type="button" className={`${btnBase} ${btnIdle}`} disabled={page >= pageCount} onClick={() => onPage(page + 1)}>Berikutnya</button>
@@ -317,7 +321,7 @@ export function StatusPill({ status }: { status: string }) {
         : "bg-surface-muted text-text-muted";
   const label = status.replace(/_/g, " ");
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize ${cls}`}>
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-semibold capitalize md:text-[11px] ${cls}`}>
       <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-brand-700" : bad ? "bg-danger" : warn ? "bg-warning" : "bg-text-muted"}`} />
       {label}
     </span>

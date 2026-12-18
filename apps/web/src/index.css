@@ -92,3 +92,19 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+/* Mobile shell guards: never scroll sideways, keep tap targets honest. */
+html,
+body {
+  overflow-x: clip;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
