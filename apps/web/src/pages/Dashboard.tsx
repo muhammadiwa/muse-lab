@@ -166,7 +166,8 @@ export function Dashboard() {
     <div>
       {/* Mobile hero (Stitch 01m, rebuilt): greeting with the real user,
           mascot, and the two actions that actually exist as routes.
-          There is no Playground route, so the second CTA opens Agent Room. */}
+          Agent Playground was dropped by the owner (2026-12-18): agent
+          testing is covered by rooms, tasks, and workflow test runs. */}
       <section className="relative mb-4 overflow-hidden rounded-lg border border-border bg-gradient-to-b from-surface via-surface-low to-bg px-4 py-4 md:hidden">
         <svg className="pointer-events-none absolute right-0 top-0 h-full w-[75%]" viewBox="0 0 1100 128" fill="none" preserveAspectRatio="none" aria-hidden="true">
           <path d="M160 128C310 80 460 102 640 68C790 40 920 54 1100 8V128H160Z" fill="#E7F6ED" fillOpacity="0.9" />
