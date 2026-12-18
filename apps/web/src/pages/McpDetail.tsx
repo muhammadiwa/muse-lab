@@ -12,6 +12,9 @@ import {
   type PaginationMeta,
 } from "../lib/api";
 import { Button, Card, Checkbox, Input, Modal, Pagination } from "../components/ui";
+import { LoadMore, useIsMobile } from "../components/mobile";
+import type { GatewayOverview } from "../lib/api";
+import { Copy } from "lucide-react";
 
 const TRANSPORT_LABEL: Record<string, string> = {
   streamable_http: "Streamable HTTP",
@@ -86,6 +89,8 @@ type DetailTab = "schema" | "test" | "vault";
 export function McpDetail() {
   const { serverId } = useParams();
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const [gatewayRow, setGatewayRow] = useState<GatewayOverview["mcp_servers"][number] | null>(null);
   const [server, setServer] = useState<McpServer | null>(null);
   const [tools, setTools] = useState<McpTool[]>([]);
   const [toolsTotal, setToolsTotal] = useState(0);
@@ -128,7 +133,11 @@ export function McpDetail() {
     );
     if (seq !== toolsSeq.current) return;
     const items = r.tools ?? [];
-    setTools(items);
+    setTools((prev) => {
+      if (!isMobile || pg <= 1) return items;
+      const seen = new Set(prev.map((t) => t.id));
+      return [...prev, ...items.filter((t) => !seen.has(t.id))];
+    });
     setToolsTotal(r.pagination?.total_items ?? items.length);
     setSelectedToolId((prev) => (prev && items.some((t) => t.id === prev) ? prev : items[0]?.id ?? ""));
   }
@@ -158,6 +167,9 @@ export function McpDetail() {
       setLoading(false);
     }
     void Promise.allSettled([loadTools(page, pageSize), loadEnabledCount()]);
+    api.get<GatewayOverview>("/gateway/overview")
+      .then((g) => setGatewayRow(g.mcp_servers.find((m) => m.id === serverId) ?? null))
+      .catch(() => {});
   }
 
   useEffect(() => {
@@ -464,9 +476,9 @@ export function McpDetail() {
       <BackLink />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">MCP Tools &gt; {server.name}</p>
+          <p className="hidden text-[11px] font-semibold uppercase tracking-wide text-text-muted md:block">MCP Tools &gt; {server.name}</p>
           <div className="mt-1 flex flex-wrap items-center gap-2.5">
-            <h1 className="break-all font-mono text-[24px] font-bold tracking-[-0.3px] text-text">{server.name}</h1>
+            <h1 className="break-all font-mono text-[20px] font-bold tracking-[-0.3px] text-text md:text-[24px]">{server.name}</h1>
             <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${badge.cls}`}>
               <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
               {badge.label} · {TRANSPORT_LABEL[server.transport] ?? server.transport}
@@ -474,12 +486,12 @@ export function McpDetail() {
           </div>
           <p className="mt-1 break-all font-mono text-[13px] text-text-muted">{server.endpoint ?? "Tanpa endpoint"}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
           <Button variant="secondary" loading={busy === "probe"} onClick={() => void probeServer()}>
-            <Activity className="h-4 w-4" /> Probe Sekarang
+            <Activity className="h-4 w-4" /> Test Probe
           </Button>
           <Button loading={busy === "discover"} onClick={() => void runDiscover()}>
-            <Search className="h-4 w-4" /> Temukan Tools
+            <Search className="h-4 w-4" /> Discover Tools
           </Button>
         </div>
       </div>
@@ -497,7 +509,7 @@ export function McpDetail() {
         <div className="mt-4 flex gap-3 rounded-md border border-warning/30 bg-warning/5 px-4 py-3" role="status">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <p className="text-[13px] leading-relaxed text-text">
-            Server ini belum pernah di-probe. Jalankan Probe Sekarang untuk memverifikasi koneksi, lalu Temukan Tools
+            Server ini belum pernah di-probe. Jalankan Test Probe untuk memverifikasi koneksi, lalu Discover Tools
             untuk mengimpor katalog. Tool baru selalu masuk disabled sampai diaktifkan setelah diperiksa.
           </p>
         </div>
@@ -510,10 +522,13 @@ export function McpDetail() {
       )}
 
       <section aria-label="Ringkasan server" className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard label="Total Tools" value={String(toolsTotal)} />
-        <StatCard label="Enabled Aktif" value={`${enabledCount} / ${toolsTotal}`} accent />
+        <StatCard label="Tools Aktif" value={`${enabledCount} / ${toolsTotal}`} accent />
+        <StatCard label="Calls (24j)" value={gatewayRow ? String(gatewayRow.invocations_24h) : "—"} />
+        <StatCard
+          label="Timeout / Latency"
+          value={`${timeoutSec > 0 ? `${timeoutSec}s` : "—"} · ${gatewayRow?.avg_latency_ms != null ? `${Math.round(gatewayRow.avg_latency_ms)} ms` : "—"}`}
+        />
         <StatCard label="Disabled" value={String(toolsTotal - enabledCount)} />
-        <StatCard label="Timeout Deadline" value={timeoutSec > 0 ? `${timeoutSec} detik` : "—"} />
       </section>
 
       <div className="mt-4 grid items-start gap-4 lg:grid-cols-[380px,1fr]">
@@ -523,7 +538,7 @@ export function McpDetail() {
             <button
               type="button"
               onClick={() => setToolModal({ mode: "create" })}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-brand-50 px-2.5 py-1.5 text-[12px] font-semibold text-brand-800 transition-colors hover:bg-brand-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+              className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-md bg-brand-50 px-3 text-[12px] font-semibold text-brand-800 transition-colors hover:bg-brand-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2.5 md:py-1.5"
             >
               <Plus className="h-3.5 w-3.5" /> Tool Manual
             </button>
@@ -556,14 +571,14 @@ export function McpDetail() {
                           type="button"
                           onClick={() => setSelectedToolId(t.id)}
                           aria-pressed={selected}
-                          className="min-w-0 flex-1 cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                          className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer flex-col justify-center text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0"
                         >
                           <span className="block truncate font-mono text-[12px] font-semibold text-text">
                             {server.name} :: {t.tool_name}
                           </span>
                           <span className="block truncate text-[12px] text-text-muted">{t.description || "Tanpa deskripsi"}</span>
                         </button>
-                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${riskCls(t.risk_level)}`}>
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[12px] font-bold uppercase md:text-[10px] ${riskCls(t.risk_level)}`}>
                           {t.risk_level}
                         </span>
                         <button
@@ -572,15 +587,17 @@ export function McpDetail() {
                           aria-pressed={t.enabled}
                           disabled={busy === t.id}
                           onClick={() => void toggleTool(t)}
-                          className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50 ${t.enabled ? "bg-brand-700" : "bg-border"}`}
+                          className="flex h-11 w-12 shrink-0 cursor-pointer items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50 md:h-6 md:w-11"
                         >
-                          <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${t.enabled ? "left-[22px]" : "left-0.5"}`} />
+                          <span className={`relative h-6 w-11 rounded-full transition-colors ${t.enabled ? "bg-brand-700" : "bg-border"}`}>
+                            <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${t.enabled ? "left-[22px]" : "left-0.5"}`} />
+                          </span>
                         </button>
                         <button
                           type="button"
                           aria-label={`Ubah tool ${t.tool_name}`}
                           onClick={() => setToolModal({ mode: "edit", tool: t })}
-                          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                          className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-8 md:w-8"
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
@@ -589,6 +606,11 @@ export function McpDetail() {
                   );
                 })}
               </ul>
+              {isMobile ? (
+                <div className="border-t border-border px-4 py-3">
+                  <LoadMore shown={visibleTools.length} total={toolsTotal} noun="tool" onLoadMore={() => setPage((pg) => pg + 1)} />
+                </div>
+              ) : (
               <div className="border-t border-border px-4 py-3">
                 <Pagination
                   page={safePage}
@@ -604,18 +626,19 @@ export function McpDetail() {
                   }}
                 />
               </div>
+              )}
             </>
           )}
         </Card>
 
         <Card className="p-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5 md:px-5">
             <h2 className="break-all font-mono text-[15px] font-bold text-text">
               {selectedTool ? `${server.name} :: ${selectedTool.tool_name}` : server.name}
             </h2>
             {selectedTool && <span className="text-[12px] font-medium text-text-muted">{floorText(selectedTool.risk_level)}</span>}
           </div>
-          <div className="flex gap-1 overflow-x-auto border-b border-border px-3 py-2" role="tablist" aria-label="Panel detail tool">
+          <div className="no-scrollbar flex gap-1 overflow-x-auto border-b border-border px-3 py-2" role="tablist" aria-label="Panel detail tool">
             <TabButton active={tab === "schema"} onClick={() => setTab("schema")}>Schema &amp; Policy</TabButton>
             <TabButton active={tab === "test"} onClick={() => setTab("test")}>Test Tool (Live)</TabButton>
             <TabButton active={tab === "vault"} onClick={() => setTab("vault")}>Connection &amp; Secret Vault</TabButton>
@@ -626,7 +649,7 @@ export function McpDetail() {
             <>
 
               {selectedTool && tab === "schema" && (
-                <div className="space-y-5 px-5 py-4" role="tabpanel" aria-label="Schema dan policy">
+                <div className="space-y-5 px-4 py-4 md:px-5" role="tabpanel" aria-label="Schema dan policy">
                   <SchemaBlock title="Input Schema" value={selectedTool.input_schema} />
                   <SchemaBlock title="Output Schema" value={selectedTool.output_schema} />
                   <p className="text-[12px] text-text-muted">
@@ -725,7 +748,7 @@ export function McpDetail() {
               )}
 
               {selectedTool && tab === "test" && (
-                <div className="space-y-4 px-5 py-4" role="tabpanel" aria-label="Test tool">
+                <div className="space-y-4 px-4 py-4 md:px-5" role="tabpanel" aria-label="Test tool">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded-full bg-brand-100 px-2.5 py-1 text-[11px] font-semibold text-brand-800">Live tools/call</span>
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${riskCls(selectedTool.risk_level)}`}>
@@ -803,7 +826,7 @@ export function McpDetail() {
               )}
 
               {tab === "vault" && (
-                <div className="space-y-5 px-5 py-4" role="tabpanel" aria-label="Connection dan secret vault">
+                <div className="space-y-5 px-4 py-4 md:px-5" role="tabpanel" aria-label="Connection dan secret vault">
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div>
                       <p className="mb-1.5 text-[13px] font-semibold text-text">Endpoint URL</p>
@@ -1166,9 +1189,9 @@ function BackLink() {
     <button
       type="button"
       onClick={() => navigate("/mcp")}
-      className="mb-3 inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-semibold text-brand-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+      className="mb-1 inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 text-[13px] font-semibold text-brand-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:mb-3 md:min-h-0"
     >
-      <ArrowLeft className="h-4 w-4" /> Kembali ke MCP Tools
+      <ArrowLeft className="h-4 w-4" /> Kembali ke Manajemen MCP
     </button>
   );
 }
@@ -1189,7 +1212,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
       role="tab"
       aria-selected={active}
       onClick={onClick}
-      className={`shrink-0 cursor-pointer whitespace-nowrap rounded-md px-3 py-2 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${
+      className={`flex min-h-[44px] shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-3 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-2 ${
         active ? "bg-brand-100 text-brand-800" : "text-text-muted hover:text-text"
       }`}
     >
@@ -1200,11 +1223,28 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
 
 function SchemaBlock({ title, value }: { title: string; value?: Record<string, unknown> }) {
   const text = prettySchema(value);
+  const [copied, setCopied] = useState(false);
   return (
     <div>
-      <h3 className="text-[13px] font-bold uppercase tracking-wide text-text-muted">{title}</h3>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-[13px] font-bold uppercase tracking-wide text-text-muted">{title}</h3>
+        {text && (
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(text).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              }).catch(() => {});
+            }}
+            className="flex min-h-[44px] cursor-pointer items-center gap-1 rounded-md px-2 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-1"
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" /> {copied ? "Tersalin" : "Salin"}
+          </button>
+        )}
+      </div>
       {text ? (
-        <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-surface-low p-3 font-mono text-[12px] leading-relaxed text-text">{text}</pre>
+        <pre className="mt-2 max-h-72 overflow-auto whitespace-pre rounded-md border border-border bg-surface-low p-3 font-mono text-[12px] leading-relaxed text-text">{text}</pre>
       ) : (
         <p className="mt-2 rounded-md border border-border bg-surface-low px-3 py-2.5 text-[13px] text-text-muted">Schema belum didaftarkan untuk tool ini.</p>
       )}

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AlertTriangle, Cog, Loader2, Lock, MoreHorizontal, Plug, Plus, ShieldCheck, XCircle } from "lucide-react";
-import { ApiError, api, type Approval, type McpInvocation, type McpServer, type PaginationMeta } from "../lib/api";
+import { ApiError, api, type Approval, type GatewayOverview, type McpInvocation, type McpServer, type PaginationMeta } from "../lib/api";
+import { LoadMore, useIsMobile } from "../components/mobile";
 import { Button, Card, HeroBand, Input, Modal, Pagination } from "../components/ui";
 
 const TRANSPORT_LABEL: Record<string, string> = {
@@ -66,6 +67,9 @@ const FILTERS: { key: ServerFilter; label: string }[] = [
 
 export function McpManagement() {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const [gateway, setGateway] = useState<GatewayOverview | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [servers, setServers] = useState<McpServer[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -110,7 +114,11 @@ export function McpManagement() {
     if (filter !== "all") q.set("status", filter);
     const r = await api.get<{ servers: McpServer[]; pagination: PaginationMeta }>(`/mcp/servers?${q}`);
     if (seq !== serversSeq.current) return;
-    setServers(r.servers ?? []);
+    setServers((prev) => {
+      if (!isMobile || page <= 1) return r.servers ?? [];
+      const seen = new Set(prev.map((x) => x.id));
+      return [...prev, ...(r.servers ?? []).filter((x) => !seen.has(x.id))];
+    });
     setTotal(r.pagination?.total_items ?? r.servers?.length ?? 0);
   }
 
@@ -120,7 +128,11 @@ export function McpManagement() {
     if (invFilter !== "all") q.set("status", invFilter);
     const r = await api.get<{ invocations: McpInvocation[]; pagination: PaginationMeta }>(`/mcp/invocations?${q}`);
     if (seq !== invSeq.current) return;
-    setInvocations(r.invocations ?? []);
+    setInvocations((prev) => {
+      if (!isMobile || invPage <= 1) return r.invocations ?? [];
+      const seen = new Set(prev.map((x) => x.id));
+      return [...prev, ...(r.invocations ?? []).filter((x) => !seen.has(x.id))];
+    });
     setInvTotal(r.pagination?.total_items ?? r.invocations?.length ?? 0);
   }
 
@@ -143,7 +155,11 @@ export function McpManagement() {
     setLoading(true);
     setError("");
     try {
-      await Promise.all([loadServers(), loadInvocations(), loadCounts()]);
+      await Promise.all([
+        loadServers(), loadInvocations(), loadCounts(),
+        api.get<GatewayOverview>("/gateway/overview").then(setGateway).catch(() => {}),
+      ]);
+      setUpdatedAt(new Date());
       setCountsTick((t) => t + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal memuat data MCP.");
@@ -297,13 +313,25 @@ export function McpManagement() {
       )}
 
       <section aria-label="Statistik MCP" className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard label="Total MCP Servers" value={loading ? "…" : String(stats.total)} />
-        <StatCard label="Terhubung" value={loading ? "…" : String(stats.connected)} accent />
-        <StatCard label="Belum Probe" value={loading ? "…" : String(stats.draft)} />
-        <StatCard label="Total Invocation" value={loading ? "…" : String(stats.invocations)} />
+        <StatCard label="Server Terdaftar" value={loading ? "…" : String(stats.total)} />
+        <StatCard label="Tools Aktif" value={gateway ? String(gateway.mcp_tools_enabled) : "—"} accent />
+        <StatCard label="Calls (24j)" value={gateway ? gateway.invocations_24h.toLocaleString("id-ID") : "—"} />
+        <button
+          type="button"
+          onClick={() => navigate("/approvals")}
+          aria-label={`Perlu approval: ${gateway?.pending_approvals ?? 0}. Buka persetujuan`}
+          className="cursor-pointer rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+        >
+          <StatCard label="Perlu Approval" value={gateway ? String(gateway.pending_approvals) : "—"} warn={(gateway?.pending_approvals ?? 0) > 0} />
+        </button>
       </section>
+      {updatedAt && (
+        <p className="-mt-2 mb-3 text-[12px] text-text-muted md:hidden">
+          Diperbarui {updatedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · {stats.connected} terhubung · {stats.draft} belum probe
+        </p>
+      )}
 
-      <div className="mb-4 flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Filter status server">
+      <div className="no-scrollbar -mx-4 mb-4 flex gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:px-0" role="tablist" aria-label="Filter status server">
         {FILTERS.map((f) => (
           <button
             key={f.key}
@@ -311,13 +339,14 @@ export function McpManagement() {
             role="tab"
             aria-selected={filter === f.key}
             onClick={() => setFilter(f.key)}
-            className={`shrink-0 cursor-pointer rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${
+            className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-1.5 ${
               filter === f.key
                 ? "bg-brand-700 text-white"
                 : "border border-border bg-surface text-text-muted hover:border-brand-700/50 hover:text-text"
             }`}
           >
             {f.label}
+            {f.key === "all" ? ` (${countAll})` : f.key === "connected" ? ` (${countConnected})` : f.key === "draft" ? ` (${countDraft})` : ""}
           </button>
         ))}
       </div>
@@ -358,7 +387,7 @@ export function McpManagement() {
                       </span>
                       <div className="min-w-0">
                         <h2 className="truncate text-[15px] font-bold text-text">{s.name}</h2>
-                        <p className="truncate font-mono text-[11px] text-text-muted">
+                        <p className="truncate font-mono text-[12px] text-text-muted">
                           {transportLabel(s.transport)} · {endpointHost(s)}
                           {s.has_secret && (
                             <span className="ml-1.5 inline-flex items-center gap-0.5 font-sans font-semibold text-text-muted" title="Secret tersimpan di vault">
@@ -368,7 +397,7 @@ export function McpManagement() {
                         </p>
                       </div>
                     </div>
-                    <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${badge.cls}`}>
+                    <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold ${badge.cls}`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
                       {badge.label}
                     </span>
@@ -383,11 +412,11 @@ export function McpManagement() {
                       <p className="break-words text-[12px] font-medium text-danger">
                         {s.last_probe_error || "Probe terakhir gagal. Periksa endpoint dan transport."}
                       </p>
-                      {s.last_probe_at && <p className="mt-0.5 text-[11px] text-text-muted">Probe terakhir {fmtTime(s.last_probe_at)}</p>}
+                      {s.last_probe_at && <p className="mt-0.5 text-[12px] text-text-muted">Probe terakhir {fmtTime(s.last_probe_at)}</p>}
                     </div>
                   )}
                   {s.status === "connected" && s.last_probe_at && (
-                    <p className="text-[11px] text-text-muted">Probe terakhir {fmtTime(s.last_probe_at)}</p>
+                    <p className="text-[12px] text-text-muted">Probe terakhir {fmtTime(s.last_probe_at)}</p>
                   )}
                   {s.status === "degraded" && (
                     <p className="text-[12px] text-warning">Server terdegradasi. Periksa kembali endpoint sebelum dipakai agent.</p>
@@ -401,7 +430,7 @@ export function McpManagement() {
                       <button
                         type="button"
                         onClick={() => navigate(`/mcp/${s.id}`)}
-                        className="cursor-pointer rounded-md px-2 py-1.5 text-[13px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                        className="flex min-h-[44px] cursor-pointer items-center rounded-md bg-brand-100 px-3.5 text-[13px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:bg-transparent md:px-2 md:py-1.5"
                       >
                         Detail &amp; Tools
                       </button>
@@ -411,7 +440,7 @@ export function McpManagement() {
                         aria-haspopup="menu"
                         aria-expanded={menuFor === s.id}
                         onClick={() => setMenuFor(menuFor === s.id ? null : s.id)}
-                        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                        className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-9 md:w-9"
                       >
                         <MoreHorizontal className="h-5 w-5" />
                       </button>
@@ -438,6 +467,9 @@ export function McpManagement() {
               );
             })}
           </section>
+          {isMobile ? (
+            <LoadMore shown={visible.length} total={total} noun="server" onLoadMore={() => setPage((pg) => pg + 1)} />
+          ) : (
           <div className="mt-4">
             <Pagination
               page={safePage}
@@ -452,15 +484,16 @@ export function McpManagement() {
               }}
             />
           </div>
+          )}
         </>
       )}
 
       <Card className="mt-5 p-0">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-4 md:px-5">
           <div>
             <h2 className="flex flex-wrap items-center gap-2 text-[16px] font-bold text-text">
               MCP Invocation Logs
-              <span className="rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] font-medium text-text-muted">GET /mcp/invocations</span>
+              <span className="hidden rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] font-medium text-text-muted md:inline">GET /mcp/invocations</span>
             </h2>
             <p className="mt-1 max-w-xl text-[13px] text-text-muted">
               Jejak eksekusi nyata di belakang Policy Gateway (redaksi output, validasi input_schema, dan gate approval).
@@ -474,7 +507,7 @@ export function McpManagement() {
                   aria-label="Filter status invocation"
                   value={invFilter}
                   onChange={(e) => setInvFilter(e.target.value)}
-                  className="h-9 cursor-pointer rounded-md border border-border bg-surface px-2 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30"
+                  className="min-h-[44px] cursor-pointer rounded-md border border-border bg-surface px-2 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30 md:h-9 md:min-h-0"
                 >
                   <option value="all">Semua Status</option>
                   <option value="succeeded">succeeded</option>
@@ -491,7 +524,7 @@ export function McpManagement() {
               type="button"
               onClick={() => setBottomTab("logs")}
               aria-pressed={bottomTab === "logs"}
-              className={`cursor-pointer rounded-md px-3 py-2 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${bottomTab === "logs" ? "bg-brand-100 text-brand-800" : "text-text-muted hover:text-text"}`}
+              className={`flex min-h-[44px] cursor-pointer items-center rounded-md px-3 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-2 ${bottomTab === "logs" ? "bg-brand-100 text-brand-800" : "text-text-muted hover:text-text"}`}
             >
               Invocation Logs ({invTotal}{invFilter !== "all" ? " hasil filter" : ""})
             </button>
@@ -499,7 +532,7 @@ export function McpManagement() {
               type="button"
               onClick={() => setBottomTab("rules")}
               aria-pressed={bottomTab === "rules"}
-              className={`cursor-pointer rounded-md px-3 py-2 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${bottomTab === "rules" ? "bg-brand-100 text-brand-800" : "text-text-muted hover:text-text"}`}
+              className={`flex min-h-[44px] cursor-pointer items-center rounded-md px-3 text-[13px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-2 ${bottomTab === "rules" ? "bg-brand-100 text-brand-800" : "text-text-muted hover:text-text"}`}
             >
               Gateway Rules
             </button>
@@ -507,14 +540,35 @@ export function McpManagement() {
         </div>
 
         {bottomTab === "logs" ? (
-          <div className="px-5 py-4">
+          <div className="px-4 py-4 md:px-5">
             {loading ? (
               <p className="flex items-center gap-2 py-6 text-sm text-text-muted"><Loader2 className="h-4 w-4 animate-spin" /> Memuat invocation logs…</p>
             ) : invocations.length === 0 ? (
               <p className="py-8 text-center text-sm text-text-muted">Belum ada invocation dalam daftar ini. Invocation muncul setelah agent menjalankan tool melalui gateway.</p>
             ) : (
               <>
-                <div className="overflow-x-auto">
+                <ul className="divide-y divide-border/70 md:hidden">
+                  {visibleInv.map((inv) => (
+                    <li key={inv.id}>
+                      <button
+                        type="button"
+                        onClick={() => setInvDetail(inv)}
+                        aria-label={`Detail invocation ${inv.tool_name}, status ${inv.status}`}
+                        className="flex min-h-[56px] w-full cursor-pointer items-center gap-3 py-3 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-700/40"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-mono text-[13px] font-semibold text-text">{inv.tool_name}</span>
+                          <span className="mt-0.5 block truncate text-[12px] text-text-muted">
+                            {fmtClock(inv.created_at)} · {inv.agent_id ? `agent ${inv.agent_id.slice(0, 8)}` : "Test Manual"}
+                            {inv.duration_ms != null ? ` · ${inv.duration_ms} ms` : ""}
+                          </span>
+                        </span>
+                        <InvocationStatusPill status={inv.status} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="hidden overflow-x-auto md:block">
                   <table className="w-full min-w-[720px] text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-border text-[11px] uppercase tracking-wide text-text-muted">
@@ -552,9 +606,13 @@ export function McpManagement() {
                     </tbody>
                   </table>
                 </div>
-                <div className="mt-4">
-                  <Pagination page={safeInvPage} pageCount={invPageCount} total={invTotal} noun="invocation" pageSize={invPageSize} onPage={setInvPage} />
-                </div>
+                {isMobile ? (
+                  <LoadMore shown={visibleInv.length} total={invTotal} noun="invocation" onLoadMore={() => setInvPage((pg) => pg + 1)} />
+                ) : (
+                  <div className="mt-4">
+                    <Pagination page={safeInvPage} pageCount={invPageCount} total={invTotal} noun="invocation" pageSize={invPageSize} onPage={setInvPage} />
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -759,7 +817,7 @@ function InvocationDetailModal({
                 <>
                   <p className="mt-1 text-[13px] text-text-muted">{approval.action_summary} · Risiko {approval.risk_level} · Menunggu keputusan</p>
                   <div className="mt-3 flex gap-2">
-                    <Button loading={busy} onClick={() => void decide("approved")}>Setujui</Button>
+                    <Button className="flex-1 sm:flex-none" loading={busy} onClick={() => void decide("approved")}>Setujui</Button>
                     <button
                       type="button"
                       disabled={busy}
@@ -785,7 +843,7 @@ function InvocationDetailModal({
 function DetailField({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="min-w-0">
-      <dt className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">{label}</dt>
+      <dt className="text-[12px] font-semibold uppercase tracking-wide text-text-muted">{label}</dt>
       <dd className={`mt-0.5 truncate text-text ${mono ? "font-mono text-[12px]" : "text-[13px] font-medium"}`} title={value}>{value}</dd>
     </div>
   );
@@ -928,7 +986,7 @@ function MenuItem({
       role="menuitem"
       disabled={disabled}
       onClick={onClick}
-      className={`block w-full cursor-pointer rounded-md px-2.5 py-2 text-left text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`flex min-h-[44px] w-full cursor-pointer items-center rounded-md px-2.5 text-left text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:py-2 ${
         danger ? "text-danger hover:bg-danger/5" : "text-text hover:bg-surface-muted"
       }`}
     >
@@ -937,11 +995,11 @@ function MenuItem({
   );
 }
 
-function StatCard({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+function StatCard({ label, value, accent, warn }: { label: string; value: string; accent?: boolean; warn?: boolean }) {
   return (
-    <Card className="p-4">
+    <Card className="h-full p-4">
       <p className="text-[12px] font-medium text-text-muted">{label}</p>
-      <p className={`mt-1 text-[26px] font-bold tabular-nums leading-none ${accent ? "text-brand-700" : "text-text"}`}>{value}</p>
+      <p className={`mt-1 text-[26px] font-bold tabular-nums leading-none ${warn ? "text-warning" : accent ? "text-brand-700" : "text-text"}`}>{value}</p>
     </Card>
   );
 }

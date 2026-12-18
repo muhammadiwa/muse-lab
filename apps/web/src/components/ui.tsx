@@ -213,6 +213,7 @@ export function Modal({
         className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-[20px] border border-border bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-popover sm:max-h-[calc(100vh-2rem)] sm:rounded-2xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
+        <span className="mx-auto mb-2 block h-1.5 w-10 rounded-full bg-border sm:hidden" aria-hidden="true" />
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-text">{title}</h2>
           <button
