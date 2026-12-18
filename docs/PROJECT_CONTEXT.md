@@ -20,7 +20,7 @@ Dari satu panel, pengguna dapat:
 - Memantau dashboard, activity, usage dasar, dan kesehatan koneksi.
 
 Scope berjalan saat ini adalah **single-user, single-workspace secara UX**. Resource backend utama
-tenant-scoped dengan `workspace_id`, tetapi RBAC Owner/Admin/Operator/Viewer belum ditegakkan per endpoint.
+tenant-scoped dengan `workspace_id`. RBAC/manajemen member tidak dibangun atas keputusan pemilik (single account, single user) dan bukan blocker.
 
 Batasan produk yang wajib dipertahankan:
 
@@ -34,20 +34,21 @@ Batasan produk yang wajib dipertahankan:
 
 Audit 17 Desember 2026 mencatat progres sekitar **64%** (96,5/150) sebelum M6. Audit ulang
 18 Desember 2026 dengan metode dan denominator yang sama mencatat **≈84%** (126/150);
-fase **M0–M6 pada dasarnya selesai**; **M7 (hardening/produksi) belum**. Sisa terbesar ada
-di keamanan/auth (RBAC, MFA, reset password, rate limit, fail-fast secret) dan deployment
-produksi (TLS, CI GitHub belum terverifikasi karena commit lokal belum di-push).
+fase **M0–M6 pada dasarnya selesai** dan **M7 hardening selesai tanpa RBAC**
+(single-user; lihat baris M7 di tabel). Persentase tidak dihitung ulang setelah M7.
+CI GitHub belum terverifikasi karena commit lokal belum di-push, dan TLS/domain
+nyata belum teruji (VM dev tanpa Docker).
 
 | Area | Status nyata |
 |---|---|
-| M0 Foundation | **Selesai pada dasarnya**: auth lokal, workspace, migrasi, CI dasar, Docker API/PostgreSQL, app shell. RBAC dan logout/reset/OAuth belum ada. |
+| M0 Foundation | **Selesai pada dasarnya**: auth lokal, workspace, migrasi, CI dasar, Docker API/PostgreSQL, app shell. OAuth belum ada; RBAC tidak berlaku (single-user). |
 | M1 Core registry | **Selesai pada dasarnya**: akun, agent berversi, vault, dashboard, binding. |
 | M2 Rooms, tasks, runtime | **Selesai pada dasarnya**: rooms/messages, task/run, worker in-process (antrean = claim lease `task_runs`; outbox = log audit transaksional yang di-drain/dipurge berkala), event run, WebSocket ticket, UI tasks/runs (`/tasks`). Pemakaian WS streaming di halaman belum lengkap (room memakai polling). |
 | M3 Orchestration | **Selesai pada dasarnya**: mention/`@team`, parallel + aggregator, sequential review, relay A2A durable, approval, approval center terpusat (`/approvals`). |
 | M4 MCP Gateway | **Selesai untuk jalur streamable_http/http**: registry, probe, discovery, binding, policy gateway, approval, secret per server, invocation logs, dan UI `/mcp`, `/mcp/new`, `/mcp/:serverId`. Transport `sse`/`stdio` serta discovery resources/prompts tidak dijalankan klien. |
 | M5 Muse integration | **Selesai pada dasarnya untuk jalur yang dibangun**: lifecycle akun, health/kuota best-effort, eksekusi chat non-CVM melalui adapter Muse, deteksi CVM, failover, batas konkurensi. Integrasi memakai cookie dan protokol internal yang dapat berubah; akun CVM diarahkan ke web resmi. |
 | M6 Workflow & operations | **Selesai pada dasarnya**: workflow engine (step berurutan + DAG `depends_on`, publish, run/cancel/retry, riwayat per step), analytics dari data nyata, notifikasi in-app dari event nyata + fondasi Web Push (subscription tersimpan; pengiriman belum aktif karena pengirim belum diimplementasikan, kunci VAPID saja tidak cukup), backup terenkripsi + restore merge, retensi notifikasi. Gateway/knowledge/settings terimplementasi setelah M6 (18 Des, Stitch 04/08/08b/10); tidak ada halaman placeholder. |
-| M7 Hardening | **Belum**: RBAC/MFA, rate limit endpoint, security/load test, backup drill, deployment produksi lengkap, accessibility/visual regression menyeluruh. |
+| M7 Hardening | **Selesai tanpa RBAC** (single-user): fail-fast secret/APP_ENV, rate limit publik, Caddy TLS compose produksi, backup DR + terjadwal + restore drill, idempotency trigger/run, policy binding agent node MCP, draft-vs-live workflow, logout server-side + MFA TOTP + reset CLI, security/load test dasar. Batas: Docker/TLS domain nyata belum teruji; bukan penetration test penuh; accessibility/visual regression menyeluruh di luar lingkup. |
 
 Tidak ada lagi route placeholder: `/gateway`, `/knowledge` (+ `/knowledge/:id`), dan `/settings` terimplementasi penuh (18 Des 2026, Stitch 04/08/08b/10).
 Route nyata baru M6: `/workflows`, `/workflows/:id`, `/analytics`, `/notifications`, `/backup`. Route workflow Stitch (18 Des 2026): `/workflows/:id/builder`, `/workflows/:id/runs/:runId`.
@@ -148,12 +149,12 @@ muse-creative-lab-technical-docs/
 | Analytics | **TERIMPLEMENTASI** | `GET /analytics/summary?days=` agregat live (akun/kuota, agent, run + seri harian, workflow, MCP, approvals) + halaman `/analytics` (kartu, grafik SVG, tabel). |
 | Knowledge/settings | **TERIMPLEMENTASI** | Knowledge (Stitch 08/08b): sumber dokumen/playbook/SOP/dataset (teks/markdown/file teks), chunking + indeks full-text PostgreSQL (label jujur, bukan embedding), assigned agents, inspector test query berskor relevansi, detail chunk/query hits/re-index, arsip/hapus, dan retrieval chunk ke run agent/workflow yang ditugaskan. Settings (Stitch 10): tab Umum/Akun Muse/Gateway/MCP/Keamanan; nama workspace, zona waktu (menjadwal ulang trigger harian workflow), strategi multi akun manual/prioritas kuota, approval MCP destruktif, alert kuota ber-notifikasi, retensi notifikasi, status VAPID, profil + ganti password, revoke all sessions (token_version + putuskan akun Muse); token masking terkunci sebagai perilaku sistem; bahasa preferensi tersimpan. |
 | Notifications | **TERIMPLEMENTASI (in-app)** | Tabel + API + halaman + badge unread; event approval/run/workflow/akun/backup; dedupe per user; retensi purge notifikasi terbaca. Web Push: subscription tersimpan, pengiriman belum aktif karena pengirim belum diimplementasikan (kunci VAPID saja tidak cukup; status API melaporkan `sending_active: false`). |
-| Backup/restore | **TERIMPLEMENTASI** | Ekspor AES-256-GCM + Argon2id dari password; impor merge-upsert natural key, tidak pernah menghapus; secret vault tidak diekspor (akun/MCP dipulihkan tanpa kredensial); riwayat + halaman `/backup`. |
-| RBAC/MFA/rate limit | **BELUM ADA** | Direncanakan pada hardening M7. |
+| Backup/restore | **TERIMPLEMENTASI (DR v2)** | Ekspor AES-256-GCM + Argon2id mencakup definisi, pengaturan, draft-vs-live, riwayat knowledge/rooms/runs/audit + byte file room (batas total 16 MiB, kelebihan dinamai di laporan); impor merge-upsert, tidak pernah menghapus, dedupe riwayat, run aktif diparkir terminal; secret vault tidak diekspor; backup terjadwal + retensi; restore drill teruji; halaman `/backup`. |
+| MFA/rate limit | **TERIMPLEMENTASI** | MFA TOTP + recovery code, rate limit publik per IP + akun/endpoint. RBAC tidak berlaku (single account, single user). |
 
 ## 6. Data model
 
-Migrasi aktual adalah **0001–0032**:
+Migrasi aktual adalah **0001–0034** (0033 sesi/MFA, 0034 draft-vs-live + idempotency run):
 
 - Identitas/workspace: `users`, `workspaces`, `workspace_members`.
 - Secret/audit: `secret_references`, `audit_logs`.
@@ -235,7 +236,7 @@ Settings workspace, knowledge base, dan gateway terimplementasi (18 Des 2026, St
 - Output tool/file/pesan diperlakukan sebagai untrusted oleh context builder.
 - Mutasi sensitif menghasilkan audit event; observability wajib redaksi credential/token/cookie.
 - Tidak ada bypass rate-limit/ban/CAPTCHA/fingerprint dan tidak ada IP rotation untuk evasion.
-- Runtime saat ini belum mempunyai RBAC per endpoint, MFA, atau rate limit endpoint; jangan mengklaim kontrol tersebut sudah aktif.
+- Runtime mempunyai MFA TOTP dan rate limit endpoint publik; RBAC tidak dibangun (single-user).
 
 ## 10. Testing dan CI
 
@@ -283,7 +284,7 @@ Keputusan yang sudah dijalankan:
 
 Yang masih terbuka/belum selesai antara lain fallback browser untuk akun CVM, object storage
 knowledge/files, retensi prompt/response, cakupan JSON Schema MCP, workflow builder,
-notifikasi, estimasi cost, RBAC, dan hardening produksi. Lihat
+notifikasi dan estimasi cost. Lihat
 `docs/review-and-implementation/OPEN_DECISIONS.md` untuk catatan keputusan awal, tetapi
 periksa kode sebelum menganggap default di dokumen itu sudah diterapkan.
 
@@ -304,12 +305,12 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 
 1. **Permukaan UI:** skills/tasks/approvals/audit UI, gateway, knowledge, settings, dan canvas workflow builder sudah ada; yang belum lengkap adalah WS streaming di halaman (room memakai polling) dan ekspor/retensi audit.
 2. **Sisa di luar M6:** pengiriman Web Push (pengirim belum diimplementasikan; kunci VAPID saja tidak cukup). Settings dan knowledge base sudah terimplementasi. Workflow selesai penuh (drag-and-drop, branching/QA loop, node MCP/adapter, trigger GitHub, backoff, eskalasi); token usage hanya terisi bila provider Muse melaporkan field token eksplisit — protokol gateway yang teramati tidak mengirimnya, jadi tidak ada angka karangan.
-3. **Hardening M7 belum ada:** RBAC, MFA, rate limit, security/load test, backup drill, deployment produksi.
+3. **Hardening M7 selesai tanpa RBAC** (single-user). Sisa jujur: Docker/TLS domain nyata belum teruji, security test bersifat dasar (bukan penetration test penuh), accessibility/visual regression menyeluruh belum.
 4. **CI belum terverifikasi di GitHub:** workflow CI sudah menjalankan test integrasi DB, lint, build, dan e2e, tetapi run GitHub Actions belum terbukti karena commit belum ter-push.
-5. **Deploy belum lengkap untuk produksi:** image frontend (nginx) dan compose PostgreSQL/API/frontend sudah ada dan Redis sudah tidak ada, tetapi belum ada reverse proxy/TLS produksi.
+5. **Deploy produksi tersedia sebagai konfigurasi:** `deploy/docker/compose.prod.yaml` (Caddy TLS, hanya 80/443 publik) + `docs/DEPLOY_PRODUCTION.md`; belum dijalankan dengan Docker/domain nyata di VM dev.
 6. **Lisensi:** repo mempunyai `LICENSE` Apache-2.0.
 7. **Integrasi Muse rapuh terhadap perubahan provider:** cookie dan protokol internal dapat berubah; akun CVM tidak dieksekusi melalui jalur ini.
-8. **Konfigurasi contoh sebagian basi:** `.env.example` perlu diselaraskan dengan variabel yang benar-benar dibaca kode.
+8. **Konfigurasi contoh:** `.env.example` dan `deploy/docker/.env.prod.example` diselaraskan dengan variabel yang dibaca kode pada M7.
 
 ## 15. Konvensi kerja berikutnya
 
@@ -317,9 +318,9 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 - Repository menerima workspace; mutasi sensitif menulis audit; secret hanya melalui vault.
 - Provider baru wajib melalui adapter boundary dengan Capabilities jujur.
 - Halaman nyata harus memanggil API nyata melalui `lib/api.ts`; tidak ada halaman placeholder — kontrol yang tampil harus berfungsi nyata atau tidak ditampilkan.
-- Migrasi baru memakai nomor berikutnya setelah 0032 dan harus diverifikasi pada database kosong.
+- Migrasi baru memakai nomor berikutnya setelah 0034 dan harus diverifikasi pada database kosong.
 - Setiap milestone selesai wajib mempunyai test sesuai risiko, tanpa secret di log, dan dokumentasi status diperbarui.
-- Urutan pekerjaan berikutnya yang masuk akal: M7 hardening (RBAC, rate limit, security/load test, backup drill) dan implementasi pengirim Web Push.
+- Urutan pekerjaan berikutnya yang masuk akal: verifikasi deploy Docker/TLS di server nyata, pengirim Web Push, dan accessibility/visual regression.
 
 ---
 

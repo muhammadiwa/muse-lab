@@ -7,14 +7,14 @@ Build vertical slices: tiap milestone menghasilkan alur end-to-end yang dapat di
 ## 2. Milestones
 
 > **Status per 17 Desember 2026:** M0–M6 pada dasarnya selesai untuk cakupan yang benar-benar
-> dibangun; M7 belum dikerjakan. Detail batasan dan permukaan yang belum utuh ada di
+> dibangun; M7 hardening selesai tanpa RBAC (single-user). Detail batasan dan permukaan yang belum utuh ada di
 > `docs/PROJECT_CONTEXT.md`.
 
 ### M0 — Foundation ✅ (pada dasarnya selesai)
 - Monorepo, lint/format/test CI.
 - React app shell + Go API.
 - PostgreSQL migrations + Redis.
-- Auth, workspace, audit foundation. (RBAC per endpoint belum ditegakkan; masuk hardening.)
+- Auth, workspace, audit foundation. (RBAC tidak berlaku: single account, single user.)
 - Docker Compose local.
 **Exit:** user dapat login, membuat workspace, dan melihat shell dashboard. ✅ Terpenuhi untuk scope single-user/single-workspace UX saat ini.
 
@@ -67,17 +67,41 @@ Build vertical slices: tiap milestone menghasilkan alur end-to-end yang dapat di
 **Exit:** operator can create, publish, run, inspect, cancel, and retry workflow. ✅ Terpenuhi
 dan terverifikasi (test integrasi + e2e).
 
-### M7 — Hardening & scale ⏳ (belum dikerjakan)
-- Security review, penetration test, load test.
-- Worker horizontal scale, queue tuning.
-- Backup recovery drill, deployment automation.
-- Accessibility and visual regression.
-**Exit:** production readiness checklist complete. ⏳ Belum terpenuhi.
+### M7 — Hardening & scale ✅ (selesai 18 Desember 2026, tanpa RBAC)
+Keputusan pemilik: single account, single user — RBAC/manajemen member
+tidak dibangun dan bukan blocker.
+- Fail-fast `APP_ENV`/secret/master key (placeholder/dev ditolak di luar
+  local/test, mock ditolak di production), dokumentasi env wajib.
+- Rate limit login/register/refresh/webhook/GitHub per IP + per
+  akun/endpoint, 429 + `Retry-After`.
+- Deploy produksi `deploy/docker/compose.prod.yaml`: Caddy TLS otomatis
+  (atau sertifikat sendiri), hanya Caddy membuka 80/443, header
+  keamanan, cookie refresh HttpOnly/Secure/SameSite di belakang proxy.
+  Panduan: `docs/DEPLOY_PRODUCTION.md`. Terverifikasi konsistensi
+  konfigurasi; Docker/domain/TLS nyata belum teruji di VM dev.
+- Backup DR v2: knowledge/rooms/runs/audit/workflows + pengaturan +
+  draft-vs-live, secret tetap tidak diekspor, restore drill ke workspace
+  kosong teruji, backup terjadwal + retensi.
+- Idempotency: delivery webhook/GitHub dan submit run manual dobel tidak
+  membuat run dobel.
+- Node MCP/adapter menghormati policy binding tool agent pemiliknya
+  (unbound/disabled ditolak, approval + limit binding ditegakkan).
+- Draft-vs-live workflow: edit published tidak mengubah definisi live
+  sampai publish ulang; run berjalan tidak berubah.
+- Keamanan akun tunggal: logout server-side, rotasi refresh + reuse
+  detection, ganti password mencabut sesi lain, MFA TOTP + recovery
+  code, reset password CLI operator.
+- Security/load test dasar: `scripts/security-load-test.mjs`, laporan
+  `docs/qa/security-load-test-m7-2026-12-18.md` (bukan penetration test
+  penuh; worker horizontal scale dan accessibility/visual regression
+  menyeluruh di luar lingkup M7 ini).
+**Exit:** production readiness checklist complete untuk single-user
+self-host, dengan batas verifikasi Docker/TLS nyata di atas.
 
 ## 3. Prioritized backlog
 
 ### P0 — Must have
-- Workspace isolation. (RBAC per endpoint masih pekerjaan hardening.)
+- Workspace isolation. (RBAC tidak berlaku: single account, single user.)
 - Agent CRUD/versioning.
 - Account registry and secret abstraction.
 - Room/chat/task/run.
