@@ -1649,9 +1649,13 @@ func (u *OpsUseCase) harvestStep(ctx context.Context, run *domain.WorkflowRun, s
 			fail, ferr := u.failStep(ctx, run, step, "approval_rejected")
 			return true, fail, "approval_rejected", ferr
 		default:
-			// Pending: enforce timeout by expiring the wait.
+			// Pending: enforce timeout by expiring the wait. The
+			// approval itself expires too, even when the step will be
+			// retried (a fresh approval is created per attempt).
 			if step.TimeoutSeconds > 0 && step.StartedAt != nil &&
 				time.Since(*step.StartedAt) > time.Duration(step.TimeoutSeconds)*time.Second {
+				u.closeStepApproval(ctx, run, step, domain.ApprovalExpired,
+					"Approval kedaluwarsa: step approval gate timeout.")
 				fail, ferr := u.failStep(ctx, run, step, "step_timeout")
 				return true, fail, "step_timeout", ferr
 			}
@@ -1824,9 +1828,37 @@ func (u *OpsUseCase) failWorkflowRun(ctx context.Context, run *domain.WorkflowRu
 	return nil
 }
 
+// closePendingRunApprovals cancels/expires every still-pending approval
+// belonging to a workflow run (approval gates and parked MCP nodes) so
+// no orphan approval stays decidable after the run moved on.
+func (u *OpsUseCase) closePendingRunApprovals(ctx context.Context, run *domain.WorkflowRun, status domain.ApprovalStatus, note string) {
+	if _, err := u.store.CancelPendingApprovalsByResource(ctx, run.WorkspaceID,
+		domain.ApprovalResourceWorkflowRun, run.ID, status, note); err != nil && u.log != nil {
+		u.log.Error("close pending workflow approvals failed",
+			"run_id", run.ID.String(), "err", err)
+	}
+}
+
+// closeStepApproval expires/cancels the pending approval of one step
+// (timeout path) without touching sibling approvals of the same run.
+func (u *OpsUseCase) closeStepApproval(ctx context.Context, run *domain.WorkflowRun, step *domain.WorkflowRunStep, status domain.ApprovalStatus, note string) {
+	if step.ApprovalID == nil {
+		return
+	}
+	if _, err := u.store.CancelPendingApproval(ctx, run.WorkspaceID, *step.ApprovalID, status, note); err != nil && u.log != nil {
+		u.log.Error("close step approval failed",
+			"run_id", run.ID.String(), "step_key", step.StepKey, "err", err)
+	}
+}
+
 // onWorkflowRunTerminal audits and notifies a finished workflow run.
 // Notification delivery is wired by the notifications slice; audit always.
 func (u *OpsUseCase) onWorkflowRunTerminal(ctx context.Context, run *domain.WorkflowRun, status domain.WorkflowRunStatus, code string) {
+	// A terminal run must not leave pending approvals behind (cancel,
+	// timeout-fail, or success with a parked sibling): close them so
+	// the approval queue never shows decidable orphans.
+	u.closePendingRunApprovals(ctx, run, domain.ApprovalCancelled,
+		fmt.Sprintf("Approval ditutup otomatis: run workflow sudah %s.", status))
 	action := "workflow_run.succeeded"
 	result := "success"
 	if status == domain.WorkflowRunFailed {
@@ -1895,6 +1927,9 @@ func (u *OpsUseCase) RetryWorkflowRun(ctx context.Context, workspaceID, userID, 
 	if old.Status != domain.WorkflowRunFailed && old.Status != domain.WorkflowRunCancelled {
 		return nil, domain.ErrConflict
 	}
+	// Close any legacy orphan approvals of the old run before retrying.
+	u.closePendingRunApprovals(ctx, old, domain.ApprovalCancelled,
+		"Approval ditutup otomatis: run di-retry sebagai run baru.")
 	run := &domain.WorkflowRun{
 		ID: uuid.New(), WorkspaceID: workspaceID, WorkflowID: old.WorkflowID,
 		Status: domain.WorkflowRunQueued, TriggerSource: "manual", Input: old.Input,

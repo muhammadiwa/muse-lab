@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
 )
 
@@ -259,5 +261,108 @@ func TestWorkflowPinIgnoredOnTriggerRunsIntegration(t *testing.T) {
 	}
 	if len(updated.PinnedData) != 0 {
 		t.Fatalf("pin resurrected on reused key: %+v", updated.PinnedData)
+	}
+}
+
+// Orphan approvals: cancelling or timing out a run closes its pending
+// approvals (workflow gate and parked MCP node) so they can no longer
+// be decided with no effect.
+func TestWorkflowOrphanApprovalsClosedIntegration(t *testing.T) {
+	h := setupOps(t)
+	a := h.makeMockAgent(t, "orph-a-"+h.suffix)
+
+	parkGate := func(slug string, timeoutSeconds int) (*domain.WorkflowRun, uuid.UUID) {
+		t.Helper()
+		wf := h.makeWorkflow(t, slug, []WorkflowStepInput{
+			{StepKey: "gate", Name: "Gate", Kind: "approval", PromptTemplate: "Setujui?",
+				TimeoutSeconds: timeoutSeconds},
+			{StepKey: "akhir", Name: "Akhir", AgentID: a.ID, PromptTemplate: "selesai",
+				DependsOn: []string{"gate"}},
+		}, true)
+		run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
+		if err != nil {
+			t.Fatalf("start %s: %v", slug, err)
+		}
+		gate := runStepByKey(run, "gate")
+		if gate.Status != domain.WorkflowStepRunning || gate.ApprovalID == nil {
+			t.Fatalf("gate not parked: %+v", gate)
+		}
+		return run, *gate.ApprovalID
+	}
+
+	// Cancel: approval becomes cancelled and can no longer be decided.
+	run, approvalID := parkGate("orph-cancel-"+h.suffix, 0)
+	if _, err := h.ops.CancelWorkflowRun(h.ctx, h.wsID, h.userID, run.ID); err != nil {
+		t.Fatalf("cancel run: %v", err)
+	}
+	appr, err := h.store.GetApproval(h.ctx, h.wsID, approvalID)
+	if err != nil {
+		t.Fatalf("get approval: %v", err)
+	}
+	if appr.Status != domain.ApprovalCancelled {
+		t.Fatalf("approval after cancel = %s, want cancelled", appr.Status)
+	}
+	if _, err := h.store.DecideApproval(h.ctx, h.wsID, approvalID, h.userID,
+		domain.ApprovalApproved, nil); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("decide cancelled approval err = %v, want ErrConflict", err)
+	}
+
+	// Timeout: approval expires with the step and the run fails.
+	run2, approvalID2 := parkGate("orph-timeout-"+h.suffix, 1)
+	if _, err := h.pool.Exec(h.ctx,
+		`UPDATE workflow_run_steps SET started_at = now() - interval '10 seconds'
+		 WHERE workflow_run_id = $1 AND step_key = 'gate'`, run2.ID); err != nil {
+		t.Fatalf("backdate gate: %v", err)
+	}
+	h.ops.ReconcileWorkflows(h.ctx)
+	final2, err := h.ops.GetWorkflowRun(h.ctx, h.wsID, run2.ID)
+	if err != nil {
+		t.Fatalf("get timeout run: %v", err)
+	}
+	if final2.Status != domain.WorkflowRunFailed {
+		t.Fatalf("timeout run status = %s steps=%+v", final2.Status, final2.Steps)
+	}
+	appr2, err := h.store.GetApproval(h.ctx, h.wsID, approvalID2)
+	if err != nil {
+		t.Fatalf("get timeout approval: %v", err)
+	}
+	if appr2.Status != domain.ApprovalExpired {
+		t.Fatalf("approval after timeout = %s, want expired", appr2.Status)
+	}
+
+	// Parked MCP node (high risk): cancel closes its approval too.
+	handler := &workflowToolHandler{}
+	h.makeMCPTool(t, "orph-srv-"+h.suffix, "orph_tool_"+h.suffix, "high", handler)
+	mcpWf := h.makeWorkflow(t, "orph-mcp-"+h.suffix, []WorkflowStepInput{
+		{StepKey: "panggil", Name: "Panggil", Kind: "mcp",
+			Config: map[string]any{
+				"server_name": "orph-srv-" + h.suffix,
+				"tool_name":   "orph_tool_" + h.suffix,
+				"arguments":   map[string]any{},
+			}},
+	}, true)
+	mcpRun, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, mcpWf.ID, nil)
+	if err != nil {
+		t.Fatalf("start mcp run: %v", err)
+	}
+	mcpStep := runStepByKey(mcpRun, "panggil")
+	if mcpStep.Status != domain.WorkflowStepRunning || mcpStep.ApprovalID == nil {
+		t.Fatalf("mcp node not parked: %+v", mcpStep)
+	}
+	if handler.calls != 0 {
+		t.Fatalf("high-risk tool executed before approval: %d calls", handler.calls)
+	}
+	if _, err := h.ops.CancelWorkflowRun(h.ctx, h.wsID, h.userID, mcpRun.ID); err != nil {
+		t.Fatalf("cancel mcp run: %v", err)
+	}
+	appr3, err := h.store.GetApproval(h.ctx, h.wsID, *mcpStep.ApprovalID)
+	if err != nil {
+		t.Fatalf("get mcp approval: %v", err)
+	}
+	if appr3.Status != domain.ApprovalCancelled {
+		t.Fatalf("mcp approval after cancel = %s, want cancelled", appr3.Status)
+	}
+	if handler.calls != 0 {
+		t.Fatalf("high-risk tool executed after cancel: %d calls", handler.calls)
 	}
 }

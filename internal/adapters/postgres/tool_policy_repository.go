@@ -151,6 +151,38 @@ func (s *Store) ExpireApproval(ctx context.Context, workspaceID, id uuid.UUID) (
 	return a, err
 }
 
+// CancelPendingApproval closes one pending approval (step timeout)
+// without touching sibling approvals of the same run.
+func (s *Store) CancelPendingApproval(ctx context.Context, workspaceID, id uuid.UUID, status domain.ApprovalStatus, note string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE approvals
+		SET status = $3, decision_note = $4, decided_at = now(), updated_at = now()
+		WHERE workspace_id = $1 AND id = $2
+		  AND status = 'pending' AND $3 IN ('cancelled', 'expired')`,
+		workspaceID, id, string(status), note)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// CancelPendingApprovalsByResource closes orphan pending approvals of
+// one resource (e.g. a workflow run that was cancelled, timed out, or
+// finished) so they cannot be decided later with no effect. Only
+// pending rows move; the decision note records the system reason.
+func (s *Store) CancelPendingApprovalsByResource(ctx context.Context, workspaceID uuid.UUID, resourceType domain.ApprovalResourceType, resourceID uuid.UUID, status domain.ApprovalStatus, note string) (int, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE approvals
+		SET status = $4, decision_note = $5, decided_at = now(), updated_at = now()
+		WHERE workspace_id = $1 AND resource_type = $2 AND resource_id = $3
+		  AND status = 'pending' AND $4 IN ('cancelled', 'expired')`,
+		workspaceID, string(resourceType), resourceID, string(status), note)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 const approvalColumns = `
 	id, workspace_id, resource_type, resource_id, requested_by_agent_id,
 	action_summary, risk_level, status, decided_by, decision_note,

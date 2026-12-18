@@ -265,6 +265,10 @@ func (u *OpsUseCase) harvestMCPNodeStep(ctx context.Context, run *domain.Workflo
 	default:
 		if step.TimeoutSeconds > 0 && step.StartedAt != nil &&
 			time.Since(*step.StartedAt) > time.Duration(step.TimeoutSeconds)*time.Second {
+			// Expire the parked MCP approval with the step so it cannot
+			// be decided later (a retry creates a fresh approval).
+			u.closeStepApproval(ctx, run, step, domain.ApprovalExpired,
+				"Approval kedaluwarsa: step node MCP/adapter timeout menunggu persetujuan.")
 			fail, ferr := u.failStep(ctx, run, step, "step_timeout")
 			return true, fail, "step_timeout", ferr
 		}

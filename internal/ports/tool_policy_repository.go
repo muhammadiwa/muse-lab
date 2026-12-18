@@ -22,6 +22,15 @@ type ApprovalRepository interface {
 	DecideApproval(ctx context.Context, workspaceID, id, userID uuid.UUID, status domain.ApprovalStatus, note *string) (*domain.Approval, error)
 	// ExpireApproval transitions a pending approval past its expiry.
 	ExpireApproval(ctx context.Context, workspaceID, id uuid.UUID) (*domain.Approval, error)
+	// CancelPendingApproval closes one still-pending approval to a
+	// terminal status (cancelled/expired) with a system note; a decided
+	// approval is untouched. Returns whether it was closed.
+	CancelPendingApproval(ctx context.Context, workspaceID, id uuid.UUID, status domain.ApprovalStatus, note string) (bool, error)
+	// CancelPendingApprovalsByResource closes every still-pending
+	// approval of one resource (workflow run terminal/timeout cleanup)
+	// to the given terminal status with a system note; already-decided
+	// approvals are untouched. Returns how many were closed.
+	CancelPendingApprovalsByResource(ctx context.Context, workspaceID uuid.UUID, resourceType domain.ApprovalResourceType, resourceID uuid.UUID, status domain.ApprovalStatus, note string) (int, error)
 }
 
 // ToolPolicyRepository persists MCP servers, tools, per-version bindings,
