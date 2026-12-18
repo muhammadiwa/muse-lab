@@ -48,7 +48,7 @@ Audit 17 Desember 2026 mencatat progres sekitar **64%** (96,5/150) sebelum M6. S
 | M7 Hardening | **Belum**: RBAC/MFA, rate limit endpoint, security/load test, backup drill, deployment produksi lengkap, accessibility/visual regression menyeluruh. |
 
 Route placeholder `ComingSoon` yang masih ada: `/gateway`, `/knowledge`, dan `/settings`.
-Route nyata baru M6: `/workflows`, `/workflows/:id`, `/analytics`, `/notifications`, `/backup`.
+Route nyata baru M6: `/workflows`, `/workflows/:id`, `/analytics`, `/notifications`, `/backup`. Route workflow Stitch (18 Des 2026): `/workflows/:id/builder`, `/workflows/:id/runs/:runId`.
 
 ## 3. Stack dan arsitektur
 
@@ -142,7 +142,7 @@ muse-creative-lab-technical-docs/
 | Vault | **SEBAGIAN** | Envelope vault internal selesai; permukaan mandiri `/vault/secrets` tidak ada. |
 | Audit | **SEBAGIAN** | Penulisan audit dan `GET /activity` ada; halaman `/audit`, filter/ekspor/retensi belum ada. |
 | Gateway UI | **STUB** | `/gateway` masih `ComingSoon`; jalur gateway internal Muse bukan modul UI ini. |
-| Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, run berurutan di atas task/run, cancel, retry dari step gagal, UI list + detail. Editor form step, bukan canvas visual. |
+| Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, fan-out paralel di atas task/run, cancel, retry dari step gagal, trigger schedule/webhook, properti step timeout/max-retry/on-error/artifact, approval gate, template pipeline konten, metrik execution nyata. UI Stitch 07/07b/07c: list + panel builder, execution detail, canvas visual (tanpa drag-and-drop/branching). |
 | Analytics | **TERIMPLEMENTASI** | `GET /analytics/summary?days=` agregat live (akun/kuota, agent, run + seri harian, workflow, MCP, approvals) + halaman `/analytics` (kartu, grafik SVG, tabel). |
 | Knowledge/settings | **STUB** | Route masih `ComingSoon`; backend modul khusus belum ada. |
 | Notifications | **TERIMPLEMENTASI (in-app)** | Tabel + API + halaman + badge unread; event approval/run/workflow/akun/backup; dedupe per user; retensi purge notifikasi terbaca. Web Push: subscription tersimpan, pengiriman belum aktif tanpa kunci VAPID. |
@@ -162,7 +162,8 @@ Migrasi aktual adalah **0001–0027**:
 - Rooms: `rooms`, `room_members`, `messages`, `room_relays`, `room_files`, `room_thread_bindings`.
 
 M6 menambah `workflows`, `workflow_steps`, `workflow_runs`, `workflow_run_steps` (0025),
-`notifications`, `push_subscriptions` (0026), dan `backup_runs` (0027); analytics adalah
+`notifications`, `push_subscriptions` (0026), dan `backup_runs` (0027). Penyelarasan Stitch
+menambah kolom trigger/properti step/attempt/approval + `workflow_revisions` (0028); analytics adalah
 read model agregat tanpa tabel. Tidak ada tabel knowledge, settings pengguna, atau media library.
 Ikuti berkas migrasi sebagai kebenaran bila dokumen desain lama menyebut nomor berbeda.
 
@@ -181,7 +182,7 @@ Backend mendaftarkan route HTTP termasuk health check. Kelompok utamanya:
 - Rooms: 13 route room/members/messages/reply/files/activity/relay.
 - Skills: CRUD katalog.
 - Dashboard/activity: summary dan feed audit.
-- Workflows (M6): CRUD, publish/unpublish, start/list run, get/cancel/retry workflow run.
+- Workflows (M6 + Stitch): CRUD, publish/unpublish, validate, test-run, trigger (schedule/webhook), template, revisions, start/list run, get/cancel/retry workflow run, webhook publik `POST /hooks/workflows/{id}` (secret header).
 - Analytics (M6): `GET /analytics/summary?days=`.
 - Notifications (M6): list/unread-count/mark-read/read-all/retention purge, status + subscribe/unsubscribe Web Push.
 - Backup (M6): export (file terenkripsi), import merge, history.
@@ -206,9 +207,13 @@ web resmi. Batas konkurensi dan kill switch eksekusi tersedia di konfigurasi run
 7. **MCP:** tool harus terikat ke versi agent dan lolos policy gateway. Tool berisiko dapat berhenti pada approval; keputusan approve melanjutkan eksekusi tepat sekali, reject/expired membatalkan.
 8. **Lampiran room:** byte disimpan lokal atau R2 privat dan hanya disajikan melalui endpoint terautentikasi dengan scope workspace+room.
 
-9. **Workflow (M6):** definisi step divalidasi DAG, publish menjadi gate, run men-snapshot step dan
-   mengeksekusi berurutan sebagai task/run biasa (template `{{input}}`/`{{previous_result}}`);
-   reconciler in-process memajukan run dari state persisten; retry membawa step sukses.
+9. **Workflow (M6 + Stitch):** definisi step divalidasi DAG, publish menjadi gate, run men-snapshot
+   step dan mengeksekusi setiap step siap sebagai task/run biasa (fan-out paralel; template
+   `{{input}}`/`{{previous_result}}`/`{{step.<key>.result}}`); timeout/max-retry/on-error dan
+   approval gate ditegakkan engine; trigger schedule dijalankan scheduler in-process dan webhook
+   hanya untuk workflow published dengan secret ter-hash; reconciler memajukan run dari state
+   persisten; retry membawa step sukses. Metrik token hanya dari usage provider yang benar-benar
+   melaporkan token; MCP tool call dari `tool_invocations` yang terhubung ke task run step.
 10. **Notifikasi (M6):** event approval/run/workflow/akun/backup menulis notifikasi per member
     dengan dedupe key; badge unread di shell; retensi memurge notifikasi terbaca lama.
 11. **Backup (M6):** ekspor mengenkripsi definisi workspace (tanpa secret vault) dengan kunci
@@ -231,7 +236,7 @@ Settings workspace dan knowledge base belum terimplementasi.
 ## 10. Testing dan CI
 
 - Backend mempunyai 35 berkas test Go dengan 110 fungsi test. Test integrasi DB di-skip bila `TEST_DATABASE_URL` tidak diset; test live Muse di-skip tanpa environment dan akun khusus.
-- Frontend mempunyai 7 spec Playwright: auth, accounts, m1, mcp, rooms, ops-pages, m6. Spec M6 menjalankan workflow create/publish/run/inspect, analytics, notifikasi, dan backup export/import di stack terisolasi.
+- Frontend mempunyai 8 spec Playwright: auth, accounts, m1, mcp, rooms, ops-pages, m6, workflow-stitch. Spec M6 menjalankan workflow create/publish/run/inspect, analytics, notifikasi, dan backup export/import; spec workflow-stitch menjalankan layar 07/07b/07c, trigger webhook/schedule, dan metrik jujur di stack terisolasi.
 - CI menjalankan gofmt, `go vet`, `go test`, `npm ci`, dan build frontend.
 - CI belum menjalankan test integrasi PostgreSQL, e2e Playwright, atau lint. Script `npm run lint` belum berfungsi dari instalasi bersih karena eslint dan konfigurasinya belum terpasang.
 - Tidak ada unit test frontend terpisah di luar e2e.
@@ -295,7 +300,7 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 ## 14. Gap dan risiko saat ini
 
 1. **Permukaan UI belum utuh:** CRUD skills, tasks/runs, approvals terpusat, audit penuh, dan WS streaming belum mempunyai UI lengkap.
-2. **Sisa di luar M6:** settings, knowledge base, canvas workflow visual, pengiriman Web Push (butuh VAPID).
+2. **Sisa di luar M6:** settings, knowledge base, drag-and-drop canvas + branching/loop workflow, trigger GitHub, pengiriman Web Push (butuh VAPID).
 3. **Hardening M7 belum ada:** RBAC, MFA, rate limit, security/load test, backup drill, deployment produksi.
 4. **CI belum membuktikan integrasi:** test DB dan e2e tidak berjalan di CI; lint frontend belum berfungsi.
 5. **Deploy belum lengkap:** belum ada service frontend/proxy/TLS/volume file dalam compose; Redis masih komponen rencana.

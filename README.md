@@ -2,7 +2,7 @@
 
 Multi-Agent Management & Orchestration Platform — control plane untuk mengelola akun Muse, agent/persona, room kolaborasi, task/run durable, MCP tools, approval, dan observability dasar.
 
-> **Status per 17 Desember 2026:** implementasi M0–M6 pada dasarnya selesai (M6: workflow, analytics, notifikasi in-app, backup/restore terenkripsi). M7 (hardening/production readiness) belum dikerjakan. Status rinci dan batasannya ada di [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md).
+> **Status per 18 Desember 2026:** implementasi M0–M6 pada dasarnya selesai (M6: workflow, analytics, notifikasi in-app, backup/restore terenkripsi), dan UI workflow disamakan dengan desain Stitch Juragan (layar 07/07b/07c). M7 (hardening/production readiness) belum dikerjakan. Status rinci dan batasannya ada di [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md).
 
 ## Yang sudah terhubung
 
@@ -14,7 +14,7 @@ Multi-Agent Management & Orchestration Platform — control plane untuk mengelol
 - MCP client/gateway: registry server/tool, probe, discovery preview→apply, binding per versi agent, policy deny-by-default, approval, secret per server, invocation logs. UI tersedia di `/mcp`, `/mcp/new`, dan `/mcp/:serverId`.
 - Vault secret envelope encryption dan audit append-only.
 - UI katalog skills (`/skills`), tasks/runs (`/tasks`), approvals terpusat (`/approvals`), dan audit log (`/audit`).
-- Workflow multi-langkah (M6): definisi step berurutan dengan validasi DAG `depends_on`, publish gate, eksekusi sebagai task/run biasa dengan template `{{input}}`/`{{previous_result}}`, riwayat run + status per step, cancel, dan retry dari step gagal. UI di `/workflows` dan `/workflows/:id`.
+- Workflow multi-langkah (M6 + Stitch 07/07b/07c): DAG `depends_on` dengan fan-out paralel, publish gate, trigger schedule (harian/interval, scheduler in-process) + webhook (secret ter-hash, hanya workflow published), properti step timeout/max-retry/on-error/output artifact yang ditegakkan engine, approval gate manusia, template pipeline konten 9 agent + QA gate, metrik execution nyata (durasi, token hanya bila provider melaporkan, MCP tool call dari invokasi nyata), dan success rate dari run selesai. UI di `/workflows` (daftar + panel builder), `/workflows/:id`, `/workflows/:id/builder` (canvas visual), `/workflows/:id/runs/:runId` (execution detail).
 - Analytics (M6): ringkasan pemakaian dari data DB nyata (akun/kuota, agent, run sukses-gagal + seri harian, workflow, invokasi MCP, approvals) di `/analytics`.
 - Notifikasi in-app (M6): dihasilkan dari event nyata (approval pending, run/workflow terminal, sesi akun perlu perhatian, backup), badge unread, tandai dibaca, retensi notifikasi terbaca. Fondasi Web Push (subscription tersimpan) tersedia; pengiriman push baru aktif bila `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` dikonfigurasi.
 - Backup/restore (M6): ekspor workspace terenkripsi AES-256-GCM dengan kunci Argon2id dari password; impor merge-upsert tanpa menghapus. Secret vault tidak pernah diekspor — akun/server MCP dipulihkan tanpa kredensial dan harus di-reconnect. UI di `/backup`.
@@ -22,7 +22,7 @@ Multi-Agent Management & Orchestration Platform — control plane untuk mengelol
 ## Yang belum tersedia
 
 - Gateway, knowledge base, dan settings masih placeholder `ComingSoon` (`/gateway`, `/knowledge`, `/settings`).
-- Logout, reset password, OAuth, RBAC per endpoint, MFA, pengiriman Web Push (butuh kunci VAPID), canvas workflow visual, dan deployment produksi lengkap belum dikerjakan (M7).
+- Logout, reset password, OAuth, RBAC per endpoint, MFA, pengiriman Web Push (butuh kunci VAPID), drag-and-drop canvas workflow, branching/loop kondisional, trigger GitHub, dan deployment produksi lengkap belum dikerjakan (M7).
 
 ## Stack
 

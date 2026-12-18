@@ -71,7 +71,10 @@ test.describe("M6 workflows/analytics/notifications/backup", () => {
 
     // --- Workflows: create via UI with two sequential steps ---
     await page.goto("/workflows");
-    await expect(page.getByRole("heading", { name: "Workflow" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Workflow & Automasi" })).toBeVisible();
+    await expect(page.getByText("Template Unggulan")).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Trigger" })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Success Rate" })).toBeVisible();
     await page.getByRole("button", { name: "Buat Workflow" }).first().click();
     await page.fill("#wf-name", workflowName);
     await page.fill("#wf-step-name-0", "Riset");
@@ -89,14 +92,22 @@ test.describe("M6 workflows/analytics/notifications/backup", () => {
 
     // Publish, then run.
     await row.getByRole("button", { name: "Publish workflow" }).click();
-    await expect(row.getByText("Published")).toBeVisible({ timeout: 10000 });
+    await expect(row.getByText("Aktif")).toBeVisible({ timeout: 10000 });
     await row.getByRole("button", { name: "Jalankan workflow" }).click();
     await page.fill("#wf-run-input", "kopi tubruk e2e");
     await page.getByRole("button", { name: "Mulai Run" }).click();
-    await expect(page.getByText(/dimulai/)).toBeVisible({ timeout: 10000 });
+
+    // Execution detail (07b): metric cards + timeline, run succeeds.
+    await expect(page.getByRole("heading", { name: /Execution #/ })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText("Node Execution Timeline")).toBeVisible();
+    await expect(page.getByText("Total Tokens")).toBeVisible();
+    await expect(page.getByText("MCP Tool Calls")).toBeVisible();
+    await expect(page.getByText(/Success/)).toBeVisible({ timeout: 30000 });
+    await page.getByRole("link", { name: /Kembali ke Workflow/ }).click();
+    await expect(page.getByRole("heading", { name: "Workflow & Automasi" })).toBeVisible({ timeout: 10000 });
 
     // Detail: run reaches succeeded with both steps succeeded.
-    await row.getByRole("link", { name: workflowName }).click();
+    await page.locator("tr", { hasText: workflowName }).getByRole("link", { name: workflowName }).click();
     await expect(page.getByRole("heading", { name: workflowName })).toBeVisible();
     await expect(page.getByText("2/2 step sukses")).toBeVisible({ timeout: 30000 });
     await expect(page.locator("text=Succeeded").first()).toBeVisible();
