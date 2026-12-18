@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -27,6 +28,30 @@ func (a *Adapter) FetchProfile(ctx context.Context, cookie string) fetchedProfil
 	if a.baseURL != defaultBaseURL || cookie == "" || os.Getenv("MUSE_PROFILE_FETCH") == "off" {
 		return fetchedProfile{}
 	}
+	// M8-C: the headless browser is account traffic too. With a proxy
+	// configured it launches through that proxy; if the egress cannot
+	// be resolved the fetch is skipped entirely — never direct.
+	resolved, err := resolvedEgress(ctx)
+	if err != nil {
+		slog.Debug("muse profile: egress tidak dapat dipakai, fetch dilewati", "err", err)
+		return fetchedProfile{}
+	}
+	stdin := cookie
+	if resolved.IsProxy() {
+		payload := map[string]any{
+			"cookie": cookie,
+			"proxy": map[string]any{
+				"server":   fmt.Sprintf("%s://%s", resolved.Scheme, resolved.Addr()),
+				"username": resolved.Username,
+				"password": resolved.Password,
+			},
+		}
+		raw, merr := json.Marshal(payload)
+		if merr != nil {
+			return fetchedProfile{}
+		}
+		stdin = string(raw)
+	}
 	script := profileScriptPath()
 	if script == "" {
 		return fetchedProfile{}
@@ -40,7 +65,7 @@ func (a *Adapter) FetchProfile(ctx context.Context, cookie string) fetchedProfil
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, nodePath, script)
 	cmd.Dir = filepath.Dir(script)
-	cmd.Stdin = strings.NewReader(cookie)
+	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -1,5 +1,9 @@
 // Fetch Muse agent profile (name + email) via headless browser.
-// Input: raw Cookie header on stdin. Output: one JSON line on stdout:
+// Input: raw Cookie header on stdin, or JSON {"cookie": "...", "proxy":
+// {"server": "socks5://host:port", "username": "...", "password": "..."}}
+// when the account has an egress proxy (M8-C). With a proxy configured
+// the browser launches through it or not at all — never direct.
+// Output: one JSON line on stdout:
 // {"name":"...","email":"..."} — empty strings when unknown.
 // Best-effort only: always exits 0 so callers can fall back gracefully.
 //
@@ -15,7 +19,18 @@
 import { chromium } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
-const cookieHeader = readFileSync(0, "utf8").trim();
+const stdinRaw = readFileSync(0, "utf8").trim();
+let cookieHeader = stdinRaw;
+let proxy = null;
+if (stdinRaw.startsWith("{")) {
+  try {
+    const parsed = JSON.parse(stdinRaw);
+    cookieHeader = String(parsed.cookie || "").trim();
+    if (parsed.proxy && parsed.proxy.server) proxy = parsed.proxy;
+  } catch {
+    cookieHeader = "";
+  }
+}
 const out = (obj) => console.log(JSON.stringify(obj));
 
 const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
@@ -45,7 +60,18 @@ try {
     out({ name: "", email: "" });
     process.exit(0);
   }
-  browser = await chromium.launch({ headless: true });
+  const launchOpts = { headless: true };
+  if (proxy) {
+    // Fail-closed: a proxy was configured for this account, so the
+    // browser must use it. Chromium proxy failure = empty profile,
+    // never a direct retry.
+    launchOpts.proxy = {
+      server: String(proxy.server),
+      ...(proxy.username ? { username: String(proxy.username) } : {}),
+      ...(proxy.password ? { password: String(proxy.password) } : {}),
+    };
+  }
+  browser = await chromium.launch(launchOpts);
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   for (const c of cookies) {
     try { await ctx.addCookies([c]); } catch {}

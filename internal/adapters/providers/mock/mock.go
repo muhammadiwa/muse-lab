@@ -15,6 +15,11 @@
 //	exec-fail-quota       execute: quota_exhausted before any text
 //	exec-fail-transient   execute: provider_unavailable 503 (transient)
 //	exec-fail-after-text  execute: one token, then needs_auth 401
+//
+// Egress (M8-C): the mock has no provider traffic, but it honors the
+// egress contract honestly — an unresolvable egress or an unreachable
+// configured proxy fails health/execute with proxy_unavailable (real
+// TCP dial to the proxy), so fail-closed is provable end-to-end.
 package mock
 
 import (
@@ -23,6 +28,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -54,7 +60,32 @@ func (a *Adapter) Capabilities(context.Context) (ports.Capabilities, error) {
 	}, nil
 }
 
-func (a *Adapter) Connect(_ context.Context, in ports.ConnectInput) (ports.ConnectionMetadata, error) {
+// egressFailure returns a proxy_unavailable error when the call's
+// egress cannot be used: resolution error, or configured proxy not
+// reachable over TCP. Nil means traffic may proceed.
+func egressFailure(ctx context.Context) error {
+	call, ok := ports.ProviderCallFrom(ctx)
+	if !ok {
+		return nil
+	}
+	if call.EgressErr != nil {
+		return call.EgressErr
+	}
+	if call.Egress.IsProxy() {
+		conn, err := net.DialTimeout("tcp", call.Egress.Addr(), 3*time.Second)
+		if err != nil {
+			return fmt.Errorf("%w: proxy %s %s tidak dapat dihubungi",
+				domain.ErrProxyUnavailable, call.Egress.Scheme, call.Egress.Addr())
+		}
+		conn.Close()
+	}
+	return nil
+}
+
+func (a *Adapter) Connect(ctx context.Context, in ports.ConnectInput) (ports.ConnectionMetadata, error) {
+	if err := egressFailure(ctx); err != nil {
+		return ports.ConnectionMetadata{}, err
+	}
 	if in.Credential == "" {
 		return ports.ConnectionMetadata{}, domain.ErrInvalidInput
 	}
@@ -85,6 +116,9 @@ func markerLabel(cred string) string {
 func (a *Adapter) health(ctx context.Context, acc *domain.MuseAccount, light bool) (ports.HealthResult, error) {
 	if acc == nil {
 		return ports.HealthResult{}, errors.New("mock: nil account")
+	}
+	if err := egressFailure(ctx); err != nil {
+		return ports.HealthResult{Healthy: false, ErrorCode: "proxy_unavailable"}, err
 	}
 	cred, _ := ports.ProviderCredential(ctx)
 	if strings.Contains(cred, "session-expired") {
@@ -139,6 +173,11 @@ func (a *Adapter) HealthCheckLight(ctx context.Context, acc *domain.MuseAccount)
 func (a *Adapter) Execute(ctx context.Context, req ports.ExecuteRequest) (ports.ExecutionStream, error) {
 	if req.UserPrompt == "" {
 		return nil, domain.ErrInvalidInput
+	}
+	if err := egressFailure(ctx); err != nil {
+		return &stream{events: []ports.ExecutionEvent{
+			{Kind: "error", Code: "proxy_unavailable", Text: err.Error()},
+		}, started: time.Now()}, nil
 	}
 	cred, _ := ports.ProviderCredential(ctx)
 	switch {

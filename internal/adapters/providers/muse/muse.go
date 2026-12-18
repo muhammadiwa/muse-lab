@@ -354,6 +354,9 @@ func (a *Adapter) Execute(ctx context.Context, req ports.ExecuteRequest) (ports.
 		if errors.Is(err, errNoiseCVM) {
 			return &singleErrorStream{code: "unsupported_cvm"}, nil
 		}
+		if errors.Is(err, domain.ErrProxyUnavailable) {
+			return &singleErrorStream{code: "proxy_unavailable", text: err.Error()}, nil
+		}
 		return &singleErrorStream{code: "provider_unavailable"}, nil
 	}
 	prompt := req.UserPrompt

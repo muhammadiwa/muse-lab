@@ -15,6 +15,7 @@ import (
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/postgres"
 	"github.com/muse-lab/muse-creative-lab/internal/adapters/vault"
 	"github.com/muse-lab/muse-creative-lab/internal/config"
+	"github.com/muse-lab/muse-creative-lab/internal/domain"
 	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
@@ -145,7 +146,7 @@ func TestLiveNoiseDebug(t *testing.T) {
 	u, _ := url.Parse(resolved)
 	t.Logf("resolved ws: scheme=%s host=%s path=%s (account %q)", u.Scheme, u.Host, u.Path, label)
 
-	ws, err := dialWS(resolved, noiseDialTimeout)
+	ws, err := dialWS(ctx, resolved, noiseDialTimeout, &ports.ResolvedEgress{Mode: domain.EgressModeDirect})
 	if err != nil {
 		t.Fatalf("dial resolved: %v", err)
 	}
@@ -212,7 +213,7 @@ func TestLiveNoiseDefaultDebug(t *testing.T) {
 	q.Set("request_id", uuid.NewString())
 	u.RawQuery = q.Encode()
 	t.Logf("dial default host=%s vm_present=%v (account %q)", u.Host, creds.VMID != "", label)
-	ws, err := dialWS(u.String(), noiseDialTimeout)
+	ws, err := dialWS(ctx, u.String(), noiseDialTimeout, &ports.ResolvedEgress{Mode: domain.EgressModeDirect})
 	if err != nil {
 		t.Fatalf("dial default: %v", err)
 	}
@@ -271,7 +272,7 @@ func TestLiveTransportDebug(t *testing.T) {
 	q.Set("app_id", "hatch-web")
 	q.Set("request_id", uuid.NewString())
 	u.RawQuery = q.Encode()
-	ws, err := dialWS(u.String(), noiseDialTimeout)
+	ws, err := dialWS(ctx, u.String(), noiseDialTimeout, &ports.ResolvedEgress{Mode: domain.EgressModeDirect})
 	if err != nil {
 		t.Fatalf("dial default: %v", err)
 	}

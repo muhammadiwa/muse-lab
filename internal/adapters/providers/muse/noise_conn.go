@@ -98,8 +98,14 @@ type noiseConn struct {
 
 // connectNoise dials the gateway (resolved URL first, default second)
 // and runs the Noise XX handshake. A confidential Msg2 payload is
-// reported as errNoiseCVM.
+// reported as errNoiseCVM. Both candidates exit through the account's
+// egress (M8-C): the fallback is a different gateway host, never a
+// different network path — a dead proxy closes both.
 func connectNoise(ctx context.Context, creds GatewayCreds) (*noiseConn, error) {
+	resolved, err := resolvedEgress(ctx)
+	if err != nil {
+		return nil, err
+	}
 	candidates := []string{resolveNoiseWSURL(creds.GatewayURL), defaultNoiseWS}
 	var lastErr error
 	for i, base := range candidates {
@@ -121,7 +127,7 @@ func connectNoise(ctx context.Context, creds GatewayCreds) (*noiseConn, error) {
 		q.Set("request_id", uuid.NewString())
 		u.RawQuery = q.Encode()
 
-		ws, err := dialWS(u.String(), noiseDialTimeout)
+		ws, err := dialWS(ctx, u.String(), noiseDialTimeout, resolved)
 		if err != nil {
 			lastErr = fmt.Errorf("muse: noise ws dial: %w", err)
 			continue

@@ -103,7 +103,11 @@ func (a *Adapter) DecideMuseApproval(ctx context.Context, credential, approvalID
 	if !a.noiseEnabled {
 		return errors.New("muse: noise execution disabled")
 	}
-	creds, outcome, _ := a.FetchGatewayCreds(ctx, credential)
+	creds, outcome, ferr := a.FetchGatewayCreds(ctx, credential)
+	if ferr != nil && errors.Is(ferr, domain.ErrProxyUnavailable) {
+		// Sentinel decision is account traffic: fail-closed (M8-C).
+		return ferr
+	}
 	if outcome != GatewayReady {
 		return fmt.Errorf("muse: gateway creds outcome %s", outcome)
 	}

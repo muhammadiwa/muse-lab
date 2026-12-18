@@ -2,6 +2,7 @@ package muse
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // RFC6455 accept-key hash, not a security primitive here
 	"crypto/tls"
@@ -14,6 +15,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/muse-lab/muse-creative-lab/internal/egress"
+	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
 // Minimal RFC6455 WebSocket client sufficient for the muse gateway:
@@ -34,9 +38,12 @@ func wsAcceptKey(key string) string {
 }
 
 // dialWS performs the client handshake against rawURL (ws:// or
-// wss://). Proxy environments are not supported: the Muse Lab server
-// dials the gateway directly, like its other muse.ai calls.
-func dialWS(rawURL string, timeout time.Duration) (*wsClient, error) {
+// wss://), dialing through the account's resolved egress (M8-C):
+// HTTP CONNECT or SOCKS5 tunnel when a proxy is configured — target
+// hostname resolved at the proxy — explicit direct otherwise.
+// Environment proxies are never consulted. A dead proxy fails here;
+// there is no direct retry.
+func dialWS(ctx context.Context, rawURL string, timeout time.Duration, resolved *ports.ResolvedEgress) (*wsClient, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -51,16 +58,23 @@ func dialWS(rawURL string, timeout time.Duration) (*wsClient, error) {
 		}
 	}
 	addr := net.JoinHostPort(host, port)
-	dialer := net.Dialer{Timeout: timeout}
-	var conn net.Conn
-	if u.Scheme == "wss" || u.Scheme == "https" {
-		tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
-		conn, err = tls.DialWithDialer(&dialer, "tcp", addr, tlsCfg)
-	} else {
-		conn, err = dialer.Dial("tcp", addr)
-	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := egress.DialContext(dialCtx, resolved, "tcp", addr)
 	if err != nil {
 		return nil, err
+	}
+	if u.Scheme == "wss" || u.Scheme == "https" {
+		tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+		tlsConn := tls.Client(conn, tlsCfg)
+		if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+			conn.Close()
+			if resolved.IsProxy() {
+				return nil, egress.WrapTransportError(resolved, err)
+			}
+			return nil, err
+		}
+		conn = tlsConn
 	}
 	c := &wsClient{conn: conn, r: bufio.NewReader(conn)}
 	if err := c.handshake(u); err != nil {
