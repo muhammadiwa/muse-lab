@@ -22,7 +22,10 @@ import (
 // Secret decision: vault secrets are NEVER exported — neither plaintext nor
 // ciphertext (the KEK lives outside the DB and differs per install).
 // Accounts and MCP servers are restored without credentials; the operator
-// reconnects accounts / re-enters server secrets after restore. The report
+// reconnects accounts / re-enters server secrets after restore. Workflow
+// trigger secrets follow the same rule: trigger configuration is exported
+// and restored inactive (no secret, no schedule slot) with an explicit
+// warning, and the workflow stays draft until reactivated. The report
 // counts how many secrets were skipped so this is never silent.
 
 type backupPayload struct {
@@ -136,14 +139,56 @@ type backupWorkflowStep struct {
 	MaxRetry       int      `json:"max_retry,omitempty"`
 	OnError        string   `json:"on_error,omitempty"`
 	OutputArtifact *string  `json:"output_artifact,omitempty"`
+	// Modern node fields: kind config (MCP/adapter target + arguments,
+	// condition/branch/QA-loop wiring), canvas position, retry backoff,
+	// and escalation target. Without these a restore silently loses
+	// every non-agent node.
+	Config              map[string]any `json:"config,omitempty"`
+	PosX                float64        `json:"pos_x,omitempty"`
+	PosY                float64        `json:"pos_y,omitempty"`
+	RetryBackoffSeconds int            `json:"retry_backoff_seconds,omitempty"`
+	EscalateTo          *string        `json:"escalate_to,omitempty"`
+}
+
+// backupWorkflowTrigger carries trigger configuration without any
+// secret: webhook/GitHub secrets are never exported, so a restored
+// trigger starts inactive until the operator re-saves it (which mints
+// a fresh secret / recomputes the schedule). HasSecret records that a
+// secret existed so the restore can warn and count it as skipped.
+type backupWorkflowTrigger struct {
+	Type                    string   `json:"type"`
+	ScheduleKind            *string  `json:"schedule_kind,omitempty"`
+	ScheduleTime            *string  `json:"schedule_time,omitempty"`
+	ScheduleIntervalMinutes *int     `json:"schedule_interval_minutes,omitempty"`
+	ScheduleTimezone        string   `json:"schedule_timezone,omitempty"`
+	GitHubEvents            []string `json:"github_events,omitempty"`
+	HasSecret               bool     `json:"has_secret,omitempty"`
+}
+
+type backupStickyNote struct {
+	Text   string  `json:"text"`
+	Color  string  `json:"color"`
+	PosX   float64 `json:"pos_x"`
+	PosY   float64 `json:"pos_y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+type backupPinnedData struct {
+	StepKey string `json:"step_key"`
+	Data    any    `json:"data"`
+	Source  string `json:"source,omitempty"`
 }
 
 type backupWorkflow struct {
-	Slug        string               `json:"slug"`
-	Name        string               `json:"name"`
-	Description *string              `json:"description,omitempty"`
-	Status      string               `json:"status"`
-	Steps       []backupWorkflowStep `json:"steps"`
+	Slug        string                 `json:"slug"`
+	Name        string                 `json:"name"`
+	Description *string                `json:"description,omitempty"`
+	Status      string                 `json:"status"`
+	Steps       []backupWorkflowStep   `json:"steps"`
+	Trigger     *backupWorkflowTrigger `json:"trigger,omitempty"`
+	StickyNotes []backupStickyNote     `json:"sticky_notes,omitempty"`
+	PinnedData  []backupPinnedData     `json:"pinned_data,omitempty"`
 }
 
 // BackupReport summarizes an export or import for the UI/audit.
@@ -338,32 +383,95 @@ func (u *OpsUseCase) buildBackupPayload(ctx context.Context, workspaceID uuid.UU
 		payload.Agents = append(payload.Agents, ba)
 	}
 
-	workflows, err := u.store.ListWorkflowsPaged(ctx, workspaceID, "", domain.PageRequest{Page: 1, PerPage: 100})
-	if err != nil {
-		return nil, nil, err
+	// All workflows, paginated (a single 100-row page silently dropped
+	// the rest). Each workflow is loaded in full so sticky notes and
+	// pinned data ride along with steps and trigger config.
+	serverNameByID := map[uuid.UUID]string{}
+	for _, srv := range servers {
+		serverNameByID[srv.ID] = srv.Name
 	}
 	agentSlugByID := map[uuid.UUID]string{}
 	for _, agent := range agents {
 		agentSlugByID[agent.ID] = agent.Slug
 	}
-	for _, wf := range workflows.Items {
-		bw := backupWorkflow{
-			Slug: wf.Slug, Name: wf.Name, Description: wf.Description,
-			Status: string(wf.Status), Steps: []backupWorkflowStep{},
+	for page := 1; ; page++ {
+		workflows, err := u.store.ListWorkflowsPaged(ctx, workspaceID, "",
+			domain.PageRequest{Page: page, PerPage: 100})
+		if err != nil {
+			return nil, nil, err
 		}
-		for _, st := range wf.Steps {
-			agentSlug := ""
-			if st.AgentID != nil {
-				agentSlug = agentSlugByID[*st.AgentID]
+		for _, listed := range workflows.Items {
+			wf, err := u.store.GetWorkflow(ctx, workspaceID, listed.ID)
+			if err != nil {
+				return nil, nil, err
 			}
-			bw.Steps = append(bw.Steps, backupWorkflowStep{
-				StepKey: st.StepKey, Name: st.Name, Kind: string(st.Kind), AgentSlug: agentSlug,
-				PromptTemplate: st.PromptTemplate, DependsOn: st.DependsOn,
-				TimeoutSeconds: st.TimeoutSeconds, MaxRetry: st.MaxRetry,
-				OnError: string(st.OnError), OutputArtifact: st.OutputArtifact,
-			})
+			bw := backupWorkflow{
+				Slug: wf.Slug, Name: wf.Name, Description: wf.Description,
+				Status: string(wf.Status), Steps: []backupWorkflowStep{},
+				StickyNotes: []backupStickyNote{}, PinnedData: []backupPinnedData{},
+			}
+			for _, st := range wf.Steps {
+				agentSlug := ""
+				if st.AgentID != nil {
+					agentSlug = agentSlugByID[*st.AgentID]
+				}
+				config := map[string]any{}
+				for k, v := range st.Config {
+					config[k] = v
+				}
+				// A server_id is workspace-local; export the portable
+				// server_name instead so the node resolves after restore
+				// into another workspace (servers restore by name).
+				if rawID := configString(config, "server_id"); rawID != "" {
+					if serverID, perr := uuid.Parse(rawID); perr == nil {
+						if name, ok := serverNameByID[serverID]; ok {
+							config["server_name"] = name
+							delete(config, "server_id")
+						} else {
+							report.Warnings = append(report.Warnings, fmt.Sprintf(
+								"workflow %s step %s: server MCP %s tidak ditemukan saat export; config server_id dipertahankan apa adanya",
+								wf.Slug, st.StepKey, rawID))
+						}
+					}
+				}
+				bw.Steps = append(bw.Steps, backupWorkflowStep{
+					StepKey: st.StepKey, Name: st.Name, Kind: string(st.Kind), AgentSlug: agentSlug,
+					PromptTemplate: st.PromptTemplate, DependsOn: st.DependsOn,
+					TimeoutSeconds: st.TimeoutSeconds, MaxRetry: st.MaxRetry,
+					OnError: string(st.OnError), OutputArtifact: st.OutputArtifact,
+					Config: config, PosX: st.PosX, PosY: st.PosY,
+					RetryBackoffSeconds: st.RetryBackoffSeconds, EscalateTo: st.EscalateTo,
+				})
+			}
+			trigger := &backupWorkflowTrigger{
+				Type: string(wf.TriggerType), ScheduleKind: wf.ScheduleKind,
+				ScheduleTime: wf.ScheduleTime, ScheduleIntervalMinutes: wf.ScheduleIntervalMinutes,
+				ScheduleTimezone: wf.ScheduleTimezone, GitHubEvents: wf.GitHubEvents,
+			}
+			if trigger.Type == "" {
+				trigger.Type = string(domain.WorkflowTriggerManual)
+			}
+			if wf.WebhookSecretHash != nil || wf.GitHubSecretRefID != nil {
+				trigger.HasSecret = true
+				report.SecretsSkipped++
+			}
+			bw.Trigger = trigger
+			for _, note := range wf.StickyNotes {
+				bw.StickyNotes = append(bw.StickyNotes, backupStickyNote{
+					Text: note.Text, Color: note.Color, PosX: note.PosX, PosY: note.PosY,
+					Width: note.Width, Height: note.Height,
+				})
+			}
+			for _, pin := range wf.PinnedData {
+				bw.PinnedData = append(bw.PinnedData, backupPinnedData{
+					StepKey: pin.StepKey, Data: pin.Data, Source: pin.Source,
+				})
+			}
+			payload.Workflows = append(payload.Workflows, bw)
 		}
-		payload.Workflows = append(payload.Workflows, bw)
+		if len(payload.Workflows) >= workflows.Meta.TotalItems || len(workflows.Items) == 0 {
+			break
+		}
 	}
 	return payload, report, nil
 }
@@ -681,32 +789,62 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 	}
 
 	// 5. Workflows (natural key: slug), steps resolved by agent slug.
+	// A workflow is imported whole or skipped whole with an explicit
+	// warning naming the offending steps — never truncated silently.
 	for _, bw := range payload.Workflows {
-		steps := make([]WorkflowStepInput, 0, len(bw.Steps))
-		missing := ""
+		stepKeys := make([]string, 0, len(bw.Steps))
 		for _, bs := range bw.Steps {
-			artifact := ""
-			if bs.OutputArtifact != nil {
-				artifact = *bs.OutputArtifact
+			stepKeys = append(stepKeys, bs.StepKey)
+		}
+		if bw.Status == string(domain.WorkflowArchived) {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s: status di backup terarsip, dilewati (step: %s)",
+				bw.Slug, strings.Join(stepKeys, ", ")))
+			continue
+		}
+		if bw.Status != "" && bw.Status != string(domain.WorkflowDraft) &&
+			bw.Status != string(domain.WorkflowPublished) {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s: status %q di backup tidak dikenal, dilewati (step: %s)",
+				bw.Slug, bw.Status, strings.Join(stepKeys, ", ")))
+			continue
+		}
+		steps := make([]WorkflowStepInput, 0, len(bw.Steps))
+		problems := []string{}
+		for _, bs := range bw.Steps {
+			kind := strings.ToLower(strings.TrimSpace(bs.Kind))
+			if kind == "" {
+				kind = string(domain.WorkflowStepAgent)
 			}
 			in := WorkflowStepInput{
-				StepKey: bs.StepKey, Name: bs.Name, Kind: bs.Kind,
+				StepKey: bs.StepKey, Name: bs.Name, Kind: kind,
 				PromptTemplate: bs.PromptTemplate, DependsOn: bs.DependsOn,
 				TimeoutSeconds: bs.TimeoutSeconds, MaxRetry: bs.MaxRetry,
-				OnError: bs.OnError, OutputArtifact: artifact,
+				OnError: bs.OnError, OutputArtifact: strVal(bs.OutputArtifact),
+				Config: bs.Config, PosX: bs.PosX, PosY: bs.PosY,
+				RetryBackoffSeconds: bs.RetryBackoffSeconds,
+				EscalateTo:          strVal(bs.EscalateTo),
 			}
-			if bs.Kind != "approval" || bs.AgentSlug != "" {
+			// Only agent steps require an agent; MCP/adapter/condition/
+			// approval nodes legitimately have none. A recorded agent
+			// slug on any kind must still resolve.
+			switch {
+			case kind == string(domain.WorkflowStepAgent) && bs.AgentSlug == "":
+				problems = append(problems, fmt.Sprintf("step %s (agent) tidak punya agent_slug", bs.StepKey))
+			case bs.AgentSlug != "":
 				agent, ok := agentBySlug[bs.AgentSlug]
 				if !ok {
-					missing = bs.AgentSlug
-					break
+					problems = append(problems, fmt.Sprintf("step %s: agent %s tidak ditemukan", bs.StepKey, bs.AgentSlug))
+				} else {
+					in.AgentID = agent.ID
 				}
-				in.AgentID = agent.ID
 			}
 			steps = append(steps, in)
 		}
-		if missing != "" {
-			report.Warnings = append(report.Warnings, "workflow "+bw.Slug+": agent "+missing+" tidak ditemukan")
+		if len(problems) > 0 {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s dilewati utuh, tidak diimpor sebagian: %s",
+				bw.Slug, strings.Join(problems, "; ")))
 			continue
 		}
 		input := WorkflowInput{
@@ -731,13 +869,51 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 			}
 		}
 		if err != nil {
-			report.Warnings = append(report.Warnings, "workflow "+bw.Slug+": "+err.Error())
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s gagal diimpor (step: %s): %s",
+				bw.Slug, strings.Join(stepKeys, ", "), err.Error()))
 			continue
 		}
-		if bw.Status == string(domain.WorkflowPublished) && wf.Status != domain.WorkflowPublished {
+		// Verify nothing was lost between payload and stored definition.
+		if fresh, ferr := u.store.GetWorkflow(ctx, workspaceID, wf.ID); ferr == nil {
+			stored := map[string]bool{}
+			for _, st := range fresh.Steps {
+				stored[st.StepKey] = true
+			}
+			lost := []string{}
+			for _, key := range stepKeys {
+				if !stored[key] {
+					lost = append(lost, key)
+				}
+			}
+			if len(lost) > 0 {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"workflow %s: step %s hilang setelah import, periksa definisinya",
+					bw.Slug, strings.Join(lost, ", ")))
+			}
+			wf = fresh
+		}
+		u.restoreWorkflowCanvas(ctx, workspaceID, userID, wf, bw, report)
+		triggerInactive := u.restoreWorkflowTrigger(ctx, workspaceID, wf, bw, report)
+		switch {
+		case bw.Status == string(domain.WorkflowPublished) && triggerInactive:
+			// Trigger restored without secret/schedule: keep the
+			// workflow draft (or warn when it was already published)
+			// until the operator re-saves the trigger and publishes.
+			if wf.Status == domain.WorkflowPublished {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"workflow %s: tetap published tetapi trigger hasil restore nonaktif; simpan ulang trigger untuk mengaktifkannya", bw.Slug))
+			} else {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"workflow %s: dipulihkan sebagai draft karena trigger nonaktif (tanpa secret/jadwal); simpan ulang trigger lalu publish untuk mengaktifkan", bw.Slug))
+			}
+		case bw.Status == string(domain.WorkflowPublished) && wf.Status != domain.WorkflowPublished:
 			if _, err := u.SetWorkflowStatus(ctx, workspaceID, userID, wf.ID, domain.WorkflowPublished); err != nil {
 				report.Warnings = append(report.Warnings, "workflow publish "+bw.Slug+": "+err.Error())
 			}
+		case bw.Status == string(domain.WorkflowDraft) && wf.Status == domain.WorkflowPublished:
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s: backup berstatus draft tetapi workflow existing published; status tidak diubah", bw.Slug))
 		}
 	}
 
@@ -755,6 +931,146 @@ func (u *OpsUseCase) ImportWorkspace(ctx context.Context, workspaceID, userID uu
 		"workspace", workspaceID.String(), "/backup",
 		"backup_import:"+run.ID.String())
 	return report, nil
+}
+
+// restoreWorkflowCanvas restores sticky notes and pinned data of one
+// imported workflow. Pins for steps that no longer exist are skipped
+// with an explicit warning, never applied to a different node.
+func (u *OpsUseCase) restoreWorkflowCanvas(ctx context.Context, workspaceID, userID uuid.UUID, wf *domain.Workflow, bw backupWorkflow, report *BackupReport) {
+	if len(bw.StickyNotes) > 0 {
+		inputs := make([]StickyNoteInput, 0, len(bw.StickyNotes))
+		for _, note := range bw.StickyNotes {
+			inputs = append(inputs, StickyNoteInput{
+				Text: note.Text, Color: note.Color, PosX: note.PosX, PosY: note.PosY,
+				Width: note.Width, Height: note.Height,
+			})
+		}
+		if _, err := u.ReplaceWorkflowStickyNotes(ctx, workspaceID, userID, wf.ID, inputs); err != nil {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s: sticky notes gagal dipulihkan: %s", bw.Slug, err.Error()))
+		}
+	}
+	stepKeys := map[string]bool{}
+	for _, st := range wf.Steps {
+		stepKeys[st.StepKey] = true
+	}
+	for _, bp := range bw.PinnedData {
+		if !stepKeys[bp.StepKey] {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s: pin data step %s dilewati karena step tidak ada di definisi hasil restore",
+				bw.Slug, bp.StepKey))
+			continue
+		}
+		if raw, err := json.Marshal(bp.Data); err != nil || len(raw) > 64<<10 {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s: pin data step %s tidak valid atau lebih dari 64 KB, dilewati",
+				bw.Slug, bp.StepKey))
+			continue
+		}
+		source := bp.Source
+		if source != "manual" && source != "last_run" {
+			source = "manual"
+		}
+		pin := &domain.WorkflowPinnedData{
+			WorkspaceID: workspaceID, WorkflowID: wf.ID, StepKey: bp.StepKey,
+			Data: bp.Data, Source: source, CreatedBy: &userID,
+		}
+		if err := u.store.UpsertWorkflowPinnedData(ctx, pin); err != nil {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s: pin data step %s gagal dipulihkan: %s",
+				bw.Slug, bp.StepKey, err.Error()))
+		}
+	}
+}
+
+// restoreWorkflowTrigger restores trigger configuration without any
+// secret and reports whether the trigger is inactive afterwards
+// (webhook/github without secret, schedule without next run, or an
+// invalid config that was not applied). The operator reactivates by
+// re-saving the trigger, which mints a fresh secret / schedule.
+func (u *OpsUseCase) restoreWorkflowTrigger(ctx context.Context, workspaceID uuid.UUID, wf *domain.Workflow, bw backupWorkflow, report *BackupReport) bool {
+	if bw.Trigger == nil {
+		return false // old backup without trigger info: leave as-is
+	}
+	bt := bw.Trigger
+	triggerType := domain.WorkflowTriggerType(strings.ToLower(strings.TrimSpace(bt.Type)))
+	switch triggerType {
+	case domain.WorkflowTriggerManual, "":
+		if err := u.store.UpdateWorkflowTrigger(ctx, workspaceID, wf.ID, ports.WorkflowTriggerUpdate{
+			TriggerType: domain.WorkflowTriggerManual, ScheduleTimezone: "Asia/Jakarta",
+		}); err != nil {
+			report.Warnings = append(report.Warnings, "workflow "+bw.Slug+": trigger manual gagal dipulihkan: "+err.Error())
+			return true
+		}
+		return false
+	case domain.WorkflowTriggerSchedule:
+		kind := strings.ToLower(strings.TrimSpace(strVal(bt.ScheduleKind)))
+		tz := strings.TrimSpace(bt.ScheduleTimezone)
+		if tz == "" {
+			tz = "Asia/Jakarta"
+		}
+		valid := kind == "daily" || kind == "interval"
+		if kind == "daily" && !workflowScheduleTimeRe.MatchString(strVal(bt.ScheduleTime)) {
+			valid = false
+		}
+		if kind == "interval" && (bt.ScheduleIntervalMinutes == nil ||
+			*bt.ScheduleIntervalMinutes < 1 || *bt.ScheduleIntervalMinutes > 10080) {
+			valid = false
+		}
+		if _, err := time.LoadLocation(tz); err != nil {
+			valid = false
+		}
+		if !valid {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(
+				"workflow %s: konfigurasi trigger schedule di backup tidak valid, trigger tidak dipulihkan", bw.Slug))
+			return true
+		}
+		// NextRunAt stays nil: restored schedule is inactive until the
+		// operator re-saves the trigger.
+		if err := u.store.UpdateWorkflowTrigger(ctx, workspaceID, wf.ID, ports.WorkflowTriggerUpdate{
+			TriggerType: domain.WorkflowTriggerSchedule, ScheduleKind: &kind,
+			ScheduleTime: bt.ScheduleTime, ScheduleIntervalMinutes: bt.ScheduleIntervalMinutes,
+			ScheduleTimezone: tz, NextRunAt: nil,
+		}); err != nil {
+			report.Warnings = append(report.Warnings, "workflow "+bw.Slug+": trigger schedule gagal dipulihkan: "+err.Error())
+			return true
+		}
+		report.Warnings = append(report.Warnings, fmt.Sprintf(
+			"workflow %s: trigger schedule dipulihkan nonaktif; simpan ulang trigger untuk menghitung jadwal berikutnya", bw.Slug))
+		return true
+	case domain.WorkflowTriggerWebhook, domain.WorkflowTriggerGitHub:
+		if bt.HasSecret {
+			report.SecretsSkipped++
+		}
+		up := ports.WorkflowTriggerUpdate{
+			TriggerType: triggerType, ScheduleTimezone: "Asia/Jakarta",
+			// Explicitly clear any existing secret: the restored
+			// trigger must not run on a stale secret.
+			SetWebhookSecret: true, WebhookSecretHash: nil, WebhookSecretHint: nil,
+			SetGitHubSecret: true, GitHubSecretRefID: nil, GitHubSecretHint: nil,
+		}
+		if triggerType == domain.WorkflowTriggerGitHub {
+			events, err := normalizeGitHubEvents(bt.GitHubEvents)
+			if err != nil {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"workflow %s: filter event GitHub di backup tidak valid, trigger tidak dipulihkan", bw.Slug))
+				return true
+			}
+			up.GitHubEvents = events
+		}
+		if err := u.store.UpdateWorkflowTrigger(ctx, workspaceID, wf.ID, up); err != nil {
+			report.Warnings = append(report.Warnings, "workflow "+bw.Slug+": trigger gagal dipulihkan: "+err.Error())
+			return true
+		}
+		report.Warnings = append(report.Warnings, fmt.Sprintf(
+			"workflow %s: trigger %s dipulihkan tanpa secret (secret tidak pernah diekspor) dan nonaktif; simpan ulang trigger untuk membuat secret baru",
+			bw.Slug, triggerType))
+		return true
+	default:
+		report.Warnings = append(report.Warnings, fmt.Sprintf(
+			"workflow %s: tipe trigger %q di backup tidak dikenal, trigger tidak dipulihkan", bw.Slug, bt.Type))
+		return true
+	}
 }
 
 func (u *OpsUseCase) agentBindingsMatch(ctx context.Context, workspaceID, versionID uuid.UUID, ba backupAgent, skillBySlug map[string]domain.Skill, toolIDByRef map[string]uuid.UUID) bool {

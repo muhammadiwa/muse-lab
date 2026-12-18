@@ -1,6 +1,7 @@
 package application
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/muse-lab/muse-creative-lab/internal/domain"
+	"github.com/muse-lab/muse-creative-lab/internal/ports"
 )
 
 // Regression tests for the 2026-12-18 workflow audit fixes: publish
@@ -457,5 +459,224 @@ func TestWorkflowRetryGuardIntegration(t *testing.T) {
 	var ve *domain.ValidationError
 	if !errors.As(err, &ve) || !strings.Contains(ve.Message, "diarsipkan") {
 		t.Fatalf("retry archived workflow err = %v, want archived rejection", err)
+	}
+}
+
+// Modern backup round-trip: agent + MCP + condition/QA-loop + branch +
+// approval + adapter + escalation + backoff + positions + sticky + pin
+// + webhook trigger (without secret) survive export/import into another
+// workspace, with explicit warnings instead of silent truncation.
+func TestBackupModernWorkflowRoundTripIntegration(t *testing.T) {
+	h := setupOps(t)
+	a := h.makeMockAgent(t, "bkmodern-a-"+h.suffix)
+	handler := &workflowToolHandler{respond: func(_ int, _ ports.ToolExecutionRequest) map[string]any {
+		return map[string]any{"ok": true}
+	}}
+	h.makeMCPTool(t, "bkmodern-srv-"+h.suffix, "bkmodern_tool_"+h.suffix, "low", handler)
+
+	wf := h.makeWorkflow(t, "bkmodern-"+h.suffix, []WorkflowStepInput{
+		{StepKey: "naskah", Name: "Naskah", AgentID: a.ID, PromptTemplate: "Tulis {{input}}",
+			PosX: 10, PosY: 20, MaxRetry: 1, RetryBackoffSeconds: 5,
+			OnError: "escalate", EscalateTo: "penolong", OutputArtifact: "naskah.md"},
+		{StepKey: "penolong", Name: "Penolong", AgentID: a.ID, PromptTemplate: "Tangani eskalasi",
+			PosX: 10, PosY: 220},
+		{StepKey: "echo", Name: "Echo MCP", Kind: "mcp", DependsOn: []string{"naskah"},
+			PosX: 320, PosY: 20, RetryBackoffSeconds: 7,
+			Config: map[string]any{
+				"server_name": "bkmodern-srv-" + h.suffix,
+				"tool_name":   "bkmodern_tool_" + h.suffix,
+				"arguments":   map[string]any{"text": "{{step.naskah.result}}"},
+			}},
+		{StepKey: "kondisi", Name: "QA Lulus?", Kind: "condition", DependsOn: []string{"echo"},
+			PosX: 620, PosY: 20,
+			Config: map[string]any{
+				"source_step": "echo", "operator": "contains", "value": "ok",
+				"loop_target": "echo", "max_iterations": float64(2),
+			}},
+		{StepKey: "lolos", Name: "Lolos", AgentID: a.ID, PromptTemplate: "Terbitkan",
+			DependsOn: []string{"kondisi"}, PosX: 920, PosY: 20,
+			Config: map[string]any{"branch_of": "kondisi", "branch": "true"}},
+		{StepKey: "manual", Name: "Manual", AgentID: a.ID, PromptTemplate: "Perbaiki manual",
+			DependsOn: []string{"kondisi"}, PosX: 920, PosY: 220,
+			Config: map[string]any{"branch_of": "kondisi", "branch": "false"}},
+		{StepKey: "gate", Name: "Gate", Kind: "approval", PromptTemplate: "Setujui terbit?",
+			DependsOn: []string{"lolos", "manual"}, PosX: 1220, PosY: 120},
+		{StepKey: "kirim", Name: "Kirim Threads", Kind: "adapter", DependsOn: []string{"gate"},
+			PosX: 1520, PosY: 120,
+			Config: map[string]any{
+				"platform":    "threads",
+				"server_name": "bkmodern-srv-" + h.suffix,
+				"tool_name":   "bkmodern_tool_" + h.suffix,
+				"payload_mapping": map[string]any{
+					"text": "{{step.naskah.result}}",
+				},
+			}},
+	}, true)
+	if _, err := h.ops.ReplaceWorkflowStickyNotes(h.ctx, h.wsID, h.userID, wf.ID, []StickyNoteInput{
+		{Text: "Catatan backup modern", Color: "ungu", PosX: 40, PosY: 420, Width: 280, Height: 180},
+	}); err != nil {
+		t.Fatalf("sticky note: %v", err)
+	}
+	if _, err := h.ops.PinWorkflowStepData(h.ctx, h.wsID, h.userID, wf.ID, "naskah",
+		map[string]any{"judul": "Pin Backup"}); err != nil {
+		t.Fatalf("pin naskah: %v", err)
+	}
+	_, webhookSecret, err := h.ops.SetWorkflowTrigger(h.ctx, h.wsID, h.userID, wf.ID,
+		WorkflowTriggerInput{TriggerType: "webhook"})
+	if err != nil || webhookSecret == "" {
+		t.Fatalf("set webhook trigger: secret=%q err=%v", webhookSecret, err)
+	}
+
+	envelope, _, exportReport, err := h.ops.ExportWorkspace(h.ctx, h.wsID, h.userID, "password-backup-modern")
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if strings.Contains(string(envelope), webhookSecret) {
+		t.Fatalf("envelope leaks webhook secret")
+	}
+	if exportReport.SecretsSkipped < 2 {
+		t.Fatalf("export secrets_skipped = %d, want account + webhook counted", exportReport.SecretsSkipped)
+	}
+
+	// Fresh workspace B.
+	suffixB := uuid.NewString()[:8]
+	var userB, wsB uuid.UUID
+	if err := h.pool.QueryRow(h.ctx, `INSERT INTO users (email, display_name) VALUES ($1,$2) RETURNING id`,
+		"bkmodern-b-"+suffixB+"@test.local", "BK Modern B").Scan(&userB); err != nil {
+		t.Fatalf("seed user B: %v", err)
+	}
+	if err := h.pool.QueryRow(h.ctx, `INSERT INTO workspaces (name, slug, created_by) VALUES ($1,$2,$3) RETURNING id`,
+		"BK Modern WS B", "bkmodern-b-"+suffixB, userB).Scan(&wsB); err != nil {
+		t.Fatalf("seed workspace B: %v", err)
+	}
+	if _, err := h.pool.Exec(h.ctx, `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,'owner')`,
+		wsB, userB); err != nil {
+		t.Fatalf("seed membership B: %v", err)
+	}
+
+	report, err := h.ops.ImportWorkspace(h.ctx, wsB, userB, envelope, "password-backup-modern")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if report.WorkflowsCreated != 1 {
+		t.Fatalf("import report = %+v warnings=%v", report, report.Warnings)
+	}
+	joinedWarnings := strings.Join(report.Warnings, "\n")
+	if !strings.Contains(joinedWarnings, "tanpa secret") ||
+		!strings.Contains(joinedWarnings, "dipulihkan sebagai draft") {
+		t.Fatalf("import warnings must explain inactive trigger + draft, got: %v", report.Warnings)
+	}
+	if report.SecretsSkipped < 2 {
+		t.Fatalf("import secrets_skipped = %d, want account + webhook counted", report.SecretsSkipped)
+	}
+
+	wfB, err := h.store.GetWorkflowBySlug(h.ctx, wsB, "bkmodern-"+h.suffix)
+	if err != nil {
+		t.Fatalf("workflow B: %v", err)
+	}
+	if wfB.Status != domain.WorkflowDraft {
+		t.Fatalf("workflow B status = %s, want draft until trigger reactivated", wfB.Status)
+	}
+	if wfB.TriggerType != domain.WorkflowTriggerWebhook ||
+		wfB.WebhookSecretHash != nil || wfB.WebhookSecretHint != nil {
+		t.Fatalf("trigger B = %s hash=%v hint=%v, want webhook without secret",
+			wfB.TriggerType, wfB.WebhookSecretHash, wfB.WebhookSecretHint)
+	}
+	if len(wfB.Steps) != 8 {
+		t.Fatalf("workflow B steps = %d, want 8 whole: %+v", len(wfB.Steps), wfB.Steps)
+	}
+	byKey := map[string]domain.WorkflowStep{}
+	for _, st := range wfB.Steps {
+		byKey[st.StepKey] = st
+	}
+	naskah := byKey["naskah"]
+	if naskah.EscalateTo == nil || *naskah.EscalateTo != "penolong" ||
+		naskah.RetryBackoffSeconds != 5 || naskah.PosX != 10 || naskah.PosY != 20 ||
+		naskah.OutputArtifact == nil || *naskah.OutputArtifact != "naskah.md" {
+		t.Fatalf("naskah step lost fields: %+v", naskah)
+	}
+	echo := byKey["echo"]
+	if echo.Kind != domain.WorkflowStepMCP || echo.RetryBackoffSeconds != 7 ||
+		configString(echo.Config, "server_name") != "bkmodern-srv-"+h.suffix ||
+		configString(echo.Config, "tool_name") != "bkmodern_tool_"+h.suffix ||
+		configMap(echo.Config, "arguments")["text"] != "{{step.naskah.result}}" {
+		t.Fatalf("echo MCP step lost config: %+v", echo)
+	}
+	kondisi := byKey["kondisi"]
+	if configString(kondisi.Config, "loop_target") != "echo" ||
+		configInt(kondisi.Config, "max_iterations") != 2 ||
+		configString(kondisi.Config, "source_step") != "echo" {
+		t.Fatalf("QA-loop condition lost config: %+v", kondisi)
+	}
+	if configString(byKey["lolos"].Config, "branch") != "true" ||
+		configString(byKey["manual"].Config, "branch") != "false" {
+		t.Fatalf("branch membership lost: lolos=%+v manual=%+v", byKey["lolos"], byKey["manual"])
+	}
+	kirim := byKey["kirim"]
+	if kirim.Kind != domain.WorkflowStepAdapter ||
+		configString(kirim.Config, "platform") != "threads" ||
+		configMap(kirim.Config, "payload_mapping")["text"] != "{{step.naskah.result}}" {
+		t.Fatalf("adapter step lost config: %+v", kirim)
+	}
+	if len(wfB.StickyNotes) != 1 || wfB.StickyNotes[0].Text != "Catatan backup modern" ||
+		wfB.StickyNotes[0].Color != "ungu" {
+		t.Fatalf("sticky notes B = %+v", wfB.StickyNotes)
+	}
+	if len(wfB.PinnedData) != 1 || wfB.PinnedData[0].StepKey != "naskah" {
+		t.Fatalf("pinned data B = %+v", wfB.PinnedData)
+	}
+	if pinData, ok := wfB.PinnedData[0].Data.(map[string]any); !ok || pinData["judul"] != "Pin Backup" {
+		t.Fatalf("pin data B = %#v", wfB.PinnedData[0].Data)
+	}
+
+	// Reactivation path: re-save trigger (fresh secret), then publish
+	// passes the full gate in the restored workspace.
+	if _, secretB, err := h.ops.SetWorkflowTrigger(h.ctx, wsB, userB, wfB.ID,
+		WorkflowTriggerInput{TriggerType: "webhook"}); err != nil || secretB == "" || secretB == webhookSecret {
+		t.Fatalf("reactivate trigger B: secret set=%v err=%v", secretB != "", err)
+	}
+	publishedB, err := h.ops.SetWorkflowStatus(h.ctx, wsB, userB, wfB.ID, domain.WorkflowPublished)
+	if err != nil {
+		t.Fatalf("publish restored workflow: %v", err)
+	}
+	if publishedB.Status != domain.WorkflowPublished {
+		t.Fatalf("restored workflow status = %s", publishedB.Status)
+	}
+
+	// No silent truncation: a payload whose agent step references a
+	// missing agent (with an MCP step after it) is skipped whole with a
+	// warning naming the step, and creates nothing.
+	badPayload := &backupPayload{
+		Format: backupFormat, Version: backupVersion,
+		Workspace: backupWorkspace{Name: "Bad", Slug: "bad"},
+		Workflows: []backupWorkflow{{
+			Slug: "bkmodern-bad-" + h.suffix, Name: "Bad Workflow", Status: "published",
+			Steps: []backupWorkflowStep{
+				{StepKey: "awal", Name: "Awal", Kind: "agent", AgentSlug: "agent-tidak-ada",
+					PromptTemplate: "kerja"},
+				{StepKey: "echo", Name: "Echo", Kind: "mcp", DependsOn: []string{"awal"},
+					Config: map[string]any{"server_name": "x", "tool_name": "y"}},
+			},
+		}},
+	}
+	plain, err := json.Marshal(badPayload)
+	if err != nil {
+		t.Fatalf("marshal bad payload: %v", err)
+	}
+	badEnvelope, err := encryptBackup(plain, "password-backup-modern")
+	if err != nil {
+		t.Fatalf("encrypt bad payload: %v", err)
+	}
+	badReport, err := h.ops.ImportWorkspace(h.ctx, wsB, userB, badEnvelope, "password-backup-modern")
+	if err != nil {
+		t.Fatalf("import bad payload: %v", err)
+	}
+	if badReport.WorkflowsCreated != 0 ||
+		!strings.Contains(strings.Join(badReport.Warnings, "\n"), "dilewati utuh") ||
+		!strings.Contains(strings.Join(badReport.Warnings, "\n"), "awal") {
+		t.Fatalf("bad import report = %+v warnings=%v", badReport, badReport.Warnings)
+	}
+	if _, err := h.store.GetWorkflowBySlug(h.ctx, wsB, "bkmodern-bad-"+h.suffix); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("truncated workflow was created anyway: err=%v", err)
 	}
 }
