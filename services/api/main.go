@@ -21,6 +21,7 @@ import (
 	"github.com/muse-lab/muse-creative-lab/internal/application"
 	"github.com/muse-lab/muse-creative-lab/internal/config"
 	"github.com/muse-lab/muse-creative-lab/internal/observability"
+	"github.com/muse-lab/muse-creative-lab/internal/ports"
 	httpapi "github.com/muse-lab/muse-creative-lab/internal/transport/http"
 )
 
@@ -69,12 +70,22 @@ func run() error {
 	// Kill switch for Muse Noise execution (EP-07 S705): set
 	// MUSE_NOISE_EXECUTION=0 to refuse gateway execution at runtime.
 	museAdapter := muse.New(muse.WithNoiseEnabled(os.Getenv("MUSE_NOISE_EXECUTION") != "0"))
-	mockAdapter := mock.New()
+	// The mock provider accepts any credential: register it only in
+	// local/test or with ALLOW_MOCK_PROVIDER=1, never by default in
+	// production. Without registration, provider_key=mock is rejected.
+	providers := []ports.ProviderAdapter{museAdapter}
+	var extraProviders []ports.ProviderAdapter
+	if cfg.MockProviderAllowed() {
+		extraProviders = append(extraProviders, mock.New())
+		providers = append(providers, mock.New())
+	} else {
+		log.Info("mock provider disabled", "app_env", cfg.AppEnv)
+	}
 
 	authSvc := application.NewAuthUseCase(store, hasher, tokens, audit)
 	wsSvc := application.NewWorkspaceUseCase(store, audit)
-	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, mockAdapter)
-	agentsSvc := application.NewAgentUseCase(store, store, store, vaultAdapter, audit, museAdapter, mockAdapter)
+	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, extraProviders...)
+	agentsSvc := application.NewAgentUseCase(store, store, store, vaultAdapter, audit, providers...)
 	runtimeSvc := application.NewRuntimeUseCase(store, agentsSvc, store, store, store, audit, log)
 	switch cfg.FileStorageBackend {
 	case "local":

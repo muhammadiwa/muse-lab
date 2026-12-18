@@ -14,6 +14,12 @@ type Config struct {
 	AppEnv   string
 	LogLevel string
 
+	// AllowMockProvider explicitly opts in to registering the deterministic
+	// mock provider outside local/test (ALLOW_MOCK_PROVIDER=1). The mock
+	// accepts any credential, so it must never be reachable in production
+	// by accident.
+	AllowMockProvider bool
+
 	HTTPAddr    string
 	DatabaseURL string
 
@@ -72,6 +78,7 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("AUTH_SECRET must be at least 32 characters")
 	}
 
+	c.AllowMockProvider = os.Getenv("ALLOW_MOCK_PROVIDER") == "1"
 	c.CORSAllowedOrigins = splitCSV(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173"))
 	c.FileStorageDir = getEnv("FILE_STORAGE_DIR", "data/files")
 	c.FileStorageBackend = strings.ToLower(strings.TrimSpace(getEnv("FILE_STORAGE_BACKEND", "local")))
@@ -179,4 +186,12 @@ func (c Config) MasterKey() ([]byte, error) {
 		return []byte(raw), nil
 	}
 	return nil, fmt.Errorf("secret master key must be 32 bytes (raw or base64)")
+}
+
+// MockProviderAllowed reports whether the mock provider adapter may be
+// registered: only in local/test environments, or when explicitly opted in
+// via ALLOW_MOCK_PROVIDER=1. Outside that, provider_key=mock is unknown to
+// the account/agent use cases and connect requests are rejected.
+func (c Config) MockProviderAllowed() bool {
+	return c.AllowMockProvider || c.AppEnv == "local" || c.AppEnv == "test"
 }
