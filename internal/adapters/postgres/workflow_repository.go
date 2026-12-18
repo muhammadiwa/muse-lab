@@ -885,7 +885,7 @@ func (s *Store) loadWorkflowCanvasData(ctx context.Context, w *domain.Workflow) 
 		       created_at, updated_at
 		FROM workflow_sticky_notes
 		WHERE workspace_id = $1 AND workflow_id = $2
-		ORDER BY created_at ASC, id ASC`, w.WorkspaceID, w.ID)
+		ORDER BY sort_order ASC, created_at ASC, id ASC`, w.WorkspaceID, w.ID)
 	if err != nil {
 		return err
 	}
@@ -956,15 +956,16 @@ func (s *Store) ReplaceWorkflowStickyNotes(ctx context.Context, workspaceID, wor
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO workflow_sticky_notes (id, workspace_id, workflow_id, text, color,
-			    pos_x, pos_y, width, height)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			    pos_x, pos_y, width, height, sort_order)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 			ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, color = EXCLUDED.color,
 			    pos_x = EXCLUDED.pos_x, pos_y = EXCLUDED.pos_y,
-			    width = EXCLUDED.width, height = EXCLUDED.height, updated_at = now()
+			    width = EXCLUDED.width, height = EXCLUDED.height,
+			    sort_order = EXCLUDED.sort_order, updated_at = now()
 			WHERE workflow_sticky_notes.workspace_id = EXCLUDED.workspace_id
 			  AND workflow_sticky_notes.workflow_id = EXCLUDED.workflow_id`,
 			n.ID, workspaceID, workflowID, n.Text, n.Color,
-			n.PosX, n.PosY, n.Width, n.Height); err != nil {
+			n.PosX, n.PosY, n.Width, n.Height, i); err != nil {
 			if isUniqueViolation(err) || isForeignKeyViolation(err) {
 				return domain.ErrConflict
 			}

@@ -129,6 +129,12 @@ export function WorkflowBuilder() {
   const [pinText, setPinText] = useState("");
   const notesRef = useRef<WorkflowStickyNote[]>([]);
   notesRef.current = notes;
+  // Keep notesRef synchronous with state so pointer-up/debounce persists
+  // never read a stale snapshot before the next render.
+  const setNotesSync = useCallback((next: WorkflowStickyNote[]) => {
+    notesRef.current = next;
+    setNotes(next);
+  }, []);
   const notesDirtyRef = useRef(false);
   const notesSaveTimer = useRef<number | null>(null);
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -155,7 +161,7 @@ export function WorkflowBuilder() {
       setWf(w);
       setAgents(ag.agents);
       setDrafts(workflowToDrafts(w));
-      setNotes(w.sticky_notes ?? []);
+      setNotesSync(w.sticky_notes ?? []);
       notesDirtyRef.current = false;
       setSelectedKeys([w.steps[0]?.step_key ?? "__trigger"]);
       setLatestRun(runs.runs[0] ?? null);
@@ -319,6 +325,12 @@ export function WorkflowBuilder() {
 
   const persistNotes = useCallback(async (next: WorkflowStickyNote[]) => {
     if (!workflowId) return;
+    // An immediate save supersedes any pending debounced save, whose
+    // captured snapshot could otherwise overwrite newer note state.
+    if (notesSaveTimer.current) {
+      window.clearTimeout(notesSaveTimer.current);
+      notesSaveTimer.current = null;
+    }
     try {
       const saved = await api.put<Workflow>(`/workflows/${workflowId}/sticky-notes`, {
         notes: next.map((n) => ({
@@ -334,15 +346,16 @@ export function WorkflowBuilder() {
     }
   }, [workflowId]);
 
-  const persistNotesDebounced = useCallback((next: WorkflowStickyNote[]) => {
+  const persistNotesDebounced = useCallback((_next: WorkflowStickyNote[]) => {
     notesDirtyRef.current = true;
     if (notesSaveTimer.current) window.clearTimeout(notesSaveTimer.current);
-    notesSaveTimer.current = window.setTimeout(() => { void persistNotes(next); }, 700);
+    // Read the latest notes at fire time, not the captured snapshot.
+    notesSaveTimer.current = window.setTimeout(() => { void persistNotes(notesRef.current); }, 700);
   }, [persistNotes]);
 
   const applySnapshot = useCallback((snap: CanvasSnapshot) => {
     setDrafts(structuredClone(snap.drafts));
-    setNotes(structuredClone(snap.notes));
+    setNotesSync(structuredClone(snap.notes));
     setDirty(true);
     setValidated(null);
     void persistNotes(snap.notes);
@@ -431,7 +444,7 @@ export function WorkflowBuilder() {
       height: 160,
     };
     const next = [...notesRef.current, note];
-    setNotes(next);
+    setNotesSync(next);
     setSelectedNoteId(note.id);
     void persistNotes(next);
     setNotice("Catatan tempel ditambahkan dan tersimpan. Seret kepalanya untuk memindah, sudut kanan-bawah untuk mengubah ukuran.");
@@ -611,7 +624,7 @@ export function WorkflowBuilder() {
       if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
       if (!moved) return;
       if (!historyPushed) { pushHistory(); historyPushed = true; }
-      setNotes((prev) => prev.map((n) => {
+      setNotesSync(notesRef.current.map((n) => {
         if (n.id !== note.id) return n;
         if (mode === "move") {
           return { ...n, pos_x: snap(Math.max(0, origin.pos_x + dx)), pos_y: snap(Math.max(0, origin.pos_y + dy)) };
@@ -634,7 +647,7 @@ export function WorkflowBuilder() {
 
   function updateNote(note: WorkflowStickyNote, patch: Partial<WorkflowStickyNote>, immediate = false) {
     const next = notesRef.current.map((n) => (n.id === note.id ? { ...n, ...patch } : n));
-    setNotes(next);
+    setNotesSync(next);
     if (immediate) void persistNotes(next);
     else persistNotesDebounced(next);
   }
@@ -702,7 +715,7 @@ export function WorkflowBuilder() {
     if (selectedNoteId) {
       pushHistory();
       const next = notesRef.current.filter((n) => n.id !== selectedNoteId);
-      setNotes(next);
+      setNotesSync(next);
       setSelectedNoteId(null);
       void persistNotes(next);
       setNotice("Catatan tempel dihapus (Ctrl+Z untuk membatalkan).");
@@ -1284,6 +1297,9 @@ export function WorkflowBuilder() {
                       left: note.pos_x, top: note.pos_y,
                       width: note.width, height: note.height,
                       backgroundColor: color.bg, borderColor: color.border,
+                      // Selected note comes to the front so its drag and
+                      // resize handles stay reachable over nodes.
+                      zIndex: isSelected ? 20 : 0,
                     }}
                   >
                     <div
@@ -1312,7 +1328,7 @@ export function WorkflowBuilder() {
                             onClick={() => {
                               pushHistory();
                               const next = notesRef.current.filter((n) => n.id !== note.id);
-                              setNotes(next);
+                              setNotesSync(next);
                               setSelectedNoteId(null);
                               void persistNotes(next);
                               setNotice("Catatan tempel dihapus (Ctrl+Z untuk membatalkan).");

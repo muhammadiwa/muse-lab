@@ -290,7 +290,8 @@ export function ExpressionEditor({
   }
 
   return (
-    <div className="relative" data-expression-editor={id}>
+    <div data-expression-editor={id}>
+      <div className="relative">
       <textarea
         ref={textareaRef}
         id={id}
@@ -354,6 +355,7 @@ export function ExpressionEditor({
           ))}
         </div>
       )}
+      </div>
       {errors.map((error) => (
         <p key={error} data-expression-error className="mt-1 text-[11px] leading-snug text-danger">
           {error}
