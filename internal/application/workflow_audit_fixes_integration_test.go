@@ -335,7 +335,7 @@ func TestWorkflowOrphanApprovalsClosedIntegration(t *testing.T) {
 	// Parked MCP node (high risk): cancel closes its approval too.
 	handler := &workflowToolHandler{}
 	orphTool := h.makeMCPTool(t, "orph-srv-"+h.suffix, "orph_tool_"+h.suffix, "high", handler)
-	orphAgent := h.makeMockAgent(t, "orph-a-"+h.suffix)
+	orphAgent := a
 	h.bindToolToAgent(t, orphAgent, orphTool, "never", true, nil)
 	mcpWf := h.makeWorkflow(t, "orph-mcp-"+h.suffix, []WorkflowStepInput{
 		{StepKey: "panggil", Name: "Panggil", Kind: "mcp", AgentID: orphAgent.ID,
