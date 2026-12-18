@@ -118,12 +118,45 @@ test.describe("M6 workflows/analytics/notifications/backup", () => {
     await expect(page.getByText("2/2 step sukses")).toBeVisible({ timeout: 30000 });
     await expect(page.locator("text=Succeeded").first()).toBeVisible();
 
+    // Analytics by_agent dibatasi 20 teratas dan workspace test bersama
+    // terakumulasi agent spec lain (maks ±7 run per agent). Jalankan
+    // workflow ini beberapa kali lagi (2 step agent per run) agar agent
+    // M6 pasti masuk 20 teratas, bukan tergantung riwayat DB test.
+    let wfId: string | undefined;
+    for (let pg = 1; pg <= 20 && !wfId; pg++) {
+      const wfList = await apiCall(page, "GET", `/workflows?per_page=100&page=${pg}`);
+      const body = wfList.json as {
+        workflows: { id: string; name: string }[];
+        pagination?: { total_pages: number };
+      };
+      wfId = body.workflows.find((w) => w.name === workflowName)?.id;
+      if (pg >= (body.pagination?.total_pages ?? 1)) break;
+    }
+    expect(wfId, "workflow M6 ditemukan via API").toBeTruthy();
+    for (let i = 0; i < 4; i++) {
+      const r = await apiCall(page, "POST", `/workflows/${wfId}/runs`, {
+        input: { prompt: "kopi tubruk e2e" },
+      });
+      expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+    }
+    await expect
+      .poll(
+        async () => {
+          const sum = await apiCall(page, "GET", "/analytics/summary?days=30");
+          const rows = (sum.json as { runs: { by_agent: { agent_name: string; total: number }[] } })
+            .runs.by_agent;
+          return rows.find((a) => a.agent_name === `Agent M6 ${suffix}`)?.total ?? 0;
+        },
+        { timeout: 60_000, message: "agent M6 masuk by_agent analytics" },
+      )
+      .toBeGreaterThanOrEqual(10);
+
     // --- Analytics reflects the real runs ---
     await page.goto("/analytics");
     await expect(page.getByRole("heading", { name: "Analytics" })).toBeVisible();
     await expect(page.getByText("Run per Hari")).toBeVisible({ timeout: 10000 });
     await expect(page.getByText("Run per Agent")).toBeVisible();
-    await expect(page.getByText(`Agent M6 ${suffix}`).first()).toBeVisible();
+    await expect(page.getByText(`Agent M6 ${suffix}`).filter({ visible: true }).first()).toBeVisible();
 
     // --- Notifications from the real events ---
     await page.goto("/notifications");
