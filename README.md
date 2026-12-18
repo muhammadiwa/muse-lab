@@ -10,25 +10,25 @@ Multi-Agent Management & Orchestration Platform — control plane untuk mengelol
 - Akun Muse: connect, health-check, reconnect, disconnect, delete, usage, bindings, dan kuota best-effort.
 - Agent/persona berversi, skills, binding akun/tool, test agent, heartbeat/presence.
 - Rooms kolaborasi: mention, `@team`, mode parallel, sequential review, relay A2A durable, lampiran, approval di dalam room.
-- Runtime task/run durable dengan outbox PostgreSQL dan worker in-process.
+- Runtime task/run durable dengan worker in-process; antrean kerja nyata adalah claim lease pada `task_runs`, sedangkan `outbox_events` adalah log audit transaksional (di-drain/dipurge berkala oleh worker, retensi 7 hari).
 - MCP client/gateway: registry server/tool, probe, discovery preview→apply, binding per versi agent, policy deny-by-default, approval, secret per server, invocation logs. UI tersedia di `/mcp`, `/mcp/new`, dan `/mcp/:serverId`.
 - Vault secret envelope encryption dan audit append-only.
 - UI katalog skills (`/skills`), tasks/runs (`/tasks`), approvals terpusat (`/approvals`), dan audit log (`/audit`).
 - Workflow multi-langkah (M6 + Stitch 07/07b/07c): DAG `depends_on` dengan fan-out paralel, publish gate, trigger schedule (harian/interval, scheduler in-process) + webhook (secret ter-hash) + GitHub (verifikasi HMAC-SHA256, secret terenkripsi di vault, filter event mis. `issues.opened`/`push`, rotasi; hanya workflow published), node agent/approval/MCP Tool/Platform Adapter (Threads/Instagram/Facebook lewat server MCP terdaftar; server belum terdaftar = run gagal dengan pesan jelas)/QA Loop-Branch (kondisi atas hasil/status step sebelumnya, cabang kalah di-skip, loop terbatas maks iterasi), properti step timeout/max-retry/retry-backoff terjadwal/on-error (stop/continue/eskalasi ke node penolong)/output artifact yang ditegakkan engine, approval gate manusia (termasuk tool MCP berisiko high/critical), template pipeline konten 9 agent + QA gate, metrik execution nyata (durasi, token hanya bila provider melaporkan, MCP tool call dari invokasi nyata), dan success rate dari run selesai. UI di `/workflows` (daftar + panel builder), `/workflows/:id`, `/workflows/:id/builder` (canvas visual kelas n8n: pan/zoom ke kursor, minimap, fit-view, snap-to-grid, multi-select, undo/redo, node picker berpencarian, status run di node, panel data eksekusi, drag-and-drop node/port, sticky notes berwarna (edit inline, geser, ubah ukuran, tersimpan per workflow, ikut undo/redo), pin data node (dari output run terakhir atau JSON manual; engine memakai data pin tanpa mengeksekusi node dan mencatatnya di run), partial execution "Jalankan dari Sini" (upstream memakai data pin/hasil run terakhir, hanya node itu + downstream yang jalan), dan expression editor (autocomplete {{input}}/{{previous_result}}/{{step.<key>.result}} + field JSON dari data pin/run terakhir, pratinjau, validasi sintaks sebelum simpan) untuk prompt/kondisi/mapping), `/workflows/:id/runs/:runId` (execution detail).
 - Analytics (M6): ringkasan pemakaian dari data DB nyata (akun/kuota, agent, run sukses-gagal + seri harian, workflow, invokasi MCP, approvals) di `/analytics`.
-- Notifikasi in-app (M6): dihasilkan dari event nyata (approval pending, run/workflow terminal, sesi akun perlu perhatian, backup), badge unread, tandai dibaca, retensi notifikasi terbaca. Fondasi Web Push (subscription tersimpan) tersedia; pengiriman push baru aktif bila `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` dikonfigurasi.
+- Notifikasi in-app (M6): dihasilkan dari event nyata (approval pending, run/workflow terminal, sesi akun perlu perhatian, backup), badge unread, tandai dibaca, retensi notifikasi terbaca. Fondasi Web Push (subscription tersimpan) tersedia, tetapi pengiriman push belum aktif: pengirim push belum diimplementasikan, jadi mengisi `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` saja tidak membuat push terkirim.
 - Backup/restore (M6): ekspor workspace terenkripsi AES-256-GCM dengan kunci Argon2id dari password; impor merge-upsert tanpa menghapus. Secret vault tidak pernah diekspor — akun/server MCP dipulihkan tanpa kredensial dan harus di-reconnect. UI di `/backup`.
 
 ## Yang belum tersedia
 
 - Gateway (`/gateway`), knowledge base (`/knowledge`, pencarian full-text PostgreSQL — bukan embedding semantik), dan settings (`/settings`, semua kontrol tersimpan dan ditegakkan engine) sudah terimplementasi mengikuti desain Stitch 04/08/08b/10; tidak ada lagi halaman placeholder.
-- Logout, reset password, OAuth, RBAC per endpoint, MFA, pengiriman Web Push (butuh kunci VAPID), dan deployment produksi lengkap belum dikerjakan (M7). Token usage: protokol gateway Muse yang teramati tidak mengirim hitungan token, jadi kartu Total Tokens hanya terisi bila provider benar-benar melaporkannya (field token eksplisit di payload stream ditangkap dan disimpan ke `task_runs.usage`); tidak ada angka karangan.
+- Logout, reset password, OAuth, RBAC per endpoint, MFA, pengiriman Web Push (pengirim belum diimplementasikan; kunci VAPID saja tidak cukup), dan deployment produksi lengkap belum dikerjakan (M7). Token usage: protokol gateway Muse yang teramati tidak mengirim hitungan token, jadi kartu Total Tokens hanya terisi bila provider benar-benar melaporkannya (field token eksplisit di payload stream ditangkap dan disimpan ke `task_runs.usage`); tidak ada angka karangan.
 
 ## Stack
 
 - **Frontend:** React 18 + TypeScript + Vite + Tailwind CSS + React Router + lucide-react; komponen UI kustom di `apps/web/src/components/ui.tsx` (bukan shadcn/ui).
 - **Backend:** Go 1.23 modular monolith, REST API + WebSocket, worker runtime in-process di `services/api`.
-- **Database:** PostgreSQL melalui pgx; 27 migrasi SQL embedded dan dijalankan otomatis saat API boot.
+- **Database:** PostgreSQL melalui pgx; 32 migrasi SQL embedded dan dijalankan otomatis saat API boot.
 - **Keamanan:** Argon2id, JWT access/refresh rotation, envelope encryption AES-256-GCM, redaksi secret, MCP deny-by-default dan egress guard.
 - **Penyimpanan lampiran room:** filesystem lokal secara default atau Cloudflare R2 privat bila dikonfigurasi.
 
@@ -46,7 +46,7 @@ Dokumen baseline dan audit Stage 1 adalah catatan desain/sejarah. Jika statusnya
 ```text
 apps/web              # React SPA + Playwright e2e
 services/api          # Go API + worker runtime in-process
-services/migrations   # 27 migrasi SQL embedded
+services/migrations   # 32 migrasi SQL embedded
 internal/             # domain / application / ports / adapters / transport
 deploy/docker         # Dockerfile API/web, nginx, Docker Compose lokal
 docs/                 # konteks proyek, QA, audit, dan perencanaan
@@ -83,7 +83,7 @@ Prasyarat: Go 1.23, Node.js 22, dan PostgreSQL 16 (atau Docker).
 
    Frontend berjalan di `http://localhost:5173` dan mem-proxy `/api/v1` ke API lokal.
 
-Catatan: `.env.example` masih memuat variabel rencana yang belum dibaca kode, yaitu `MUSE_ADAPTER_MODE`. Redis tidak dipakai (durable queue memakai PostgreSQL outbox) dan sudah dikeluarkan dari Compose serta `.env.example`. Font Poppins/Source Code Pro di-self-host lewat `@fontsource`, tanpa request ke Google Fonts. Variabel penyimpanan lampiran yang dibaca kode adalah `FILE_STORAGE_BACKEND`, `FILE_STORAGE_DIR`, dan `R2_*` bila backend R2 dipilih.
+Catatan: `.env.example` masih memuat variabel rencana yang belum dibaca kode, yaitu `MUSE_ADAPTER_MODE`. Redis tidak dipakai dan sudah dikeluarkan dari Compose serta `.env.example`; antrean durable memakai claim lease `task_runs` di PostgreSQL (outbox hanya log audit transaksional). Provider mock hanya terdaftar saat `APP_ENV=local|test` atau `ALLOW_MOCK_PROVIDER=1`. Font Poppins/Source Code Pro di-self-host lewat `@fontsource`, tanpa request ke Google Fonts. Variabel penyimpanan lampiran yang dibaca kode adalah `FILE_STORAGE_BACKEND`, `FILE_STORAGE_DIR`, dan `R2_*` bila backend R2 dipilih.
 
 ## Menjalankan full stack via Docker Compose
 

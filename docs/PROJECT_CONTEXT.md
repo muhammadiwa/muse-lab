@@ -1,6 +1,6 @@
 # Project Context — Muse Creative Lab
 
-> **Sumber kebenaran status implementasi per 17 Desember 2026.**
+> **Sumber kebenaran status implementasi per 18 Desember 2026.**
 > Dokumen ini diselaraskan dengan kode pada branch `main` setelah audit docs-vs-kode.
 > Status dibedakan tegas antara **TERIMPLEMENTASI**, **SEBAGIAN**, **STUB**, dan **BELUM ADA**.
 > Dokumen baseline/audit Stage 1 tetap berguna sebagai catatan desain dan sejarah; bila statusnya
@@ -40,11 +40,11 @@ Audit 17 Desember 2026 mencatat progres sekitar **64%** (96,5/150) sebelum M6. S
 |---|---|
 | M0 Foundation | **Selesai pada dasarnya**: auth lokal, workspace, migrasi, CI dasar, Docker API/PostgreSQL, app shell. RBAC dan logout/reset/OAuth belum ada. |
 | M1 Core registry | **Selesai pada dasarnya**: akun, agent berversi, vault, dashboard, binding. |
-| M2 Rooms, tasks, runtime | **Selesai pada dasarnya**: rooms/messages, task/run/outbox, worker in-process, event run, WebSocket ticket. UI tasks/runs dan pemakaian WS streaming di halaman belum lengkap. |
-| M3 Orchestration | **Selesai pada dasarnya**: mention/`@team`, parallel + aggregator, sequential review, relay A2A durable, approval. Approval center terpusat belum ada. |
+| M2 Rooms, tasks, runtime | **Selesai pada dasarnya**: rooms/messages, task/run, worker in-process (antrean = claim lease `task_runs`; outbox = log audit transaksional yang di-drain/dipurge berkala), event run, WebSocket ticket, UI tasks/runs (`/tasks`). Pemakaian WS streaming di halaman belum lengkap (room memakai polling). |
+| M3 Orchestration | **Selesai pada dasarnya**: mention/`@team`, parallel + aggregator, sequential review, relay A2A durable, approval, approval center terpusat (`/approvals`). |
 | M4 MCP Gateway | **Selesai untuk jalur streamable_http/http**: registry, probe, discovery, binding, policy gateway, approval, secret per server, invocation logs, dan UI `/mcp`, `/mcp/new`, `/mcp/:serverId`. Transport `sse`/`stdio` serta discovery resources/prompts tidak dijalankan klien. |
 | M5 Muse integration | **Selesai pada dasarnya untuk jalur yang dibangun**: lifecycle akun, health/kuota best-effort, eksekusi chat non-CVM melalui adapter Muse, deteksi CVM, failover, batas konkurensi. Integrasi memakai cookie dan protokol internal yang dapat berubah; akun CVM diarahkan ke web resmi. |
-| M6 Workflow & operations | **Selesai pada dasarnya**: workflow engine (step berurutan + DAG `depends_on`, publish, run/cancel/retry, riwayat per step), analytics dari data nyata, notifikasi in-app dari event nyata + fondasi Web Push (pengiriman menunggu VAPID), backup terenkripsi + restore merge, retensi notifikasi. Settings/knowledge base tetap belum (di luar exit M6). |
+| M6 Workflow & operations | **Selesai pada dasarnya**: workflow engine (step berurutan + DAG `depends_on`, publish, run/cancel/retry, riwayat per step), analytics dari data nyata, notifikasi in-app dari event nyata + fondasi Web Push (subscription tersimpan; pengiriman belum aktif karena pengirim belum diimplementasikan, kunci VAPID saja tidak cukup), backup terenkripsi + restore merge, retensi notifikasi. Gateway/knowledge/settings terimplementasi setelah M6 (18 Des, Stitch 04/08/08b/10); tidak ada halaman placeholder. |
 | M7 Hardening | **Belum**: RBAC/MFA, rate limit endpoint, security/load test, backup drill, deployment produksi lengkap, accessibility/visual regression menyeluruh. |
 
 Tidak ada lagi route placeholder: `/gateway`, `/knowledge` (+ `/knowledge/:id`), dan `/settings` terimplementasi penuh (18 Des 2026, Stitch 04/08/08b/10).
@@ -56,16 +56,16 @@ Route nyata baru M6: `/workflows`, `/workflows/:id`, `/analytics`, `/notificatio
 |---|---|
 | Frontend | React 18 + TypeScript + Vite 5 + Tailwind CSS 3 + React Router 7 + lucide-react |
 | Komponen UI | Komponen kustom `apps/web/src/components/ui.tsx`; tidak ada dependensi shadcn/ui |
-| E2E frontend | Playwright, 7 spec: auth, accounts, m1, mcp, rooms, ops-pages, m6 |
+| E2E frontend | Playwright, 13 spec: auth, accounts, m1, mcp, rooms, ops-pages, m6, workflow-stitch, workflow-nodes, workflow-builder-n8n, workflow-canvas-data, workflow-edit-modal, gateway-knowledge-settings |
 | Backend | Go 1.23 modular monolith, `go-chi/chi/v5`, REST `/api/v1` + WebSocket |
 | Runtime | Worker durable **in-process** di `services/api`; tidak ada `services/worker` terpisah |
-| Database | PostgreSQL via pgx; 27 migrasi SQL embedded, migrasi otomatis saat API boot |
+| Database | PostgreSQL via pgx; 32 migrasi SQL embedded, migrasi otomatis saat API boot |
 | Auth | Argon2id, HMAC access token 15 menit, refresh token 168 jam dengan rotasi |
 | Secret vault | Envelope encryption AES-256-GCM; ciphertext + wrapped key di PostgreSQL, KEK dari env/file di luar DB |
 | Lampiran room | Filesystem lokal default atau Cloudflare R2 privat melalui `FILE_STORAGE_BACKEND` |
-| Redis | Tercantum di compose/`.env.example`, tetapi **belum dipakai kode**; antrean durable memakai PostgreSQL outbox |
-| Deploy lokal | Dockerfile API + compose PostgreSQL/Redis/API; belum ada image frontend, reverse proxy/TLS, atau volume file dalam compose |
-| CI | gofmt + `go vet` + `go test`; frontend `npm ci` + build. Test integrasi DB, e2e, dan lint belum menjadi gate CI |
+| Redis | **Tidak ada**: sudah dikeluarkan dari compose dan `.env.example`, tidak dipakai kode; antrean durable memakai claim lease `task_runs` di PostgreSQL, outbox hanya log audit transaksional |
+| Deploy lokal | Dockerfile API + Dockerfile frontend (nginx) + compose PostgreSQL/API/frontend; belum ada reverse proxy/TLS produksi |
+| CI | Workflow `.github/workflows/ci.yml` menjalankan gofmt + `go vet` + `go test` dengan service PostgreSQL (test integrasi DB), frontend `npm ci` + lint + build, dan job e2e Playwright. Status run GitHub Actions **belum terverifikasi** (commit lokal belum ter-push) |
 
 Arsitektur backend:
 
@@ -84,7 +84,7 @@ internal/transport/http   controller + DTO + middleware
       -> internal/adapters/filestore
 internal/domain           entitas dan aturan domain
 services/api/main.go      composition root + worker in-process
-services/migrations       0001-0027 SQL embedded
+services/migrations       0001-0032 SQL embedded
 ```
 
 Prinsip arsitektur:
@@ -108,10 +108,10 @@ apps/web/
                     Login, Register, StaticPages, Gateway, Knowledge, KnowledgeDetail, Settings
   src/components/   AppShell, AuthLayout, BrandLogo, ui.tsx
   src/lib/          api.ts, auth.ts, session.tsx, ws.ts
-  e2e/              auth, accounts, m1, mcp, rooms, ops-pages, m6 + fixture fake MCP
+  e2e/              13 spec Playwright + fixture fake MCP
 services/
   api/main.go       entrypoint API dan worker in-process
-  migrations/       0001-0027 SQL + embed.go
+  migrations/       0001-0032 SQL + embed.go
 internal/
   domain/           entitas akun, agent, room, runtime, approval/MCP
   ports/            interface repository dan layanan
@@ -120,7 +120,7 @@ internal/
   transport/http/   router, controller, DTO, middleware, WebSocket
   config/           konfigurasi env dan master key
   observability/    logger slog
-deploy/docker/      compose.yaml, Dockerfile.api
+deploy/docker/      compose.yaml, Dockerfile.api, Dockerfile.web, nginx.web.conf
 docs/               konteks proyek, QA, audit, dan perencanaan
 muse-creative-lab-technical-docs/
                     baseline teknis dan roadmap
@@ -134,24 +134,24 @@ muse-creative-lab-technical-docs/
 | Workspace | **SEBAGIAN** | List/create/get ada; UX mengambil workspace pertama; kelola member belum ada. |
 | Dashboard/activity | **TERIMPLEMENTASI** | KPI, presence, akun, dan activity feed dari backend. |
 | Accounts | **TERIMPLEMENTASI** | Connect, health-check, reconnect, disconnect, delete, usage, bindings, kuota best-effort. |
-| Agents/persona/skills | **SEBAGIAN** | Agent berversi, publish, clone/archive, binding akun/skill/tool, test, heartbeat, metrics/logs/tasks terimplementasi. CRUD katalog skills ada di backend, tetapi UI belum dapat membuat/mengubah skill. |
+| Agents/persona/skills | **TERIMPLEMENTASI** | Agent berversi, publish, clone/archive, binding akun/skill/tool, test, heartbeat, metrics/logs/tasks, dan UI katalog skills (`/skills`, buat/edit/arsip) terimplementasi. |
 | Rooms/orchestration | **TERIMPLEMENTASI** | Room/members/messages/reply/files/relay, mention, `@team`, parallel, sequential review, shared context, approval di room. |
-| Tasks/runs/runtime | **SEBAGIAN** | Backend durable lengkap; halaman tasks/runs khusus belum ada dan `lib/ws.ts:streamRun` belum dipakai halaman. Room memakai polling. |
-| Approvals | **SEBAGIAN** | API dan approval di room/MCP terimplementasi; approval center terpusat belum ada. |
+| Tasks/runs/runtime | **SEBAGIAN** | Backend durable lengkap dan halaman tasks/runs (`/tasks`) ada; `lib/ws.ts:streamRun` belum dipakai halaman, room memakai polling. |
+| Approvals | **TERIMPLEMENTASI** | API, approval di room/MCP, dan approval center terpusat (`/approvals`) terimplementasi. |
 | MCP | **TERIMPLEMENTASI untuk streamable_http/http** | Backend dan UI list/form/detail terhubung. `sse`/`stdio`, resources/prompts discovery, dan event WS MCP belum tersedia/terbukti. |
 | Vault | **SEBAGIAN** | Envelope vault internal selesai; permukaan mandiri `/vault/secrets` tidak ada. |
-| Audit | **SEBAGIAN** | Penulisan audit dan `GET /activity` ada; halaman `/audit`, filter/ekspor/retensi belum ada. |
+| Audit | **SEBAGIAN** | Penulisan audit, `GET /activity`, dan halaman `/audit` ada; ekspor/retensi audit belum ada. |
 | Gateway UI | **TERIMPLEMENTASI** | `/gateway` (Stitch 04): kartu metrik nyata (latensi/error rate `—` bila belum terukur), diagram arsitektur dengan angka komponen nyata, tab Agent Registry/Sessions/MCP Connections, panel policy gateway yang ditegakkan (deny-by-default, approval destruktif, egress) menggantikan routing rules pajangan. Agregat `GET /gateway/overview`. |
 | Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, fan-out paralel di atas task/run, cancel, retry dari step gagal, trigger schedule/webhook/GitHub (HMAC-SHA256, secret di vault, filter event), node MCP/adapter/condition (branch + QA loop maks iterasi), properti step timeout/max-retry/backoff terjadwal/on-error stop-continue-eskalasi/artifact, approval gate (termasuk tool MCP high/critical), template pipeline konten, metrik execution nyata. UI Stitch 07/07b/07c: list + panel builder, execution detail, canvas visual kelas n8n (pan, zoom ke kursor, grid titik, minimap, fit-view, snap-to-grid, multi-select/marquee, duplikat, undo/redo, node picker berpencarian, tombol + di port, status run + durasi di node, badge cabang, animasi aliran saat run, panel data input/output run nyata, rename inline, pintasan keyboard, empty state, sticky notes berwarna tersimpan per workflow + ikut undo/redo, pin data node (run terakhir/JSON manual, engine mensubstitusi tanpa eksekusi dan mencatat data_source=pinned di run), partial execution dari node tengah (upstream data pin/hasil run terakhir dengan data_source=reused, penolakan jelas bila data upstream belum ada), expression editor autocomplete + pratinjau data nyata + validasi sintaks untuk prompt/kondisi/mapping) tanpa label "Segera". |
 | Analytics | **TERIMPLEMENTASI** | `GET /analytics/summary?days=` agregat live (akun/kuota, agent, run + seri harian, workflow, MCP, approvals) + halaman `/analytics` (kartu, grafik SVG, tabel). |
 | Knowledge/settings | **TERIMPLEMENTASI** | Knowledge (Stitch 08/08b): sumber dokumen/playbook/SOP/dataset (teks/markdown/file teks), chunking + indeks full-text PostgreSQL (label jujur, bukan embedding), assigned agents, inspector test query berskor relevansi, detail chunk/query hits/re-index, arsip/hapus, dan retrieval chunk ke run agent/workflow yang ditugaskan. Settings (Stitch 10): tab Umum/Akun Muse/Gateway/MCP/Keamanan; nama workspace, zona waktu (menjadwal ulang trigger harian workflow), strategi multi akun manual/prioritas kuota, approval MCP destruktif, alert kuota ber-notifikasi, retensi notifikasi, status VAPID, profil + ganti password, revoke all sessions (token_version + putuskan akun Muse); token masking terkunci sebagai perilaku sistem; bahasa preferensi tersimpan. |
-| Notifications | **TERIMPLEMENTASI (in-app)** | Tabel + API + halaman + badge unread; event approval/run/workflow/akun/backup; dedupe per user; retensi purge notifikasi terbaca. Web Push: subscription tersimpan, pengiriman belum aktif tanpa kunci VAPID. |
+| Notifications | **TERIMPLEMENTASI (in-app)** | Tabel + API + halaman + badge unread; event approval/run/workflow/akun/backup; dedupe per user; retensi purge notifikasi terbaca. Web Push: subscription tersimpan, pengiriman belum aktif karena pengirim belum diimplementasikan (kunci VAPID saja tidak cukup; status API melaporkan `sending_active: false`). |
 | Backup/restore | **TERIMPLEMENTASI** | Ekspor AES-256-GCM + Argon2id dari password; impor merge-upsert natural key, tidak pernah menghapus; secret vault tidak diekspor (akun/MCP dipulihkan tanpa kredensial); riwayat + halaman `/backup`. |
 | RBAC/MFA/rate limit | **BELUM ADA** | Direncanakan pada hardening M7. |
 
 ## 6. Data model
 
-Migrasi aktual adalah **0001–0027**:
+Migrasi aktual adalah **0001–0032**:
 
 - Identitas/workspace: `users`, `workspaces`, `workspace_members`.
 - Secret/audit: `secret_references`, `audit_logs`.
@@ -166,8 +166,7 @@ M6 menambah `workflows`, `workflow_steps`, `workflow_runs`, `workflow_run_steps`
 menambah kolom trigger/properti step/attempt/approval + `workflow_revisions` (0028), node
 MCP/adapter/condition + trigger GitHub (0029), dan data canvas n8n-parity (0030:
 `workflow_sticky_notes`, `workflow_pinned_data`, `workflow_runs.partial_from_step_key`,
-`workflow_run_steps.data_source`, urutan catatan 0031); analytics adalah
-read model agregat tanpa tabel. Tidak ada tabel knowledge, settings pengguna, atau media library.
+`workflow_run_steps.data_source`, urutan catatan 0031), dan gateway/knowledge/settings (0032: `knowledge_sources`, `knowledge_chunks`, `knowledge_source_agents`, `knowledge_queries`, `knowledge_query_hits`, `users.token_version`, preferensi workspace di `workspaces.settings` jsonb); analytics adalah read model agregat tanpa tabel. Tidak ada tabel media library.
 Ikuti berkas migrasi sebagai kebenaran bila dokumen desain lama menyebut nomor berbeda.
 
 ## 7. API dan integrasi provider
@@ -191,10 +190,10 @@ Backend mendaftarkan route HTTP termasuk health check. Kelompok utamanya:
 - Backup (M6): export (file terenkripsi), import merge, history.
 
 Endpoint yang **tidak ada** walaupun pernah dijanjikan dokumen lama: `GET /personas`,
-vault generik `/vault/secrets/*`, logout/reset/OAuth, settings, knowledge, dan audit penuh.
+vault generik `/vault/secrets/*`, logout/reset/OAuth, dan ekspor audit. Settings (`/settings`), knowledge (`/knowledge`), gateway (`/gateway`), skills/tasks/approvals/audit UI, dan canvas workflow builder sudah ada.
 Persona adalah field pada `agent_versions`.
 
-Provider mock tetap tersedia untuk test/dev. Adapter Muse menangani connect/health/kuota
+Provider mock hanya terdaftar saat `APP_ENV=local|test` atau `ALLOW_MOCK_PROVIDER=1`; di luar itu `provider_key=mock` ditolak. Default versi agent adalah provider `muse`. Adapter Muse menangani connect/health/kuota
 dan eksekusi chat non-CVM melalui jalur cookie + gateway internal. Jalur ini bergantung pada
 protokol yang tidak didokumentasikan publik dan dapat berubah; deteksi CVM mengarahkan akun ke
 web resmi. Batas konkurensi dan kill switch eksekusi tersedia di konfigurasi runtime.
@@ -205,7 +204,7 @@ web resmi. Batas konkurensi dan kill switch eksekusi tersedia di konfigurasi run
 2. **Sesi frontend:** request membawa bearer token dan `X-Workspace-ID`; respons 401 memicu satu refresh bersamaan, lalu request diulang sekali. Refresh gagal membersihkan token dan mengarahkan ke login.
 3. **Connect akun:** credential divalidasi provider, dienkripsi envelope vault, dan hanya metadata/masked hint yang kembali ke frontend. Audit event dicatat.
 4. **Agent:** perubahan konfigurasi menghasilkan versi baru; run membekukan `agent_version_id`.
-5. **Room dispatch:** mention/`@team`/auto-channel memilih target; task/run/outbox dipersist sebelum dispatch; worker in-process mengklaim dengan lease, heartbeat, reclaim, dan dead-letter.
+5. **Room dispatch:** mention/`@team`/auto-channel memilih target; task/run dipersist sebelum dispatch; antrean kerja nyata adalah claim lease pada `task_runs` yang diklaim worker in-process dengan heartbeat, reclaim, dan dead-letter. `outbox_events` adalah log audit transaksional transisi run, di-drain (pending→published) dan dipurge (>7 hari) berkala oleh worker.
 6. **Orchestration:** mode parallel membuat child run dan aggregator; sequential review meneruskan hasil tersanitasi; relay A2A menerapkan dedupe, hop/TTL, anti-loop, dan penolakan durable.
 7. **MCP:** tool harus terikat ke versi agent dan lolos policy gateway. Tool berisiko dapat berhenti pada approval; keputusan approve melanjutkan eksekusi tepat sekali, reject/expired membatalkan.
 8. **Lampiran room:** byte disimpan lokal atau R2 privat dan hanya disajikan melalui endpoint terautentikasi dengan scope workspace+room.
@@ -222,7 +221,7 @@ web resmi. Batas konkurensi dan kill switch eksekusi tersedia di konfigurasi run
 11. **Backup (M6):** ekspor mengenkripsi definisi workspace (tanpa secret vault) dengan kunci
     Argon2id dari password; impor merge-upsert dan tidak pernah menghapus.
 
-Settings workspace dan knowledge base belum terimplementasi.
+Settings workspace, knowledge base, dan gateway terimplementasi (18 Des 2026, Stitch 04/08/08b/10).
 
 ## 9. Keamanan dan prinsip yang tidak boleh dilanggar
 
@@ -238,10 +237,10 @@ Settings workspace dan knowledge base belum terimplementasi.
 
 ## 10. Testing dan CI
 
-- Backend mempunyai 35 berkas test Go dengan 110 fungsi test. Test integrasi DB di-skip bila `TEST_DATABASE_URL` tidak diset; test live Muse di-skip tanpa environment dan akun khusus.
-- Frontend mempunyai 8 spec Playwright: auth, accounts, m1, mcp, rooms, ops-pages, m6, workflow-stitch. Spec M6 menjalankan workflow create/publish/run/inspect, analytics, notifikasi, dan backup export/import; spec workflow-stitch menjalankan layar 07/07b/07c, trigger webhook/schedule, dan metrik jujur di stack terisolasi.
-- CI menjalankan gofmt, `go vet`, `go test`, `npm ci`, dan build frontend.
-- CI belum menjalankan test integrasi PostgreSQL, e2e Playwright, atau lint. Script `npm run lint` belum berfungsi dari instalasi bersih karena eslint dan konfigurasinya belum terpasang.
+- Backend mempunyai 52 berkas test Go dengan 165 fungsi test. Test integrasi DB di-skip bila `TEST_DATABASE_URL` tidak diset; test live Muse di-skip tanpa environment dan akun khusus.
+- Frontend mempunyai 13 spec Playwright: auth, accounts, m1, mcp, rooms, ops-pages, m6, workflow-stitch, workflow-nodes, workflow-builder-n8n, workflow-canvas-data, workflow-edit-modal, gateway-knowledge-settings. Spec M6 menjalankan workflow create/publish/run/inspect, analytics, notifikasi, dan backup export/import; spec workflow-stitch menjalankan layar 07/07b/07c, trigger webhook/schedule, dan metrik jujur di stack terisolasi.
+- CI (`.github/workflows/ci.yml`) menjalankan gofmt, `go vet`, `go test` dengan service PostgreSQL (termasuk test integrasi DB), frontend `npm ci` + lint + build, dan job e2e Playwright dengan PostgreSQL.
+- Status run GitHub Actions belum terverifikasi: commit lokal belum ter-push, jadi jangan mengklaim CI hijau di GitHub.
 - Tidak ada unit test frontend terpisah di luar e2e.
 - Target performa, load test, dan security release gate belum mempunyai bukti pengujian.
 
@@ -264,8 +263,7 @@ npm --prefix apps/web run dev
 # Web: http://localhost:5173; /api/v1 di-proxy ke API lokal
 ```
 
-`.env.example` sebagian basi: `REDIS_URL`, `MUSE_ADAPTER_MODE`, dan beberapa variabel lama
-belum dibaca kode. Variabel lampiran yang dibaca kode adalah `FILE_STORAGE_BACKEND`,
+`.env.example` masih memuat `MUSE_ADAPTER_MODE` yang belum dibaca kode; Redis sudah dikeluarkan dari compose dan `.env.example`. Variabel lampiran yang dibaca kode adalah `FILE_STORAGE_BACKEND`,
 `FILE_STORAGE_DIR`, dan `R2_*` bila backend R2 dipilih. Redis tidak diperlukan untuk menjalankan
 implementasi saat ini.
 
@@ -273,7 +271,7 @@ implementasi saat ini.
 
 ADR-001 sampai ADR-009 di `12_ADR.md` berstatus Accepted. Implementasi aktual berbeda pada
 dua hal yang harus dibaca apa adanya: worker berjalan in-process (bukan proses terpisah) dan
-Redis belum dipakai. ADR-010/011 dirujuk dokumen review tetapi belum masuk berkas ADR utama.
+Redis tidak dipakai dan sudah dikeluarkan dari compose/`.env.example`. ADR-010/011 dirujuk dokumen review tetapi belum masuk berkas ADR utama.
 
 Keputusan yang sudah dijalankan:
 
@@ -302,12 +300,12 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 
 ## 14. Gap dan risiko saat ini
 
-1. **Permukaan UI belum utuh:** CRUD skills, tasks/runs, approvals terpusat, audit penuh, dan WS streaming belum mempunyai UI lengkap.
-2. **Sisa di luar M6:** settings, knowledge base, pengiriman Web Push (butuh VAPID). Workflow selesai penuh (drag-and-drop, branching/QA loop, node MCP/adapter, trigger GitHub, backoff, eskalasi); token usage hanya terisi bila provider Muse melaporkan field token eksplisit — protokol gateway yang teramati tidak mengirimnya, jadi tidak ada angka karangan.
+1. **Permukaan UI:** skills/tasks/approvals/audit UI, gateway, knowledge, settings, dan canvas workflow builder sudah ada; yang belum lengkap adalah WS streaming di halaman (room memakai polling) dan ekspor/retensi audit.
+2. **Sisa di luar M6:** pengiriman Web Push (pengirim belum diimplementasikan; kunci VAPID saja tidak cukup). Settings dan knowledge base sudah terimplementasi. Workflow selesai penuh (drag-and-drop, branching/QA loop, node MCP/adapter, trigger GitHub, backoff, eskalasi); token usage hanya terisi bila provider Muse melaporkan field token eksplisit — protokol gateway yang teramati tidak mengirimnya, jadi tidak ada angka karangan.
 3. **Hardening M7 belum ada:** RBAC, MFA, rate limit, security/load test, backup drill, deployment produksi.
-4. **CI belum membuktikan integrasi:** test DB dan e2e tidak berjalan di CI; lint frontend belum berfungsi.
-5. **Deploy belum lengkap:** belum ada service frontend/proxy/TLS/volume file dalam compose; Redis masih komponen rencana.
-6. **Lisensi belum ada:** repo belum mempunyai `LICENSE`/`NOTICE`; keputusan pemilik diperlukan sebelum distribusi.
+4. **CI belum terverifikasi di GitHub:** workflow CI sudah menjalankan test integrasi DB, lint, build, dan e2e, tetapi run GitHub Actions belum terbukti karena commit belum ter-push.
+5. **Deploy belum lengkap untuk produksi:** image frontend (nginx) dan compose PostgreSQL/API/frontend sudah ada dan Redis sudah tidak ada, tetapi belum ada reverse proxy/TLS produksi.
+6. **Lisensi:** repo mempunyai `LICENSE` Apache-2.0.
 7. **Integrasi Muse rapuh terhadap perubahan provider:** cookie dan protokol internal dapat berubah; akun CVM tidak dieksekusi melalui jalur ini.
 8. **Konfigurasi contoh sebagian basi:** `.env.example` perlu diselaraskan dengan variabel yang benar-benar dibaca kode.
 
@@ -317,9 +315,9 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 - Repository menerima workspace; mutasi sensitif menulis audit; secret hanya melalui vault.
 - Provider baru wajib melalui adapter boundary dengan Capabilities jujur.
 - Halaman nyata harus memanggil API nyata melalui `lib/api.ts`; tidak ada halaman placeholder — kontrol yang tampil harus berfungsi nyata atau tidak ditampilkan.
-- Migrasi baru memakai nomor berikutnya setelah 0027 dan harus diverifikasi pada database kosong.
+- Migrasi baru memakai nomor berikutnya setelah 0032 dan harus diverifikasi pada database kosong.
 - Setiap milestone selesai wajib mempunyai test sesuai risiko, tanpa secret di log, dan dokumentasi status diperbarui.
-- Urutan pekerjaan berikutnya yang masuk akal: M7 hardening (RBAC, rate limit, security/load test, backup drill), settings/knowledge, dan pengiriman Web Push bila VAPID disediakan.
+- Urutan pekerjaan berikutnya yang masuk akal: M7 hardening (RBAC, rate limit, security/load test, backup drill) dan implementasi pengirim Web Push.
 
 ---
 
