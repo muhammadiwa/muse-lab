@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import {
-  ArrowLeft, Blocks, Bot, CalendarClock, CheckCircle2, ChevronDown, GitBranch,
-  Github, History, Minus, Network, Play, Plus, ShieldCheck, Trash2, Webhook, X, Zap,
+  ArrowLeft, Blocks, Bot, CalendarClock, Check, CheckCircle2, ChevronDown,
+  Copy, GitBranch, Github, History, Loader2, Maximize, Minus, Network, Play,
+  Plus, Redo2, Search, ShieldCheck, Trash2, Undo2, Webhook, X, XCircle, Zap,
 } from "lucide-react";
 import {
   api, type Agent, type Workflow, type WorkflowRevision, type WorkflowRun,
@@ -11,31 +12,81 @@ import { useSession } from "../lib/session";
 import { Button, Card } from "../components/ui";
 import {
   StepPropertiesFields, TriggerEditor, WorkflowStatusPill, configStr,
-  fmtDateTime, newStepDraft, saveWorkflowDrafts, triggerLabel,
+  fmtDateTime, fmtStepDuration, newStepDraft, saveWorkflowDrafts, triggerLabel,
   validateWorkflow, workflowToDrafts, type StepDraft,
 } from "./workflowShared";
 
-const NODE_W = 212;
-const NODE_H = 66;
-const COL_GAP = 76;
-const ROW_GAP = 30;
-const PAD = 36;
+const NODE_W = 224;
+const NODE_H = 72;
+const COL_GAP = 96;
+const ROW_GAP = 36;
+const PAD = 48;
+const GRID = 22;
+const SNAP = 11;
 
-type InspectorTab = "params" | "datamap" | "error";
+type InspectorTab = "params" | "datamap" | "data" | "error";
+interface Viewport { x: number; y: number; zoom: number }
+interface PickerState { fromKey: string | null; at?: { x: number; y: number } }
 
-// WorkflowBuilder is Stitch screen 07c: grouped node library, dotted
-// canvas with SVG connectors (layered by depends_on depth, fan-out
-// branches), inspector tabs Params/Data Map/Error, zoom, execute.
+const NODE_CATALOG: {
+  category: string;
+  items: { kind: string; label: string; desc: string; icon: typeof Zap }[];
+}[] = [
+  {
+    category: "Triggers",
+    items: [
+      { kind: "__trigger_manual", label: "Manual Trigger", desc: "Jalankan workflow dengan klik Execute", icon: Zap },
+      { kind: "__trigger_webhook", label: "Webhook", desc: "Mulai dari HTTP request masuk", icon: Webhook },
+      { kind: "__trigger_schedule", label: "Schedule", desc: "Cron harian atau interval menit", icon: CalendarClock },
+      { kind: "__trigger_github", label: "GitHub", desc: "Event GitHub dengan signature HMAC", icon: Github },
+    ],
+  },
+  {
+    category: "Agents & MCP",
+    items: [
+      { kind: "agent", label: "Muse Agent", desc: "Agent AI dengan akun terikat", icon: Bot },
+      { kind: "mcp", label: "MCP Tool", desc: "Panggil tool MCP terdaftar via gateway", icon: Blocks },
+      { kind: "adapter", label: "Platform Adapter", desc: "Kirim ke platform (Threads/IG/FB) via MCP", icon: Network },
+    ],
+  },
+  {
+    category: "Logic & Gate",
+    items: [
+      { kind: "condition", label: "QA Loop / Branch", desc: "Kondisi benar/salah dan loop terbatas", icon: GitBranch },
+      { kind: "approval", label: "Human Approval", desc: "Pause sampai manusia menyetujui", icon: ShieldCheck },
+    ],
+  },
+];
+
+function kindIcon(kind: string) {
+  switch (kind) {
+    case "approval": return ShieldCheck;
+    case "condition": return GitBranch;
+    case "mcp": return Blocks;
+    case "adapter": return Network;
+    default: return Bot;
+  }
+}
+
+function snap(v: number): number {
+  return Math.round(v / SNAP) * SNAP;
+}
+
+// WorkflowBuilder is Stitch screen 07c raised to n8n-class canvas UX:
+// pan/zoom-to-cursor, dotted grid, minimap, fit-view, snap-to-grid,
+// multi-select + marquee, duplicate, undo/redo, bezier connections with
+// run-flow animation, searchable node picker, per-node run status, and
+// an execution-data inspector fed by the latest real run. The muse-lab
+// visual language (green #078443, Poppins, sidebar) is preserved.
 export function WorkflowBuilder() {
   const { workflowId } = useParams();
   const { workspace } = useSession();
-  const navigate = useNavigate();
   const [wf, setWf] = useState<Workflow | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [drafts, setDrafts] = useState<StepDraft[]>([]);
-  const [selectedKey, setSelectedKey] = useState<string>("__trigger");
+  const [selectedKeys, setSelectedKeys] = useState<string[]>(["__trigger"]);
   const [tab, setTab] = useState<InspectorTab>("params");
-  const [zoom, setZoom] = useState(1);
+  const [view, setView] = useState<Viewport>({ x: 24, y: 24, zoom: 1 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -44,26 +95,40 @@ export function WorkflowBuilder() {
   const [busy, setBusy] = useState("");
   const [dirty, setDirty] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const zoomFitted = useRef(false);
   const [revisions, setRevisions] = useState<WorkflowRevision[]>([]);
-  const canvasRef = useRef<HTMLDivElement>(null);
   const [selectedEdge, setSelectedEdge] = useState<{ from: string; to: string } | null>(null);
+  const [hoverEdge, setHoverEdge] = useState<{ from: string; to: string } | null>(null);
   const [connectFrom, setConnectFrom] = useState<{ from: string; x: number; y: number } | null>(null);
-  const dragState = useRef<{
-    key: string; startX: number; startY: number; origX: number; origY: number; moved: boolean;
-  } | null>(null);
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [latestRun, setLatestRun] = useState<WorkflowRun | null>(null);
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<StepDraft[][]>([]);
+  const [redoStack, setRedoStack] = useState<StepDraft[][]>([]);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const fittedRef = useRef(false);
+  const historyCoalesce = useRef(0);
+  const draftsRef = useRef<StepDraft[]>([]);
+  draftsRef.current = drafts;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  const selectedKey = selectedKeys[selectedKeys.length - 1] ?? "__trigger";
 
   const load = useCallback(async () => {
     if (!workspace || !workflowId) return;
     try {
-      const [w, ag] = await Promise.all([
+      const [w, ag, runs] = await Promise.all([
         api.get<Workflow>(`/workflows/${workflowId}`),
         api.get<{ agents: Agent[] }>("/agents?per_page=100"),
+        api.get<{ runs: WorkflowRun[] }>(`/workflows/${workflowId}/runs?per_page=1`),
       ]);
       setWf(w);
       setAgents(ag.agents);
       setDrafts(workflowToDrafts(w));
-      setSelectedKey(w.steps[0]?.step_key ?? "__trigger");
+      setSelectedKeys([w.steps[0]?.step_key ?? "__trigger"]);
+      setLatestRun(runs.runs[0] ?? null);
       setDirty(false);
       setError("");
     } catch (e) {
@@ -74,6 +139,19 @@ export function WorkflowBuilder() {
   }, [workspace, workflowId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // Poll the latest run while it is active so node status + edge flow
+  // animation reflect the real execution.
+  useEffect(() => {
+    if (!workflowId || !latestRun) return;
+    if (latestRun.status !== "running" && latestRun.status !== "queued") return;
+    const timer = window.setInterval(() => {
+      void api.get<{ runs: WorkflowRun[] }>(`/workflows/${workflowId}/runs?per_page=1`)
+        .then((r) => setLatestRun(r.runs[0] ?? null))
+        .catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [workflowId, latestRun?.status, latestRun?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const layout = useMemo(() => {
     const byKey = new Map(drafts.map((d) => [d.step_key, d]));
@@ -98,24 +176,13 @@ export function WorkflowBuilder() {
     }
     const maxRows = Math.max(1, ...[...columns.values()].map((c) => c.length));
     const maxCol = Math.max(1, ...columns.keys());
-    let width = PAD * 2 + (maxCol + 1) * NODE_W + maxCol * COL_GAP;
-    let height = PAD * 2 + maxRows * NODE_H + (maxRows - 1) * ROW_GAP;
-    for (const draft of drafts) {
-      if (draft.pos_x > 0 || draft.pos_y > 0) {
-        width = Math.max(width, draft.pos_x + NODE_W + PAD);
-        height = Math.max(height, draft.pos_y + NODE_H + PAD);
-      }
-    }
+    const autoHeight = PAD * 2 + maxRows * NODE_H + (maxRows - 1) * ROW_GAP;
     const pos = new Map<string, { x: number; y: number }>();
-    pos.set("__trigger", {
-      x: PAD,
-      y: PAD + ((maxRows - 1) * (NODE_H + ROW_GAP)) / 2,
-    });
+    pos.set("__trigger", { x: PAD, y: PAD + ((maxRows - 1) * (NODE_H + ROW_GAP)) / 2 });
     for (const [col, items] of columns) {
       const colHeight = items.length * NODE_H + (items.length - 1) * ROW_GAP;
-      const startY = PAD + (height - PAD * 2 - colHeight) / 2;
+      const startY = PAD + (autoHeight - PAD * 2 - colHeight) / 2;
       items.forEach((draft, i) => {
-        // Saved canvas position wins over auto-layout.
         pos.set(draft.step_key, draft.pos_x > 0 || draft.pos_y > 0
           ? { x: draft.pos_x, y: draft.pos_y }
           : { x: PAD + col * (NODE_W + COL_GAP), y: startY + i * (NODE_H + ROW_GAP) });
@@ -129,48 +196,158 @@ export function WorkflowBuilder() {
         for (const dep of draft.depends_on) edges.push({ from: dep, to: draft.step_key });
       }
     }
-    return { pos, edges, width, height };
+    let minX = 0; let minY = 0;
+    let maxX = PAD * 2 + (maxCol + 1) * NODE_W + maxCol * COL_GAP;
+    let maxY = autoHeight;
+    for (const p of pos.values()) {
+      minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + NODE_W + PAD);
+      maxY = Math.max(maxY, p.y + NODE_H + PAD);
+    }
+    return { pos, edges, bounds: { minX, minY, maxX, maxY } };
   }, [drafts]);
 
+  const fitView = useCallback(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const { bounds } = layout;
+    const w = Math.max(1, bounds.maxX - bounds.minX);
+    const h = Math.max(1, bounds.maxY - bounds.minY);
+    const zoom = Math.max(0.3, Math.min(1.1, Math.min(el.clientWidth / w, el.clientHeight / h)));
+    setView({
+      zoom,
+      x: (el.clientWidth - w * zoom) / 2 - bounds.minX * zoom,
+      y: (el.clientHeight - h * zoom) / 2 - bounds.minY * zoom,
+    });
+  }, [layout]);
+
   useEffect(() => {
-    if (zoomFitted.current || drafts.length === 0) return;
-    zoomFitted.current = true;
-    if (layout.width > 760) {
-      setZoom(Math.max(0.65, Math.min(1, 760 / layout.width)));
+    if (fittedRef.current || loading || !wf) return;
+    fittedRef.current = true;
+    // Open at a readable zoom anchored on the trigger (n8n behaviour);
+    // the Fit button still frames the whole graph.
+    const el = canvasRef.current;
+    const { bounds } = layout;
+    const w = Math.max(1, bounds.maxX - bounds.minX);
+    const h = Math.max(1, bounds.maxY - bounds.minY);
+    const fitZoom = el ? Math.min(el.clientWidth / w, el.clientHeight / h) : 1;
+    if (fitZoom >= 0.65) {
+      fitView();
+    } else if (el) {
+      const zoom = 0.75;
+      setView({
+        zoom,
+        x: 24 - bounds.minX * zoom,
+        y: (el.clientHeight - h * zoom) / 2 - bounds.minY * zoom,
+      });
     }
-  }, [drafts.length, layout.width]);
+  }, [loading, wf, fitView, layout]);
+
+  // ---- history (undo/redo over canvas drafts) ----
+  const undoStackRef = useRef<StepDraft[][]>([]);
+  const redoStackRef = useRef<StepDraft[][]>([]);
+  const pushHistory = useCallback((coalesce = false) => {
+    const now = Date.now();
+    if (coalesce && now - historyCoalesce.current < 900) return;
+    historyCoalesce.current = now;
+    undoStackRef.current = [...undoStackRef.current.slice(-49), structuredClone(draftsRef.current)];
+    redoStackRef.current = [];
+    setUndoStack(undoStackRef.current);
+    setRedoStack([]);
+  }, []);
+
+  const undo = useCallback(() => {
+    const prev = undoStackRef.current;
+    if (prev.length === 0) return;
+    const next = prev[prev.length - 1];
+    undoStackRef.current = prev.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current, structuredClone(draftsRef.current)];
+    setUndoStack(undoStackRef.current);
+    setRedoStack(redoStackRef.current);
+    setDrafts(structuredClone(next));
+    setDirty(true);
+    setValidated(null);
+  }, []);
+
+  const redo = useCallback(() => {
+    const prev = redoStackRef.current;
+    if (prev.length === 0) return;
+    const next = prev[prev.length - 1];
+    redoStackRef.current = prev.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current, structuredClone(draftsRef.current)];
+    setUndoStack(undoStackRef.current);
+    setRedoStack(redoStackRef.current);
+    setDrafts(structuredClone(next));
+    setDirty(true);
+    setValidated(null);
+  }, []);
+
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   if (loading) return <Card className="py-12 text-center text-sm text-text-muted">Memuat visual builder…</Card>;
   if (!wf) return <Card className="border-danger/30 bg-danger/5 text-sm text-danger">{error || "Workflow tidak ditemukan."}</Card>;
 
   const selected = drafts.find((d) => d.step_key === selectedKey) ?? null;
   const agentCount = drafts.filter((d) => d.kind === "agent").length;
+  const runStepByKey = new Map((latestRun?.steps ?? []).map((s) => [s.step_key, s]));
+  const runActive = latestRun?.status === "running" || latestRun?.status === "queued";
 
   function updateDraft(next: StepDraft) {
+    pushHistory(true);
     setDrafts(drafts.map((d) => (d.step_key === next.step_key ? next : d)));
     setDirty(true);
     setValidated(null);
   }
 
-  function addStep(kind: string, pos?: { x: number; y: number }) {
-    const draft = newStepDraft(kind, drafts, agents, selectedKey, pos);
+  function addStep(kind: string, pos?: { x: number; y: number }, fromKey?: string | null) {
+    pushHistory();
+    const anchor = fromKey && fromKey !== "__trigger" ? fromKey : selectedKey;
+    const draft = newStepDraft(kind, drafts, agents, anchor, pos);
     if (kind === "mcp") draft.name = "Social MCP";
+    if (fromKey === "__trigger") draft.depends_on = [];
+    if (!pos) {
+      const anchorPos = layout.pos.get(anchor) ?? layout.pos.get("__trigger") ?? { x: PAD, y: PAD };
+      draft.pos_x = snap(anchorPos.x + NODE_W + COL_GAP);
+      draft.pos_y = snap(anchorPos.y);
+    } else {
+      draft.pos_x = snap(Math.max(0, pos.x));
+      draft.pos_y = snap(Math.max(0, pos.y));
+    }
     setDrafts([...drafts, draft]);
-    setSelectedKey(draft.step_key);
+    setSelectedKeys([draft.step_key]);
     setTab("params");
     setDirty(true);
     setValidated(null);
   }
 
-  // Canvas coordinates from a pointer/drop event, accounting for zoom
-  // and scroll. The inner canvas div is the coordinate origin.
-  function canvasPoint(clientX: number, clientY: number): { x: number; y: number } {
+  function pickNode(kind: string) {
+    const fromKey = picker?.fromKey ?? null;
+    const at = picker?.at;
+    setPicker(null);
+    setPickerQuery("");
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (kind.startsWith("__trigger")) {
+      setSelectedKeys(["__trigger"]);
+      setNotice("Atur trigger di panel inspector kanan, lalu simpan.");
+      return;
+    }
+    addStep(kind, at, fromKey);
+  }
+
+  // Screen -> world coordinates.
+  function worldPoint(clientX: number, clientY: number): { x: number; y: number } {
     const el = canvasRef.current;
     if (!el) return { x: PAD, y: PAD };
     const rect = el.getBoundingClientRect();
+    const v = viewRef.current;
     return {
-      x: Math.max(0, (clientX - rect.left) / zoom),
-      y: Math.max(0, (clientY - rect.top) / zoom),
+      x: (clientX - rect.left - v.x) / v.zoom,
+      y: (clientY - rect.top - v.y) / v.zoom,
     };
   }
 
@@ -178,64 +355,130 @@ export function WorkflowBuilder() {
     e.preventDefault();
     const kind = e.dataTransfer.getData("application/x-muse-node-kind");
     if (!kind) return;
-    const point = canvasPoint(e.clientX, e.clientY);
-    addStep(kind, { x: Math.max(0, point.x - NODE_W / 2), y: Math.max(0, point.y - NODE_H / 2) });
+    const point = worldPoint(e.clientX, e.clientY);
+    addStep(kind, { x: point.x - NODE_W / 2, y: point.y - NODE_H / 2 });
   }
 
-  // Node drag: pointer capture on the node, live position in drafts,
-  // persisted on release (positions endpoint when the step is saved,
-  // otherwise with the next workflow save).
-  function onNodePointerDown(e: React.PointerEvent, draft: StepDraft) {
-    if ((e.target as HTMLElement).closest("[data-node-port],[data-node-delete]")) return;
-    e.preventDefault();
-    const pos = layout.pos.get(draft.step_key) ?? { x: PAD, y: PAD };
-    dragState.current = {
-      key: draft.step_key, startX: e.clientX, startY: e.clientY,
-      origX: pos.x, origY: pos.y, moved: false,
-    };
+  function onWheel(e: React.WheelEvent) {
+    const el = canvasRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+    setView((v) => {
+      const zoom = Math.max(0.25, Math.min(2, v.zoom * Math.exp(-e.deltaY * 0.0015)));
+      const wx = (cx - v.x) / v.zoom;
+      const wy = (cy - v.y) / v.zoom;
+      return { zoom, x: cx - wx * zoom, y: cy - wy * zoom };
+    });
+  }
+
+  // Background pointer: drag = pan, shift+drag = marquee multi-select,
+  // plain click clears selection.
+  function onBackgroundPointerDown(e: React.PointerEvent) {
+    if (e.button !== 0) return;
+    const startView = viewRef.current;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const marqueeMode = e.shiftKey;
+    const startWorld = worldPoint(e.clientX, e.clientY);
+    let moved = false;
     const onMove = (ev: PointerEvent) => {
-      const drag = dragState.current;
-      if (!drag) return;
-      const dx = (ev.clientX - drag.startX) / zoom;
-      const dy = (ev.clientY - drag.startY) / zoom;
-      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-      if (!drag.moved) return;
-      setDrafts((prev) => prev.map((d) => (d.step_key === drag.key
-        ? { ...d, pos_x: Math.max(0, drag.origX + dx), pos_y: Math.max(0, drag.origY + dy) }
-        : d)));
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      if (!moved) return;
+      if (marqueeMode) {
+        const p = worldPoint(ev.clientX, ev.clientY);
+        setMarquee({ x1: startWorld.x, y1: startWorld.y, x2: p.x, y2: p.y });
+      } else {
+        setView({ ...startView, x: startView.x + dx, y: startView.y + dy });
+      }
     };
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      const drag = dragState.current;
-      dragState.current = null;
-      if (!drag?.moved || !wf) return;
-      setDrafts((prev) => {
-        const moved = prev.find((d) => d.step_key === drag.key);
-        if (moved && wf.steps.some((st) => st.step_key === drag.key)) {
-          // Persist immediately without bumping the workflow version.
-          void api.put<Workflow>(`/workflows/${wf.id}/positions`, {
-            positions: [{ step_key: moved.step_key, pos_x: moved.pos_x, pos_y: moved.pos_y }],
-          }).then((saved) => setWf(saved)).catch(() => setDirty(true));
-        } else {
-          setDirty(true);
-        }
-        return prev;
-      });
+      if (marqueeMode && moved) {
+        const p = worldPoint(ev.clientX, ev.clientY);
+        const [x1, x2] = [Math.min(startWorld.x, p.x), Math.max(startWorld.x, p.x)];
+        const [y1, y2] = [Math.min(startWorld.y, p.y), Math.max(startWorld.y, p.y)];
+        const hit = draftsRef.current
+          .filter((d) => {
+            const pos = layout.pos.get(d.step_key);
+            return pos && pos.x + NODE_W >= x1 && pos.x <= x2 && pos.y + NODE_H >= y1 && pos.y <= y2;
+          })
+          .map((d) => d.step_key);
+        if (hit.length > 0) setSelectedKeys(hit);
+        setMarquee(null);
+      } else if (!moved) {
+        setSelectedKeys([]);
+        setSelectedEdge(null);
+      }
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
 
-  // Connect: drag from a node's output port onto another node to add a
-  // depends_on edge. Cycles are rejected with an honest notice.
+  // Node drag: moves every selected node together, snap-to-grid,
+  // positions persisted on release for already-saved steps.
+  function onNodePointerDown(e: React.PointerEvent, draft: StepDraft) {
+    if ((e.target as HTMLElement).closest("[data-node-port],[data-node-delete],[data-node-add]")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    let keys = selectedKeys;
+    if (e.shiftKey) {
+      keys = selectedKeys.includes(draft.step_key)
+        ? selectedKeys.filter((k) => k !== draft.step_key)
+        : [...selectedKeys, draft.step_key];
+      setSelectedKeys(keys);
+      if (!keys.includes(draft.step_key)) return;
+    } else if (!selectedKeys.includes(draft.step_key)) {
+      keys = [draft.step_key];
+      setSelectedKeys(keys);
+    }
+    setSelectedEdge(null);
+    const origins = new Map(keys.map((k) => [k, layout.pos.get(k) ?? { x: PAD, y: PAD }]));
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let moved = false;
+    let historyPushed = false;
+    const onMove = (ev: PointerEvent) => {
+      const v = viewRef.current;
+      const dx = (ev.clientX - startX) / v.zoom;
+      const dy = (ev.clientY - startY) / v.zoom;
+      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      if (!moved) return;
+      if (!historyPushed) { pushHistory(); historyPushed = true; }
+      setDrafts((prev) => prev.map((d) => {
+        const orig = origins.get(d.step_key);
+        if (!orig) return d;
+        return { ...d, pos_x: snap(Math.max(0, orig.x + dx)), pos_y: snap(Math.max(0, orig.y + dy)) };
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (!moved || !wf) return;
+      const movedDrafts = draftsRef.current.filter((d) => keys.includes(d.step_key));
+      const savedOnes = movedDrafts.filter((d) => wf.steps.some((st) => st.step_key === d.step_key));
+      if (savedOnes.length > 0) {
+        void api.put<Workflow>(`/workflows/${wf.id}/positions`, {
+          positions: savedOnes.map((d) => ({ step_key: d.step_key, pos_x: d.pos_x, pos_y: d.pos_y })),
+        }).then((saved) => setWf(saved)).catch(() => setDirty(true));
+      }
+      if (savedOnes.length < movedDrafts.length) setDirty(true);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
   function onPortPointerDown(e: React.PointerEvent, fromKey: string) {
     e.preventDefault();
     e.stopPropagation();
-    const point = canvasPoint(e.clientX, e.clientY);
+    const point = worldPoint(e.clientX, e.clientY);
     setConnectFrom({ from: fromKey, x: point.x, y: point.y });
     const onMove = (ev: PointerEvent) => {
-      const p = canvasPoint(ev.clientX, ev.clientY);
+      const p = worldPoint(ev.clientX, ev.clientY);
       setConnectFrom((prev) => (prev ? { ...prev, x: p.x, y: p.y } : prev));
     };
     const onUp = (ev: PointerEvent) => {
@@ -255,7 +498,6 @@ export function WorkflowBuilder() {
   function connectNodes(fromKey: string, toKey: string) {
     const target = drafts.find((d) => d.step_key === toKey);
     if (!target || target.depends_on.includes(fromKey)) return;
-    // Cycle check: from must not (transitively) depend on target.
     const byKey = new Map(drafts.map((d) => [d.step_key, d]));
     const seen = new Set<string>();
     const stack = [fromKey];
@@ -270,25 +512,73 @@ export function WorkflowBuilder() {
       stack.push(...(byKey.get(key)?.depends_on ?? []));
     }
     setError("");
-    updateDraft({ ...target, depends_on: [...target.depends_on, fromKey] });
+    pushHistory();
+    setDrafts(drafts.map((d) => (d.step_key === toKey
+      ? { ...d, depends_on: [...d.depends_on, fromKey] }
+      : d)));
+    setDirty(true);
+    setValidated(null);
     setNotice(`Node ${toKey} kini bergantung pada ${fromKey}. Simpan untuk menerapkan.`);
   }
 
   function deleteEdge(from: string, to: string) {
-    const target = drafts.find((d) => d.step_key === to);
-    if (!target) return;
-    updateDraft({ ...target, depends_on: target.depends_on.filter((dep) => dep !== from) });
+    pushHistory();
+    setDrafts(drafts.map((d) => (d.step_key === to
+      ? { ...d, depends_on: d.depends_on.filter((dep) => dep !== from) }
+      : d)));
     setSelectedEdge(null);
+    setDirty(true);
+    setValidated(null);
   }
 
-  function removeSelected() {
-    if (!selected) return;
+  function deleteSelected() {
+    const keys = selectedKeys.filter((k) => k !== "__trigger");
+    if (selectedEdge && selectedEdge.from !== "__trigger") {
+      deleteEdge(selectedEdge.from, selectedEdge.to);
+      return;
+    }
+    if (keys.length === 0) return;
+    pushHistory();
     setDrafts(
       drafts
-        .filter((d) => d.step_key !== selected.step_key)
-        .map((d) => ({ ...d, depends_on: d.depends_on.filter((dep) => dep !== selected.step_key) })),
+        .filter((d) => !keys.includes(d.step_key))
+        .map((d) => ({ ...d, depends_on: d.depends_on.filter((dep) => !keys.includes(dep)) })),
     );
-    setSelectedKey("__trigger");
+    setSelectedKeys(["__trigger"]);
+    setDirty(true);
+    setValidated(null);
+  }
+
+  function duplicateSelected() {
+    const sources = drafts.filter((d) => selectedKeys.includes(d.step_key));
+    if (sources.length === 0) return;
+    pushHistory();
+    const keyMap = new Map<string, string>();
+    const copies: StepDraft[] = [];
+    const taken = new Set(drafts.map((d) => d.step_key));
+    for (const src of sources) {
+      let key = `${src.step_key}-copy`;
+      let n = 2;
+      while (taken.has(key)) { key = `${src.step_key}-copy-${n}`; n += 1; }
+      taken.add(key);
+      keyMap.set(src.step_key, key);
+      const pos = layout.pos.get(src.step_key) ?? { x: src.pos_x, y: src.pos_y };
+      copies.push({
+        ...structuredClone(src),
+        step_key: key,
+        name: `${src.name} (salinan)`,
+        pos_x: snap(pos.x + 44),
+        pos_y: snap(pos.y + 44),
+      });
+    }
+    for (const copy of copies) {
+      copy.depends_on = copy.depends_on.map((dep) => keyMap.get(dep) ?? dep);
+      if (copy.escalate_to && keyMap.has(copy.escalate_to)) {
+        copy.escalate_to = keyMap.get(copy.escalate_to) as string;
+      }
+    }
+    setDrafts([...drafts, ...copies]);
+    setSelectedKeys(copies.map((c) => c.step_key));
     setDirty(true);
     setValidated(null);
   }
@@ -328,7 +618,8 @@ export function WorkflowBuilder() {
     const run = await api.post<WorkflowRun>(`/workflows/${saved.id}/test-run`, {
       input: { prompt: "Test run dari visual builder" },
     });
-    navigate(`/workflows/${saved.id}/runs/${run.id}`);
+    setLatestRun(run);
+    setNotice(`Test run dimulai (${run.status}). Status node tampil di canvas.`);
   });
 
   const doPublish = () => runAction("publish", async (saved) => {
@@ -352,7 +643,8 @@ export function WorkflowBuilder() {
     const run = await api.post<WorkflowRun>(`/workflows/${saved.id}/runs`, {
       input: { prompt: "Execute dari visual builder" },
     });
-    navigate(`/workflows/${saved.id}/runs/${run.id}`);
+    setLatestRun(run);
+    setNotice(`Workflow dijalankan (${run.status}). Status node tampil di canvas.`);
   });
 
   async function toggleHistory() {
@@ -368,37 +660,70 @@ export function WorkflowBuilder() {
     }
   }
 
-  const libraryGroups: {
-    title: string;
-    items: { label: string; icon: typeof Zap; kind?: string; action: () => void }[];
-  }[] = [
-    {
-      title: "Triggers",
-      items: [
-        { label: "Webhook", icon: Webhook, action: () => setSelectedKey("__trigger") },
-        { label: "Schedule", icon: CalendarClock, action: () => setSelectedKey("__trigger") },
-        { label: "GitHub", icon: Github, action: () => setSelectedKey("__trigger") },
-      ],
-    },
-    {
-      title: "Agents & MCP",
-      items: [
-        { label: "Muse Agent", icon: Bot, kind: "agent", action: () => addStep("agent") },
-        { label: "Platform Adapter", icon: Network, kind: "adapter", action: () => addStep("adapter") },
-        { label: "Social MCP", icon: Blocks, kind: "mcp", action: () => addStep("mcp") },
-      ],
-    },
-    {
-      title: "Logic & Gate",
-      items: [
-        { label: "QA Loop / Branch", icon: GitBranch, kind: "condition", action: () => addStep("condition") },
-        { label: "Human Approval", icon: ShieldCheck, kind: "approval", action: () => addStep("approval") },
-      ],
-    },
-  ];
+  async function commitName() {
+    if (editingName === null || !wf) return;
+    const name = editingName.trim();
+    setEditingName(null);
+    if (!name || name === wf.name) return;
+    const renamed: Workflow = { ...wf, name };
+    setWf(renamed);
+    setDirty(true);
+    try {
+      const saved = await saveWorkflowDrafts(renamed, drafts);
+      setWf(saved);
+      setDrafts(workflowToDrafts(saved));
+      setDirty(false);
+      setNotice("Nama workflow disimpan.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal menyimpan nama");
+    }
+  }
+
+  const libraryGroups = NODE_CATALOG.map((group) => ({
+    title: group.category,
+    items: group.items.map((item) => ({
+      label: item.label,
+      icon: item.icon,
+      kind: item.kind.startsWith("__trigger") ? undefined : item.kind,
+      action: () => {
+        if (item.kind.startsWith("__trigger")) setSelectedKeys(["__trigger"]);
+        else addStep(item.kind);
+      },
+    })),
+  }));
+
+  const pickerGroups = NODE_CATALOG
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) =>
+        `${item.label} ${item.desc}`.toLowerCase().includes(pickerQuery.trim().toLowerCase())),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement;
+    const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable;
+    if (e.key === "Escape") {
+      setPicker(null);
+      setPickerQuery("");
+      setSelectedEdge(null);
+      setHistoryOpen(false);
+      if (typing) target.blur();
+      return;
+    }
+    if (typing) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+    else if (mod && ((e.key.toLowerCase() === "z" && e.shiftKey) || e.key.toLowerCase() === "y")) { e.preventDefault(); redo(); }
+    else if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSelected(); }
+    else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelected(); }
+  };
+
+  const selectedRunStep = selected ? runStepByKey.get(selected.step_key) : undefined;
 
   return (
     <div>
+      <style>{`@keyframes muse-flow { to { stroke-dashoffset: -28; } } .muse-flow-line { stroke-dasharray: 7 7; animation: muse-flow 0.7s linear infinite; }`}</style>
       <Link to="/workflows" className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-semibold text-text-muted hover:text-brand-700">
         <ArrowLeft className="h-4 w-4" /> Kembali ke Workflows
       </Link>
@@ -411,7 +736,29 @@ export function WorkflowBuilder() {
         <div className="relative flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-start sm:justify-between lg:px-6">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-[22px] font-bold leading-[28px] tracking-[-0.3px] text-text">{wf.name}</h1>
+              {editingName !== null ? (
+                <input
+                  autoFocus
+                  data-testid="workflow-name-input"
+                  value={editingName}
+                  onChange={(e) => setEditingName(e.target.value)}
+                  onBlur={() => void commitName()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                    if (e.key === "Escape") setEditingName(null);
+                  }}
+                  className="h-9 min-w-[240px] rounded-md border border-brand-700 bg-surface px-2 text-[18px] font-bold text-text focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+                />
+              ) : (
+                <h1
+                  data-testid="workflow-name"
+                  title="Klik untuk mengubah nama workflow"
+                  onClick={() => setEditingName(wf.name)}
+                  className="cursor-text truncate rounded px-1 text-[22px] font-bold leading-[28px] tracking-[-0.3px] text-text hover:bg-brand-50"
+                >
+                  {wf.name}
+                </h1>
+              )}
               <WorkflowStatusPill workflow={wf} />
               <span className="rounded-full bg-brand-100 px-2 py-0.5 text-[11px] font-semibold text-brand-800">
                 {agentCount} Agents{drafts.some((d) => d.kind === "approval") ? " + QA Gate" : ""}
@@ -422,6 +769,13 @@ export function WorkflowBuilder() {
                 </span>
               )}
               {dirty && <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-semibold text-warning">Belum disimpan</span>}
+              {latestRun && (
+                <Link to={`/workflows/${wf.id}/runs/${latestRun.id}`}
+                  className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-text hover:bg-brand-50">
+                  {runActive && <Loader2 className="h-3 w-3 animate-spin" />}
+                  Run terakhir: {latestRun.status}
+                </Link>
+              )}
             </div>
             <p className="mt-1 truncate font-mono text-[12px] text-text-muted">
               {wf.slug} · {triggerLabel(wf)}
@@ -433,7 +787,7 @@ export function WorkflowBuilder() {
               <ChevronDown className="h-3.5 w-3.5" />
             </Button>
             {historyOpen && (
-              <div className="absolute right-0 top-12 z-20 w-72 rounded-xl border border-border bg-surface p-3 shadow-popover">
+              <div className="absolute right-0 top-12 z-30 w-72 rounded-xl border border-border bg-surface p-3 shadow-popover">
                 <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-text-muted">Riwayat Versi</p>
                 {revisions.length === 0 ? (
                   <p className="text-[12px] text-text-muted">Belum ada revisi tercatat.</p>
@@ -471,14 +825,21 @@ export function WorkflowBuilder() {
         </Card>
       )}
 
-      <div className="grid items-start gap-4 xl:grid-cols-[210px_1fr_320px]">
+      <div className="grid items-start gap-4 xl:grid-cols-[210px_1fr_330px]">
         {/* Node library */}
         <Card className="p-4">
-          <h2 className="text-[15px] font-bold text-text">Node Library</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[15px] font-bold text-text">Node Library</h2>
+            <button type="button" data-testid="open-node-picker" title="Cari dan tambah node"
+              onClick={() => setPicker({ fromKey: null })}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-brand-700 text-white hover:bg-brand-800">
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
           <p className="mt-0.5 text-[11px] leading-snug text-text-muted">
-            Seret item ke canvas atau klik untuk menambah node. Geser node
-            untuk memindah, seret port kanan node ke node lain untuk
-            menyambungkan dependensi.
+            Seret item ke canvas, klik untuk menambah, atau klik + di port
+            node. Seret latar untuk pan, roda mouse untuk zoom, Shift+seret
+            untuk memilih banyak node.
           </p>
           {libraryGroups.map((group) => (
             <div key={group.title} className="mt-4">
@@ -503,79 +864,105 @@ export function WorkflowBuilder() {
               </div>
             </div>
           ))}
+          <div className="mt-5 rounded-lg bg-surface-muted/60 p-3 text-[11px] leading-relaxed text-text-muted">
+            <p className="font-bold text-text">Pintasan</p>
+            <p>Delete hapus · Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+D duplikat · Esc batal · klik dua kali canvas tambah node</p>
+          </div>
         </Card>
 
         {/* Canvas */}
         <Card className="overflow-hidden p-0">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-text">
-              <span className="h-1.5 w-1.5 rounded-full bg-brand-700" />
+              <span className={`h-1.5 w-1.5 rounded-full ${runActive ? "animate-pulse bg-warning" : "bg-brand-700"}`} />
               {wf.name} · {drafts.length} Nodes
+              {selectedKeys.length > 1 && ` · ${selectedKeys.length} terpilih`}
             </span>
-            <span className="flex items-center gap-2 text-[11px] text-text-muted">
-              <span className="hidden lg:inline">Seret node untuk memindah · seret port kanan untuk menyambung · klik garis untuk menghapus sambungan</span>
-              <span className="rounded-full bg-surface-muted px-2 py-0.5 font-semibold">Geser horizontal →</span>
+            <span className="hidden text-[11px] text-text-muted lg:inline">
+              Pan: seret latar · Zoom: roda mouse · Multi-select: Shift+klik / Shift+seret
             </span>
           </div>
           <div
+            ref={canvasRef}
             data-testid="workflow-canvas"
+            data-zoom={view.zoom.toFixed(3)}
+            data-pan-x={Math.round(view.x)}
+            data-pan-y={Math.round(view.y)}
             onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }}
             onDrop={onCanvasDrop}
-            className="relative max-h-[640px] min-h-[440px] overflow-auto"
+            onWheel={onWheel}
+            onPointerDown={onBackgroundPointerDown}
+            onDoubleClick={(e) => {
+              if ((e.target as HTMLElement).closest("[data-node-key]")) return;
+              const p = worldPoint(e.clientX, e.clientY);
+              setPicker({ fromKey: null, at: { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 } });
+            }}
+            className="relative h-[640px] cursor-grab touch-none overflow-hidden active:cursor-grabbing"
             style={{
-              backgroundImage: "radial-gradient(circle, rgba(23,37,29,0.14) 1px, transparent 1px)",
-              backgroundSize: "22px 22px",
+              backgroundImage: "radial-gradient(circle, rgba(23,37,29,0.16) 1px, transparent 1px)",
+              backgroundSize: `${GRID * view.zoom}px ${GRID * view.zoom}px`,
+              backgroundPosition: `${view.x}px ${view.y}px`,
               backgroundColor: "#F5F8F6",
             }}
           >
             <div
-              ref={canvasRef}
-              className="relative origin-top-left"
-              style={{
-                width: layout.width,
-                height: layout.height,
-                transform: `scale(${zoom})`,
-                marginTop: Math.max(0, (440 - layout.height * zoom) / 2),
-                marginBottom: layout.height * (zoom - 1),
-                marginRight: layout.width * (zoom - 1),
-              }}
+              className="absolute left-0 top-0 origin-top-left"
+              style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}
             >
-              <svg className="absolute inset-0" width={layout.width} height={layout.height} aria-hidden="true">
+              <svg className="absolute left-0 top-0 overflow-visible" width="1" height="1" aria-hidden="true">
+                <defs>
+                  <marker id="muse-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#078443" />
+                  </marker>
+                  <marker id="muse-arrow-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#D97706" />
+                  </marker>
+                </defs>
                 {layout.edges.map((edge) => {
                   const from = layout.pos.get(edge.from);
                   const to = layout.pos.get(edge.to);
                   if (!from || !to) return null;
                   const x1 = from.x + NODE_W;
                   const y1 = from.y + NODE_H / 2;
-                  const x2 = to.x;
+                  const x2 = to.x - 6;
                   const y2 = to.y + NODE_H / 2;
-                  const mid = Math.max(24, (x2 - x1) / 2);
+                  const mid = Math.max(36, Math.abs(x2 - x1) / 2);
                   const isSelected = selectedEdge?.from === edge.from && selectedEdge?.to === edge.to;
+                  const isHover = hoverEdge?.from === edge.from && hoverEdge?.to === edge.to;
+                  const flowing = runActive && runStepByKey.get(edge.to)?.status === "running";
                   const d = `M ${x1} ${y1} C ${x1 + mid} ${y1}, ${x2 - mid} ${y2}, ${x2} ${y2}`;
                   return (
                     <g key={`${edge.from}-${edge.to}`}>
-                      <path d={d} fill="none" stroke="transparent" strokeWidth="14"
+                      <path d={d} fill="none" stroke="transparent" strokeWidth="16"
                         className="cursor-pointer" data-edge-from={edge.from} data-edge-to={edge.to}
-                        onClick={() => setSelectedEdge(isSelected ? null : edge)}>
-                        <title>{`Dependensi ${edge.from} → ${edge.to} (klik untuk memilih)`}</title>
+                        onMouseEnter={() => setHoverEdge(edge)}
+                        onMouseLeave={() => setHoverEdge(null)}
+                        onClick={(e) => { e.stopPropagation(); setSelectedEdge(isSelected ? null : edge); }}>
+                        <title>{`Dependensi ${edge.from} → ${edge.to} (klik untuk memilih, Delete untuk menghapus)`}</title>
                       </path>
                       <path
                         d={d}
-                        fill="none" stroke={isSelected ? "#D97706" : "#078443"}
-                        strokeWidth={isSelected ? 3 : 2} pointerEvents="none"
+                        fill="none"
+                        stroke={isSelected || isHover ? "#D97706" : "#078443"}
+                        strokeWidth={isSelected || isHover ? 3 : 2}
+                        markerEnd={`url(#${isSelected || isHover ? "muse-arrow-warn" : "muse-arrow"})`}
+                        className={flowing ? "muse-flow-line" : undefined}
+                        pointerEvents="none"
                       />
-                      <circle cx={x1} cy={y1} r="4" fill="#078443" pointerEvents="none" />
-                      <circle cx={x2} cy={y2} r="4" fill="#fff" stroke="#078443" strokeWidth="2" pointerEvents="none" />
                     </g>
                   );
                 })}
                 {connectFrom && (() => {
                   const from = layout.pos.get(connectFrom.from);
                   if (!from) return null;
+                  const x1 = from.x + NODE_W;
+                  const y1 = from.y + NODE_H / 2;
+                  const mid = Math.max(36, Math.abs(connectFrom.x - x1) / 2);
                   return (
-                    <line x1={from.x + NODE_W} y1={from.y + NODE_H / 2}
-                      x2={connectFrom.x} y2={connectFrom.y}
-                      stroke="#D97706" strokeWidth="2" strokeDasharray="6 4" pointerEvents="none" />
+                    <path
+                      d={`M ${x1} ${y1} C ${x1 + mid} ${y1}, ${connectFrom.x - mid} ${connectFrom.y}, ${connectFrom.x} ${connectFrom.y}`}
+                      fill="none" stroke="#D97706" strokeWidth="2" strokeDasharray="6 4" pointerEvents="none"
+                    />
                   );
                 })()}
               </svg>
@@ -587,29 +974,43 @@ export function WorkflowBuilder() {
                   <button type="button" data-testid="delete-edge"
                     aria-label={`Hapus sambungan ${selectedEdge.from} ke ${selectedEdge.to}`}
                     title="Hapus sambungan"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => deleteEdge(selectedEdge.from, selectedEdge.to)}
-                    className="absolute z-10 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-warning bg-surface text-warning shadow-card hover:bg-warning hover:text-white"
-                    style={{
-                      left: (from.x + NODE_W + to.x) / 2,
-                      top: (from.y + to.y + NODE_H) / 2,
-                    }}>
+                    className="absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-warning bg-surface text-warning shadow-card hover:bg-warning hover:text-white"
+                    style={{ left: (from.x + NODE_W + to.x) / 2, top: (from.y + to.y + NODE_H) / 2 }}>
                     <X className="h-3.5 w-3.5" />
                   </button>
                 );
               })()}
+              {marquee && (
+                <div
+                  data-testid="selection-marquee"
+                  className="pointer-events-none absolute z-10 rounded border border-brand-700 bg-brand-700/10"
+                  style={{
+                    left: Math.min(marquee.x1, marquee.x2),
+                    top: Math.min(marquee.y1, marquee.y2),
+                    width: Math.abs(marquee.x2 - marquee.x1),
+                    height: Math.abs(marquee.y2 - marquee.y1),
+                  }}
+                />
+              )}
 
               <CanvasNode
                 nodeKey="__trigger"
                 x={layout.pos.get("__trigger")?.x ?? PAD}
                 y={layout.pos.get("__trigger")?.y ?? PAD}
-                selected={selectedKey === "__trigger"}
-                onClick={() => setSelectedKey("__trigger")}
+                selected={selectedKeys.includes("__trigger")}
+                onClick={() => setSelectedKeys(["__trigger"])}
+                onAdd={() => setPicker({ fromKey: "__trigger" })}
                 icon={<Zap className="h-4 w-4" />}
-                title={wf.trigger.type === "manual" ? "Manual Trigger" : `${triggerLabel(wf)}`}
+                title={wf.trigger.type === "manual" ? "Manual Trigger" : triggerLabel(wf)}
                 subtitle={`Trigger · ${wf.status === "published" ? "aktif" : "draft"}`}
+                runStatus={latestRun ? latestRun.status : undefined}
               />
               {drafts.map((draft, i) => {
                 const pos = layout.pos.get(draft.step_key) ?? { x: PAD, y: PAD };
+                const Icon = kindIcon(draft.kind);
+                const runStep = runStepByKey.get(draft.step_key);
                 const subtitle = draft.kind === "approval"
                   ? "Human Approval · pause"
                   : draft.kind === "mcp"
@@ -625,51 +1026,143 @@ export function WorkflowBuilder() {
                     nodeKey={draft.step_key}
                     x={pos.x}
                     y={pos.y}
-                    selected={selectedKey === draft.step_key}
-                    onClick={() => { setSelectedKey(draft.step_key); setTab("params"); }}
+                    selected={selectedKeys.includes(draft.step_key)}
+                    onClick={() => setTab("params")}
                     onPointerDown={(e) => onNodePointerDown(e, draft)}
                     onPortPointerDown={(e) => onPortPointerDown(e, draft.step_key)}
+                    onAdd={() => setPicker({ fromKey: draft.step_key })}
                     onDelete={() => {
+                      pushHistory();
                       setDrafts(drafts
                         .filter((d) => d.step_key !== draft.step_key)
                         .map((d) => ({ ...d, depends_on: d.depends_on.filter((dep) => dep !== draft.step_key) })));
-                      setSelectedKey("__trigger");
+                      setSelectedKeys(["__trigger"]);
                       setDirty(true);
                       setValidated(null);
                     }}
-                    icon={draft.kind === "approval"
-                      ? <ShieldCheck className="h-4 w-4" />
-                      : draft.kind === "condition"
-                        ? <GitBranch className="h-4 w-4" />
-                        : draft.kind === "mcp"
-                          ? <Blocks className="h-4 w-4" />
-                          : draft.kind === "adapter"
-                            ? <Network className="h-4 w-4" />
-                            : <span className="text-[12px] font-bold">{draft.name.slice(0, 1).toUpperCase()}</span>}
+                    icon={<Icon className="h-4 w-4" />}
                     warning={draft.kind === "approval" || draft.kind === "condition"}
                     title={`${String(i + 1).padStart(2, "0")}. ${draft.name}`}
                     subtitle={subtitle}
+                    runStatus={runStep?.status}
+                    runDurationMs={runStep?.duration_ms}
+                    branchResult={draft.kind === "condition" ? runStep?.branch_result : undefined}
                   />
                 );
               })}
             </div>
+
+            {drafts.length === 0 && (
+              <div className="absolute inset-0 flex items-center justify-center p-6" data-testid="canvas-empty-state">
+                <div className="max-w-sm rounded-2xl border border-dashed border-brand-700/40 bg-surface/95 p-6 text-center shadow-card">
+                  <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-brand-100 text-brand-800">
+                    <Zap className="h-6 w-6" />
+                  </span>
+                  <h3 className="mt-3 text-[16px] font-bold text-text">Mulai workflow-mu</h3>
+                  <p className="mt-1 text-[13px] leading-relaxed text-text-muted">
+                    Trigger sudah siap di canvas. Tambahkan node pertama —
+                    agent, MCP tool, atau approval — lalu sambungkan alurnya
+                    seperti di n8n.
+                  </p>
+                  <Button className="mt-4 h-10" onClick={() => setPicker({ fromKey: "__trigger" })}>
+                    <Plus className="h-4 w-4" /> Tambah Node Pertama
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Minimap */}
+            <Minimap
+              layout={layout}
+              drafts={drafts}
+              selectedKeys={selectedKeys}
+              view={view}
+              canvasRef={canvasRef}
+              onPan={(x, y) => setView((v) => ({ ...v, x, y }))}
+            />
+
+            {/* Node picker */}
+            {picker && (
+              <div className="absolute inset-0 z-30 flex items-start justify-center bg-text/20 p-6" data-testid="node-picker"
+                onPointerDown={(e) => { if (e.target === e.currentTarget) setPicker(null); }}>
+                <div className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-surface shadow-popover">
+                  <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+                    <Search className="h-4 w-4 shrink-0 text-text-muted" />
+                    <input
+                      autoFocus
+                      data-testid="node-picker-search"
+                      value={pickerQuery}
+                      onChange={(e) => setPickerQuery(e.target.value)}
+                      placeholder="Cari node… (agent, webhook, approval)"
+                      className="h-8 w-full bg-transparent text-[14px] text-text focus:outline-none"
+                    />
+                    <button type="button" aria-label="Tutup node picker" onClick={() => setPicker(null)}
+                      className="cursor-pointer rounded-full p-1 text-text-muted hover:bg-surface-muted hover:text-text">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="max-h-[380px] overflow-y-auto p-2">
+                    {pickerGroups.length === 0 && (
+                      <p className="px-3 py-6 text-center text-[13px] text-text-muted">
+                        Tidak ada node cocok dengan "{pickerQuery}".
+                      </p>
+                    )}
+                    {pickerGroups.map((group) => (
+                      <div key={group.category} className="mb-1">
+                        <p className="px-3 pb-1 pt-2 text-[11px] font-bold uppercase tracking-wide text-text-muted">{group.category}</p>
+                        {group.items.map((item) => (
+                          <button key={item.kind} type="button" data-picker-kind={item.kind}
+                            onClick={() => pickNode(item.kind)}
+                            className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-brand-50">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-100 text-brand-800">
+                              <item.icon className="h-4 w-4" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block text-[13px] font-semibold text-text">{item.label}</span>
+                              <span className="block truncate text-[11px] text-text-muted">{item.desc}</span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 border-t border-border px-4 py-3">
             <div className="flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1">
-              <button type="button" aria-label="Perkecil canvas" onClick={() => setZoom(Math.max(0.5, +(zoom - 0.1).toFixed(2)))}
+              <button type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={undoStack.length === 0} onClick={undo}
+                className="cursor-pointer rounded-full p-1.5 text-text-muted hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-35">
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={redoStack.length === 0} onClick={redo}
+                className="cursor-pointer rounded-full p-1.5 text-text-muted hover:bg-surface-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-35">
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+              <span className="mx-1 h-4 w-px bg-border" />
+              <button type="button" aria-label="Perkecil canvas" onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.25, +(v.zoom - 0.1).toFixed(2)) }))}
                 className="cursor-pointer rounded-full p-1 text-text-muted hover:bg-surface-muted hover:text-text">
                 <Minus className="h-3.5 w-3.5" />
               </button>
-              <span className="w-12 text-center text-[12px] font-semibold text-text">{Math.round(zoom * 100)}%</span>
-              <button type="button" aria-label="Perbesar canvas" onClick={() => setZoom(Math.min(1.5, +(zoom + 0.1).toFixed(2)))}
+              <span className="w-12 text-center text-[12px] font-semibold text-text">{Math.round(view.zoom * 100)}%</span>
+              <button type="button" aria-label="Perbesar canvas" onClick={() => setView((v) => ({ ...v, zoom: Math.min(2, +(v.zoom + 0.1).toFixed(2)) }))}
                 className="cursor-pointer rounded-full p-1 text-text-muted hover:bg-surface-muted hover:text-text">
                 <Plus className="h-3.5 w-3.5" />
               </button>
-              <button type="button" onClick={() => setZoom(1)}
+              <button type="button" onClick={() => setView((v) => ({ ...v, zoom: 1 }))}
                 className="cursor-pointer rounded-full px-2 py-1 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text">
                 Reset 100%
               </button>
+              <button type="button" aria-label="Fit view" title="Fit view" data-testid="fit-view" onClick={fitView}
+                className="cursor-pointer rounded-full p-1.5 text-text-muted hover:bg-surface-muted hover:text-text">
+                <Maximize className="h-3.5 w-3.5" />
+              </button>
             </div>
+            <button type="button" onClick={() => setPicker({ fromKey: selectedKey })}
+              className="flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-brand-700/50 hover:bg-brand-50">
+              <Plus className="h-3.5 w-3.5" /> Tambah Node
+            </button>
             <Button loading={busy === "execute"} onClick={() => void doExecute()} className="h-10 text-[13px]">
               <Play className="h-3.5 w-3.5" /> Execute Workflow
             </Button>
@@ -679,7 +1172,23 @@ export function WorkflowBuilder() {
         {/* Inspector */}
         <Card className="p-4">
           <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Node Inspector</p>
-          {selectedKey === "__trigger" || !selected ? (
+          {selectedKeys.length > 1 ? (
+            <div className="mt-2">
+              <h2 className="text-[16px] font-bold text-text">{selectedKeys.length} node terpilih</h2>
+              <p className="mt-1 text-[12px] leading-relaxed text-text-muted">
+                Seret salah satu node untuk memindahkan semuanya bersama.
+                Ctrl+D menduplikat, Delete menghapus.
+              </p>
+              <div className="mt-3 flex gap-2">
+                <Button variant="secondary" className="h-9 text-[12px]" onClick={duplicateSelected}>
+                  <Copy className="h-3.5 w-3.5" /> Duplikat
+                </Button>
+                <Button variant="secondary" className="h-9 text-[12px]" onClick={deleteSelected}>
+                  <Trash2 className="h-3.5 w-3.5" /> Hapus
+                </Button>
+              </div>
+            </div>
+          ) : selectedKey === "__trigger" || !selected ? (
             <>
               <h2 className="mb-3 mt-1 text-[16px] font-bold text-text">Start Trigger</h2>
               <TriggerEditor
@@ -689,6 +1198,14 @@ export function WorkflowBuilder() {
                   setNotice("Trigger workflow disimpan.");
                 }}
               />
+              {latestRun && (
+                <div className="mt-4 rounded-lg bg-surface-muted/60 p-3" data-testid="trigger-data-panel">
+                  <p className="text-[12px] font-semibold text-text">Input run terakhir</p>
+                  <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-text-muted">
+                    {JSON.stringify(latestRun.input ?? {}, null, 2)}
+                  </pre>
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -698,13 +1215,15 @@ export function WorkflowBuilder() {
                   {selected.step_key}
                 </span>
               </div>
-              <div className="mb-4 grid grid-cols-3 rounded-full bg-surface-muted p-1" role="tablist" aria-label="Tab inspector">
+              <div className="mb-4 grid grid-cols-4 rounded-full bg-surface-muted p-1" role="tablist" aria-label="Tab inspector">
                 {([
                   ["params", "Params"],
                   ["datamap", "Data Map"],
+                  ["data", "Data"],
                   ["error", "Error"],
                 ] as [InspectorTab, string][]).map(([value, label]) => (
                   <button key={value} type="button" role="tab" aria-selected={tab === value}
+                    data-inspector-tab={value}
                     onClick={() => setTab(value)}
                     className={`cursor-pointer rounded-full py-1.5 text-[12px] font-semibold transition-colors ${tab === value ? "bg-surface text-text shadow-card" : "text-text-muted hover:text-text"}`}>
                     {label}
@@ -787,9 +1306,74 @@ export function WorkflowBuilder() {
                       placeholder="mis. research_brief.json"
                       className="h-10 w-full rounded-md border border-border bg-surface px-3 font-mono text-[13px] text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
                     <p className="mt-1 text-[11px] text-text-muted">
-                      Nama artefak output node; hasil teks/JSON step tampil di execution detail.
+                      Nama artefak output node; hasil teks/JSON step tampil di tab Data dan execution detail.
                     </p>
                   </div>
+                </div>
+              )}
+
+              {tab === "data" && (
+                <div className="space-y-3" data-testid="node-data-panel">
+                  {!latestRun || !selectedRunStep ? (
+                    <p className="rounded-lg bg-surface-muted/60 p-3 text-[12px] leading-relaxed text-text-muted">
+                      Belum ada data eksekusi untuk node ini. Jalankan Test Run
+                      atau Execute, lalu klik node untuk melihat input/output
+                      run nyata terakhir di sini.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${selectedRunStep.status === "succeeded" ? "bg-brand-100 text-brand-800" : selectedRunStep.status === "failed" ? "bg-danger/10 text-danger" : "bg-warning/15 text-warning"}`}>
+                          {selectedRunStep.status === "running" && <Loader2 className="h-3 w-3 animate-spin" />}
+                          {selectedRunStep.status}
+                        </span>
+                        <span className="rounded-full bg-surface-muted px-2 py-0.5 font-semibold text-text">
+                          {fmtStepDuration(selectedRunStep.duration_ms)}
+                        </span>
+                        {selectedRunStep.tokens !== undefined && (
+                          <span className="rounded-full bg-surface-muted px-2 py-0.5 font-semibold text-text">
+                            {selectedRunStep.tokens} token
+                          </span>
+                        )}
+                        <Link to={`/workflows/${wf.id}/runs/${latestRun.id}`}
+                          className="font-semibold text-brand-700 hover:underline">
+                          Buka execution detail
+                        </Link>
+                      </div>
+                      <div>
+                        <p className="mb-1 text-[12px] font-semibold text-text-muted">Input</p>
+                        <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface-muted/60 p-3 font-mono text-[11px] leading-relaxed text-text">
+                          {JSON.stringify({
+                            run_input: latestRun.input ?? {},
+                            prompt_template: selectedRunStep.prompt_template,
+                            depends_on: selectedRunStep.depends_on,
+                            upstream_results: Object.fromEntries(
+                              selectedRunStep.depends_on.map((dep) => [
+                                dep,
+                                runStepByKey.get(dep)?.result_summary ?? null,
+                              ]),
+                            ),
+                          }, null, 2)}
+                        </pre>
+                      </div>
+                      <div>
+                        <p className="mb-1 text-[12px] font-semibold text-text-muted">Output</p>
+                        <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface-muted/60 p-3 font-mono text-[11px] leading-relaxed text-text">
+                          {JSON.stringify({
+                            status: selectedRunStep.status,
+                            result: selectedRunStep.result_summary ?? null,
+                            error_code: selectedRunStep.error_code ?? null,
+                            branch_result: selectedRunStep.branch_result ?? null,
+                            attempt: selectedRunStep.attempt,
+                            tool_calls: (selectedRunStep.tool_calls ?? []).map((tc) => ({
+                              tool: tc.tool_name, status: tc.status,
+                              duration_ms: tc.duration_ms ?? null,
+                            })),
+                          }, null, 2)}
+                        </pre>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -855,10 +1439,16 @@ export function WorkflowBuilder() {
                 })}>
                 Simpan Konfigurasi Node
               </Button>
-              <button type="button" onClick={removeSelected}
-                className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-2 text-[12px] font-semibold text-danger hover:bg-danger/5">
-                <Trash2 className="h-3.5 w-3.5" /> Hapus Node Ini
-              </button>
+              <div className="mt-2 flex gap-2">
+                <button type="button" onClick={duplicateSelected}
+                  className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-2 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text">
+                  <Copy className="h-3.5 w-3.5" /> Duplikat Node
+                </button>
+                <button type="button" onClick={deleteSelected}
+                  className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-2 text-[12px] font-semibold text-danger hover:bg-danger/5">
+                  <Trash2 className="h-3.5 w-3.5" /> Hapus Node Ini
+                </button>
+              </div>
             </>
           )}
         </Card>
@@ -867,9 +1457,39 @@ export function WorkflowBuilder() {
   );
 }
 
+function RunStatusBadge({ status, durationMs }: { status?: string; durationMs?: number }) {
+  if (!status) return null;
+  if (status === "succeeded") {
+    return (
+      <span data-node-run-status="succeeded" className="absolute -top-2.5 right-3 inline-flex items-center gap-1 rounded-full bg-brand-700 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-card">
+        <Check className="h-3 w-3" /> {fmtStepDuration(durationMs)}
+      </span>
+    );
+  }
+  if (status === "failed" || status === "cancelled") {
+    return (
+      <span data-node-run-status={status} className="absolute -top-2.5 right-3 inline-flex items-center gap-1 rounded-full bg-danger px-1.5 py-0.5 text-[10px] font-bold text-white shadow-card">
+        <XCircle className="h-3 w-3" /> {status}
+      </span>
+    );
+  }
+  if (status === "running" || status === "queued") {
+    return (
+      <span data-node-run-status={status} className="absolute -top-2.5 right-3 inline-flex items-center gap-1 rounded-full bg-warning px-1.5 py-0.5 text-[10px] font-bold text-white shadow-card">
+        <Loader2 className="h-3 w-3 animate-spin" /> {status}
+      </span>
+    );
+  }
+  return (
+    <span data-node-run-status={status} className="absolute -top-2.5 right-3 inline-flex items-center gap-1 rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] font-bold text-text-muted shadow-card">
+      {status}
+    </span>
+  );
+}
+
 function CanvasNode({
-  nodeKey, x, y, selected, onClick, onPointerDown, onPortPointerDown, onDelete,
-  icon, title, subtitle, warning,
+  nodeKey, x, y, selected, onClick, onPointerDown, onPortPointerDown, onAdd, onDelete,
+  icon, title, subtitle, warning, runStatus, runDurationMs, branchResult,
 }: {
   nodeKey: string;
   x: number;
@@ -878,12 +1498,17 @@ function CanvasNode({
   onClick: () => void;
   onPointerDown?: (e: React.PointerEvent) => void;
   onPortPointerDown?: (e: React.PointerEvent) => void;
+  onAdd?: () => void;
   onDelete?: () => void;
   icon: React.ReactNode;
   title: string;
   subtitle: string;
   warning?: boolean;
+  runStatus?: string;
+  runDurationMs?: number;
+  branchResult?: boolean;
 }) {
+  const isTrigger = nodeKey === "__trigger";
   return (
     <div
       role="button"
@@ -892,33 +1517,135 @@ function CanvasNode({
       data-testid={`canvas-node-${nodeKey}`}
       onClick={onClick}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onClick(); }}
-      onPointerDown={onPointerDown}
-      className={`absolute flex cursor-grab touch-none select-none items-center gap-2.5 rounded-xl border bg-surface px-3.5 text-left shadow-card transition-colors active:cursor-grabbing ${selected ? "border-brand-700 bg-brand-50 ring-2 ring-brand-700/25" : "border-border hover:border-brand-700/50"}`}
+      onPointerDown={onPointerDown ?? ((e) => e.stopPropagation())}
+      className={`group absolute flex cursor-grab touch-none select-none items-center gap-2.5 rounded-xl border bg-surface px-3.5 text-left shadow-card transition-shadow active:cursor-grabbing ${
+        selected
+          ? "border-brand-700 bg-brand-50 ring-2 ring-brand-700/30"
+          : "border-border hover:border-brand-700/50 hover:shadow-popover"
+      } ${runStatus === "running" ? "ring-2 ring-warning/50" : ""}`}
       style={{ left: x, top: y, width: NODE_W, height: NODE_H }}
     >
-      <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${warning ? "bg-warning/15 text-warning" : "bg-brand-100 text-brand-800"}`}>
+      <RunStatusBadge status={runStatus} durationMs={runDurationMs} />
+      {!isTrigger && (
+        <span
+          data-node-input-port
+          title="Port input"
+          className="absolute -left-[9px] top-1/2 h-[18px] w-[18px] -translate-y-1/2 rounded-full border-2 border-brand-700 bg-surface"
+        />
+      )}
+      <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${warning ? "bg-warning/15 text-warning" : "bg-brand-100 text-brand-800"}`}>
         {icon}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] font-semibold text-text">{title}</span>
         <span className="block truncate text-[11px] text-text-muted">{subtitle}</span>
+        {branchResult !== undefined && (
+          <span data-branch-result={String(branchResult)}
+            className={`mt-0.5 inline-flex rounded-full px-1.5 py-px text-[10px] font-bold ${branchResult ? "bg-brand-100 text-brand-800" : "bg-warning/15 text-warning"}`}>
+            cabang: {branchResult ? "benar ✓" : "salah ✗"}
+          </span>
+        )}
       </span>
-      {selected && onDelete && (
-        <button type="button" data-node-delete aria-label={`Hapus node ${title}`} title="Hapus node"
+      {selected && onDelete && !isTrigger && (
+        <button type="button" data-node-delete aria-label={`Hapus node ${title}`} title="Hapus node (Delete)"
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); onDelete(); }}
-          className="absolute -right-2 -top-2 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-danger/40 bg-surface text-danger shadow-card hover:bg-danger hover:text-white">
+          className="absolute -right-2 -top-2 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-danger/40 bg-surface text-danger shadow-card hover:bg-danger hover:text-white">
           <X className="h-3 w-3" />
         </button>
       )}
-      {onPortPointerDown && (
-        <span
-          data-node-port
-          data-testid={`node-port-${nodeKey}`}
-          title="Seret ke node lain untuk menyambungkan dependensi"
-          onPointerDown={onPortPointerDown}
-          className="absolute -right-[7px] top-1/2 h-3.5 w-3.5 -translate-y-1/2 cursor-crosshair rounded-full border-2 border-brand-700 bg-surface hover:bg-brand-700"
-        />
+      <span
+        data-node-port
+        data-testid={`node-port-${nodeKey}`}
+        title="Seret ke node lain untuk menyambungkan dependensi"
+        onPointerDown={onPortPointerDown ?? ((e) => e.stopPropagation())}
+        className="absolute -right-[9px] top-1/2 h-[18px] w-[18px] -translate-y-1/2 cursor-crosshair rounded-full border-2 border-brand-700 bg-surface transition-colors hover:bg-brand-700"
+      />
+      {onAdd && (
+        <button type="button" data-node-add data-testid={`node-add-${nodeKey}`}
+          aria-label="Tambah node tersambung"
+          title="Tambah node tersambung"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onAdd(); }}
+          className={`absolute -right-9 top-1/2 z-10 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-brand-700/50 bg-surface text-brand-700 shadow-card transition-opacity hover:bg-brand-700 hover:text-white ${selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}>
+          <Plus className="h-3.5 w-3.5" />
+        </button>
       )}
+    </div>
+  );
+}
+
+function Minimap({
+  layout, drafts, selectedKeys, view, canvasRef, onPan,
+}: {
+  layout: { pos: Map<string, { x: number; y: number }>; bounds: { minX: number; minY: number; maxX: number; maxY: number } };
+  drafts: StepDraft[];
+  selectedKeys: string[];
+  view: Viewport;
+  canvasRef: React.RefObject<HTMLDivElement | null>;
+  onPan: (x: number, y: number) => void;
+}) {
+  const W = 168;
+  const H = 104;
+  const { bounds } = layout;
+  const worldW = Math.max(1, bounds.maxX - bounds.minX);
+  const worldH = Math.max(1, bounds.maxY - bounds.minY);
+  const scale = Math.min(W / worldW, H / worldH);
+  const toMini = (x: number, y: number) => ({
+    x: (x - bounds.minX) * scale + (W - worldW * scale) / 2,
+    y: (y - bounds.minY) * scale + (H - worldH * scale) / 2,
+  });
+  const canvasW = canvasRef.current?.clientWidth ?? 800;
+  const canvasH = canvasRef.current?.clientHeight ?? 640;
+  const vpTopLeft = toMini(-view.x / view.zoom, -view.y / view.zoom);
+  const vpW = (canvasW / view.zoom) * scale;
+  const vpH = (canvasH / view.zoom) * scale;
+
+  function jump(e: React.PointerEvent) {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const move = (clientX: number, clientY: number) => {
+      const mx = clientX - rect.left;
+      const my = clientY - rect.top;
+      const worldX = (mx - (W - worldW * scale) / 2) / scale + bounds.minX;
+      const worldY = (my - (H - worldH * scale) / 2) / scale + bounds.minY;
+      onPan(canvasW / 2 - worldX * view.zoom, canvasH / 2 - worldY * view.zoom);
+    };
+    move(e.clientX, e.clientY);
+    const onMove = (ev: PointerEvent) => move(ev.clientX, ev.clientY);
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  return (
+    <div
+      data-testid="canvas-minimap"
+      onPointerDown={jump}
+      className="absolute bottom-3 right-3 z-20 cursor-pointer overflow-hidden rounded-lg border border-border bg-surface/90 shadow-card backdrop-blur"
+      style={{ width: W, height: H }}
+      title="Minimap — klik/seret untuk berpindah"
+    >
+      <svg width={W} height={H} aria-hidden="true">
+        {[...layout.pos.entries()].map(([key, p]) => {
+          const m = toMini(p.x, p.y);
+          const isTrigger = key === "__trigger";
+          return (
+            <rect key={key} x={m.x} y={m.y}
+              width={Math.max(6, NODE_W * scale)} height={Math.max(4, NODE_H * scale)}
+              rx="2"
+              fill={selectedKeys.includes(key) ? "#078443" : isTrigger ? "#D97706" : "#C8D5CD"}
+              opacity={selectedKeys.includes(key) ? 0.95 : 0.8}
+            />
+          );
+        })}
+        <rect x={vpTopLeft.x} y={vpTopLeft.y} width={vpW} height={vpH}
+          fill="rgba(7,132,67,0.08)" stroke="#078443" strokeWidth="1.5" rx="3" />
+      </svg>
+      <span className="sr-only">{drafts.length} node di minimap</span>
     </div>
   );
 }
