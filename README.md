@@ -21,7 +21,7 @@ Multi-Agent Management & Orchestration Platform — control plane untuk mengelol
 
 ## Yang belum tersedia
 
-- Gateway, knowledge base, dan settings masih placeholder `ComingSoon` (`/gateway`, `/knowledge`, `/settings`).
+- Gateway (`/gateway`), knowledge base (`/knowledge`, pencarian full-text PostgreSQL — bukan embedding semantik), dan settings (`/settings`, semua kontrol tersimpan dan ditegakkan engine) sudah terimplementasi mengikuti desain Stitch 04/08/08b/10; tidak ada lagi halaman placeholder.
 - Logout, reset password, OAuth, RBAC per endpoint, MFA, pengiriman Web Push (butuh kunci VAPID), dan deployment produksi lengkap belum dikerjakan (M7). Token usage: protokol gateway Muse yang teramati tidak mengirim hitungan token, jadi kartu Total Tokens hanya terisi bila provider benar-benar melaporkannya (field token eksplisit di payload stream ditangkap dan disimpan ke `task_runs.usage`); tidak ada angka karangan.
 
 ## Stack

@@ -47,7 +47,7 @@ Audit 17 Desember 2026 mencatat progres sekitar **64%** (96,5/150) sebelum M6. S
 | M6 Workflow & operations | **Selesai pada dasarnya**: workflow engine (step berurutan + DAG `depends_on`, publish, run/cancel/retry, riwayat per step), analytics dari data nyata, notifikasi in-app dari event nyata + fondasi Web Push (pengiriman menunggu VAPID), backup terenkripsi + restore merge, retensi notifikasi. Settings/knowledge base tetap belum (di luar exit M6). |
 | M7 Hardening | **Belum**: RBAC/MFA, rate limit endpoint, security/load test, backup drill, deployment produksi lengkap, accessibility/visual regression menyeluruh. |
 
-Route placeholder `ComingSoon` yang masih ada: `/gateway`, `/knowledge`, dan `/settings`.
+Tidak ada lagi route placeholder: `/gateway`, `/knowledge` (+ `/knowledge/:id`), dan `/settings` terimplementasi penuh (18 Des 2026, Stitch 04/08/08b/10).
 Route nyata baru M6: `/workflows`, `/workflows/:id`, `/analytics`, `/notifications`, `/backup`. Route workflow Stitch (18 Des 2026): `/workflows/:id/builder`, `/workflows/:id/runs/:runId`.
 
 ## 3. Stack dan arsitektur
@@ -105,7 +105,7 @@ apps/web/
                     RoomsNew, RoomDetail, Mcp, McpDetail, McpServerForm,
                     Skills, Tasks, Approvals, Audit, Workflows, WorkflowDetail,
                     Analytics, Notifications, Backup,
-                    Login, Register, StaticPages, ComingSoon
+                    Login, Register, StaticPages, Gateway, Knowledge, KnowledgeDetail, Settings
   src/components/   AppShell, AuthLayout, BrandLogo, ui.tsx
   src/lib/          api.ts, auth.ts, session.tsx, ws.ts
   e2e/              auth, accounts, m1, mcp, rooms, ops-pages, m6 + fixture fake MCP
@@ -141,10 +141,10 @@ muse-creative-lab-technical-docs/
 | MCP | **TERIMPLEMENTASI untuk streamable_http/http** | Backend dan UI list/form/detail terhubung. `sse`/`stdio`, resources/prompts discovery, dan event WS MCP belum tersedia/terbukti. |
 | Vault | **SEBAGIAN** | Envelope vault internal selesai; permukaan mandiri `/vault/secrets` tidak ada. |
 | Audit | **SEBAGIAN** | Penulisan audit dan `GET /activity` ada; halaman `/audit`, filter/ekspor/retensi belum ada. |
-| Gateway UI | **STUB** | `/gateway` masih `ComingSoon`; jalur gateway internal Muse bukan modul UI ini. |
+| Gateway UI | **TERIMPLEMENTASI** | `/gateway` (Stitch 04): kartu metrik nyata (latensi/error rate `—` bila belum terukur), diagram arsitektur dengan angka komponen nyata, tab Agent Registry/Sessions/MCP Connections, panel policy gateway yang ditegakkan (deny-by-default, approval destruktif, egress) menggantikan routing rules pajangan. Agregat `GET /gateway/overview`. |
 | Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, fan-out paralel di atas task/run, cancel, retry dari step gagal, trigger schedule/webhook/GitHub (HMAC-SHA256, secret di vault, filter event), node MCP/adapter/condition (branch + QA loop maks iterasi), properti step timeout/max-retry/backoff terjadwal/on-error stop-continue-eskalasi/artifact, approval gate (termasuk tool MCP high/critical), template pipeline konten, metrik execution nyata. UI Stitch 07/07b/07c: list + panel builder, execution detail, canvas visual kelas n8n (pan, zoom ke kursor, grid titik, minimap, fit-view, snap-to-grid, multi-select/marquee, duplikat, undo/redo, node picker berpencarian, tombol + di port, status run + durasi di node, badge cabang, animasi aliran saat run, panel data input/output run nyata, rename inline, pintasan keyboard, empty state, sticky notes berwarna tersimpan per workflow + ikut undo/redo, pin data node (run terakhir/JSON manual, engine mensubstitusi tanpa eksekusi dan mencatat data_source=pinned di run), partial execution dari node tengah (upstream data pin/hasil run terakhir dengan data_source=reused, penolakan jelas bila data upstream belum ada), expression editor autocomplete + pratinjau data nyata + validasi sintaks untuk prompt/kondisi/mapping) tanpa label "Segera". |
 | Analytics | **TERIMPLEMENTASI** | `GET /analytics/summary?days=` agregat live (akun/kuota, agent, run + seri harian, workflow, MCP, approvals) + halaman `/analytics` (kartu, grafik SVG, tabel). |
-| Knowledge/settings | **STUB** | Route masih `ComingSoon`; backend modul khusus belum ada. |
+| Knowledge/settings | **TERIMPLEMENTASI** | Knowledge (Stitch 08/08b): sumber dokumen/playbook/SOP/dataset (teks/markdown/file teks), chunking + indeks full-text PostgreSQL (label jujur, bukan embedding), assigned agents, inspector test query berskor relevansi, detail chunk/query hits/re-index, arsip/hapus, dan retrieval chunk ke run agent/workflow yang ditugaskan. Settings (Stitch 10): tab Umum/Akun Muse/Gateway/MCP/Keamanan; nama workspace, zona waktu (menjadwal ulang trigger harian workflow), strategi multi akun manual/prioritas kuota, approval MCP destruktif, alert kuota ber-notifikasi, retensi notifikasi, status VAPID, profil + ganti password, revoke all sessions (token_version + putuskan akun Muse); token masking terkunci sebagai perilaku sistem; bahasa preferensi tersimpan. |
 | Notifications | **TERIMPLEMENTASI (in-app)** | Tabel + API + halaman + badge unread; event approval/run/workflow/akun/backup; dedupe per user; retensi purge notifikasi terbaca. Web Push: subscription tersimpan, pengiriman belum aktif tanpa kunci VAPID. |
 | Backup/restore | **TERIMPLEMENTASI** | Ekspor AES-256-GCM + Argon2id dari password; impor merge-upsert natural key, tidak pernah menghapus; secret vault tidak diekspor (akun/MCP dipulihkan tanpa kredensial); riwayat + halaman `/backup`. |
 | RBAC/MFA/rate limit | **BELUM ADA** | Direncanakan pada hardening M7. |
@@ -316,7 +316,7 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 - Ikuti layering domain → ports → application → adapters → transport/http.
 - Repository menerima workspace; mutasi sensitif menulis audit; secret hanya melalui vault.
 - Provider baru wajib melalui adapter boundary dengan Capabilities jujur.
-- Halaman nyata harus memanggil API nyata melalui `lib/api.ts`; modul belum tersedia memakai `ComingSoon`, bukan kontrol mati.
+- Halaman nyata harus memanggil API nyata melalui `lib/api.ts`; tidak ada halaman placeholder — kontrol yang tampil harus berfungsi nyata atau tidak ditampilkan.
 - Migrasi baru memakai nomor berikutnya setelah 0027 dan harus diverifikasi pada database kosong.
 - Setiap milestone selesai wajib mempunyai test sesuai risiko, tanpa secret di log, dan dokumentasi status diperbarui.
 - Urutan pekerjaan berikutnya yang masuk akal: M7 hardening (RBAC, rate limit, security/load test, backup drill), settings/knowledge, dan pengiriman Web Push bila VAPID disediakan.
