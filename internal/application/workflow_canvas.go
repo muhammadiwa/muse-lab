@@ -217,7 +217,8 @@ func (u *OpsUseCase) StartWorkflowPartialRun(ctx context.Context, workspaceID, u
 			Message: fmt.Sprintf("Node %q tidak ada di workflow ini; partial execution dibatalkan.", fromStepKey),
 		}
 	}
-	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{
+	run, _, err := u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{
 		source: "partial", partialFrom: fromStepKey,
 	})
+	return run, err
 }

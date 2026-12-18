@@ -355,9 +355,12 @@ func (u *OpsUseCase) ListWorkflows(ctx context.Context, workspaceID uuid.UUID, s
 	return u.store.ListWorkflowsPaged(ctx, workspaceID, status, page)
 }
 
-// UpdateWorkflow replaces metadata and steps. Editing a published workflow
-// is allowed; runs already started keep their step snapshot. Each save
-// bumps the version and snapshots a revision for builder history.
+// UpdateWorkflow replaces metadata and steps (the draft). Editing a
+// published workflow does NOT change the live definition: trigger and
+// manual runs keep executing the published snapshot until the operator
+// publishes again (HasUnpublishedChanges). Runs already started keep
+// their own step snapshot. Each save bumps the version and snapshots a
+// revision for builder history.
 func (u *OpsUseCase) UpdateWorkflow(ctx context.Context, workflowID uuid.UUID, in WorkflowInput) (*domain.Workflow, error) {
 	existing, err := u.store.GetWorkflow(ctx, in.WorkspaceID, workflowID)
 	if err != nil {
@@ -444,7 +447,12 @@ func (u *OpsUseCase) SetWorkflowStatus(ctx context.Context, workspaceID, userID,
 	default:
 		return nil, domain.ErrInvalidInput
 	}
-	if err := u.store.SetWorkflowStatus(ctx, workspaceID, id, status); err != nil {
+	if status == domain.WorkflowPublished {
+		// (Re-)publish: snapshot the current draft as the live definition.
+		if err := u.store.PublishWorkflow(ctx, w); err != nil {
+			return nil, err
+		}
+	} else if err := u.store.SetWorkflowStatus(ctx, workspaceID, id, status); err != nil {
 		return nil, err
 	}
 	action := map[domain.WorkflowStatus]string{
@@ -782,25 +790,33 @@ func (u *OpsUseCase) SetWorkflowTrigger(ctx context.Context, workspaceID, userID
 // Only a published workflow with a webhook trigger and a matching secret
 // runs; every other case is indistinguishable ErrNotFound/ErrConflict.
 func (u *OpsUseCase) FireWorkflowWebhook(ctx context.Context, workflowID uuid.UUID, secret string, input map[string]any) (*domain.WorkflowRun, error) {
+	run, _, err := u.FireWorkflowWebhookIdempotent(ctx, workflowID, secret, input, "")
+	return run, err
+}
+
+// FireWorkflowWebhookIdempotent is FireWorkflowWebhook with a delivery
+// idempotency key: a redelivery with the same key returns the original
+// run (deduped=true) instead of starting a second one.
+func (u *OpsUseCase) FireWorkflowWebhookIdempotent(ctx context.Context, workflowID uuid.UUID, secret string, input map[string]any, deliveryKey string) (*domain.WorkflowRun, bool, error) {
 	w, err := u.store.GetWorkflowByID(ctx, workflowID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if w.TriggerType != domain.WorkflowTriggerWebhook || w.WebhookSecretHash == nil || secret == "" {
-		return nil, domain.ErrNotFound
+		return nil, false, domain.ErrNotFound
 	}
 	got := hashWebhookSecret(secret)
 	if subtle.ConstantTimeCompare([]byte(got), []byte(*w.WebhookSecretHash)) != 1 {
-		return nil, domain.ErrNotFound
+		return nil, false, domain.ErrNotFound
 	}
 	if w.Status != domain.WorkflowPublished {
-		return nil, domain.ErrConflict
+		return nil, false, domain.ErrConflict
 	}
 	userID := uuid.Nil
 	if w.CreatedBy != nil {
 		userID = *w.CreatedBy
 	}
-	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "webhook", requirePublished: true})
+	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "webhook", requirePublished: true, idempotencyKey: deliveryKey})
 }
 
 // FireGitHubWebhook verifies a GitHub delivery (HMAC-SHA256 signature
@@ -810,36 +826,45 @@ func (u *OpsUseCase) FireWorkflowWebhook(ctx context.Context, workflowID uuid.UU
 // (acknowledge without running). Bad signature/unknown workflow is
 // ErrNotFound; an unpublished workflow is ErrConflict.
 func (u *OpsUseCase) FireGitHubWebhook(ctx context.Context, workflowID uuid.UUID, event, signatureHeader string, body []byte, payload map[string]any) (*domain.WorkflowRun, bool, error) {
+	run, matched, _, err := u.FireGitHubWebhookIdempotent(ctx, workflowID, event, signatureHeader, body, payload, "")
+	return run, matched, err
+}
+
+// FireGitHubWebhookIdempotent additionally dedupes on the GitHub
+// delivery id (X-GitHub-Delivery): GitHub redeliveries of the same
+// delivery return the original run instead of starting a second one.
+// Returns (run, matched, deduped, error).
+func (u *OpsUseCase) FireGitHubWebhookIdempotent(ctx context.Context, workflowID uuid.UUID, event, signatureHeader string, body []byte, payload map[string]any, deliveryID string) (*domain.WorkflowRun, bool, bool, error) {
 	w, err := u.store.GetWorkflowByID(ctx, workflowID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if w.TriggerType != domain.WorkflowTriggerGitHub || w.GitHubSecretRefID == nil {
-		return nil, false, domain.ErrNotFound
+		return nil, false, false, domain.ErrNotFound
 	}
 	if u.vault == nil || u.secrets == nil {
-		return nil, false, domain.ErrConflict
+		return nil, false, false, domain.ErrConflict
 	}
 	ref, err := u.secrets.GetSecretRef(ctx, *w.GitHubSecretRefID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if ref.RevokedAt != nil {
-		return nil, false, domain.ErrNotFound
+		return nil, false, false, domain.ErrNotFound
 	}
 	plain, err := u.vault.Decrypt(ref.EncryptedCiphertext, ref.WrappedDataKey)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if !verifyGitHubSignature(string(plain), body, signatureHeader) {
-		return nil, false, domain.ErrNotFound
+		return nil, false, false, domain.ErrNotFound
 	}
 	if w.Status != domain.WorkflowPublished {
-		return nil, false, domain.ErrConflict
+		return nil, false, false, domain.ErrConflict
 	}
 	action, _ := payload["action"].(string)
 	if !gitHubEventMatches(w.GitHubEvents, event, action) {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	input := map[string]any{
 		"github_event":  strings.ToLower(strings.TrimSpace(event)),
@@ -865,8 +890,12 @@ func (u *OpsUseCase) FireGitHubWebhook(ctx context.Context, workflowID uuid.UUID
 	if w.CreatedBy != nil {
 		userID = *w.CreatedBy
 	}
-	run, err := u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "github", requirePublished: true})
-	return run, err == nil, err
+	key := ""
+	if strings.TrimSpace(deliveryID) != "" {
+		key = "github:" + w.ID.String() + ":" + strings.TrimSpace(deliveryID)
+	}
+	run, deduped, err := u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "github", requirePublished: true, idempotencyKey: key})
+	return run, err == nil, deduped, err
 }
 
 // UpdateWorkflowStepPositions persists canvas drag positions.
@@ -922,7 +951,7 @@ func (u *OpsUseCase) runDueSchedules(ctx context.Context) {
 		if fresh.CreatedBy != nil {
 			userID = *fresh.CreatedBy
 		}
-		if _, err := u.startWorkflowRun(ctx, fresh, userID,
+		if _, _, err := u.startWorkflowRun(ctx, fresh, userID,
 			map[string]any{"prompt": "Jadwal otomatis: " + fresh.Name}, workflowRunOptions{source: "schedule", requirePublished: true}); err != nil && u.log != nil {
 			u.log.Error("scheduled workflow start failed", "workflow_id", w.ID.String(), "err", err)
 		}
@@ -1022,11 +1051,23 @@ func (u *OpsUseCase) CreateWorkflowFromTemplate(ctx context.Context, workspaceID
 // StartWorkflowRun snapshots the published definition into a run and
 // advances it (first ready steps are submitted immediately).
 func (u *OpsUseCase) StartWorkflowRun(ctx context.Context, workspaceID, userID, workflowID uuid.UUID, input map[string]any) (*domain.WorkflowRun, error) {
+	run, _, err := u.StartWorkflowRunIdempotent(ctx, workspaceID, userID, workflowID, input, "")
+	return run, err
+}
+
+// StartWorkflowRunIdempotent starts a manual run of the LIVE published
+// definition; a repeated idempotency key returns the original run
+// (deduped=true) instead of double-submitting.
+func (u *OpsUseCase) StartWorkflowRunIdempotent(ctx context.Context, workspaceID, userID, workflowID uuid.UUID, input map[string]any, idempotencyKey string) (*domain.WorkflowRun, bool, error) {
 	w, err := u.store.GetWorkflow(ctx, workspaceID, workflowID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "manual", requirePublished: true})
+	key := ""
+	if strings.TrimSpace(idempotencyKey) != "" {
+		key = "manual:" + w.ID.String() + ":" + strings.TrimSpace(idempotencyKey)
+	}
+	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "manual", requirePublished: true, idempotencyKey: key})
 }
 
 // StartWorkflowTestRun is the builder's Test Run: allowed on drafts so a
@@ -1036,7 +1077,8 @@ func (u *OpsUseCase) StartWorkflowTestRun(ctx context.Context, workspaceID, user
 	if err != nil {
 		return nil, err
 	}
-	return u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "test"})
+	run, _, err := u.startWorkflowRun(ctx, w, userID, input, workflowRunOptions{source: "test"})
+	return run, err
 }
 
 // workflowRunOptions selects how a run starts: trigger source, publish
@@ -1045,15 +1087,29 @@ type workflowRunOptions struct {
 	source           string
 	requirePublished bool
 	partialFrom      string
+	// idempotencyKey dedupes submission: an existing run with this key
+	// is returned (deduped) instead of creating a second run.
+	idempotencyKey string
 }
 
-func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, userID uuid.UUID, input map[string]any, opts workflowRunOptions) (*domain.WorkflowRun, error) {
+func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, userID uuid.UUID, input map[string]any, opts workflowRunOptions) (*domain.WorkflowRun, bool, error) {
 	if w.Status == domain.WorkflowArchived || (opts.requirePublished && w.Status != domain.WorkflowPublished) {
-		return nil, domain.ErrConflict
+		return nil, false, domain.ErrConflict
 	}
-	ordered, err := domain.TopoSortSteps(w.Steps)
+	if opts.idempotencyKey != "" {
+		if existing, err := u.store.GetWorkflowRunByIdempotencyKey(ctx, w.WorkspaceID, opts.idempotencyKey); err == nil {
+			return existing, true, nil
+		}
+	}
+	// Draft-vs-live: published runs (trigger/manual) execute the live
+	// snapshot; test/partial runs execute the draft being edited.
+	definition := w.Steps
+	if opts.requirePublished {
+		definition = w.LiveSteps()
+	}
+	ordered, err := domain.TopoSortSteps(definition)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if input == nil {
 		input = map[string]any{}
@@ -1144,7 +1200,7 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 	if len(needed) > 0 {
 		latest, err = u.store.LatestWorkflowStepResults(ctx, w.WorkspaceID, w.ID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var missing []string
 		for _, st := range ordered {
@@ -1159,7 +1215,7 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 			}
 		}
 		if len(missing) > 0 {
-			return nil, &domain.ValidationError{
+			return nil, false, &domain.ValidationError{
 				Message: fmt.Sprintf(
 					"Partial execution dari node %q belum bisa jalan: node upstream %s belum punya data pin dan belum pernah sukses di run sebelumnya. Jalankan workflow penuh dulu, atau pin data node tersebut, lalu coba lagi.",
 					opts.partialFrom, strings.Join(missing, ", ")),
@@ -1171,6 +1227,10 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 		ID: uuid.New(), WorkspaceID: w.WorkspaceID, WorkflowID: w.ID,
 		Status: domain.WorkflowRunQueued, TriggerSource: opts.source,
 		Input: input, CreatedBy: createdBy,
+	}
+	if opts.idempotencyKey != "" {
+		key := opts.idempotencyKey
+		run.IdempotencyKey = &key
 	}
 	if opts.partialFrom != "" {
 		from := opts.partialFrom
@@ -1223,7 +1283,14 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 		run.Steps = append(run.Steps, step)
 	}
 	if err := u.store.CreateWorkflowRun(ctx, run); err != nil {
-		return nil, err
+		// Concurrent duplicate submission won the unique index: return
+		// its run instead of erroring or double-running.
+		if opts.idempotencyKey != "" && errors.Is(err, domain.ErrConflict) {
+			if existing, gerr := u.store.GetWorkflowRunByIdempotencyKey(ctx, w.WorkspaceID, opts.idempotencyKey); gerr == nil {
+				return existing, true, nil
+			}
+		}
+		return nil, false, err
 	}
 	actorType := "user"
 	if opts.source == "schedule" || opts.source == "webhook" || opts.source == "github" {
@@ -1249,7 +1316,8 @@ func (u *OpsUseCase) startWorkflowRun(ctx context.Context, w *domain.Workflow, u
 	if err := u.AdvanceWorkflowRun(ctx, w.WorkspaceID, run.ID); err != nil && u.log != nil {
 		u.log.Error("workflow advance after start failed", "run_id", run.ID.String(), "err", err)
 	}
-	return u.GetWorkflowRun(ctx, w.WorkspaceID, run.ID)
+	created, err := u.GetWorkflowRun(ctx, w.WorkspaceID, run.ID)
+	return created, false, err
 }
 
 // GetWorkflowRun returns the run with real per-step metrics attached

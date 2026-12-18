@@ -4,7 +4,7 @@ import {
   Archive, ArrowDown, Blocks, Bot, CheckCircle2, GitBranch, Network, Play, Plus,
   Search, Send, ShieldCheck, Trash2, Workflow as WorkflowIcon, Zap,
 } from "lucide-react";
-import { api, type Agent, type Workflow, type WorkflowRun } from "../lib/api";
+import { api, type Agent, type Workflow, type WorkflowRun, startWorkflowRun } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, HeroBand, Input, Modal, Pagination } from "../components/ui";
 import {
@@ -221,9 +221,7 @@ export function Workflows() {
     if (!runTarget) return;
     setRunning(true);
     try {
-      const run = await api.post<WorkflowRun>(`/workflows/${runTarget.id}/runs`, {
-        input: runInput.trim() ? { prompt: runInput.trim() } : {},
-      });
+      const run = await startWorkflowRun(runTarget.id, runInput.trim() ? { prompt: runInput.trim() } : {});
       setNotice(`Run workflow "${runTarget.name}" dimulai.`);
       setRunTarget(null);
       setRunInput("");
@@ -364,8 +362,10 @@ export function Workflows() {
                           <Play className="h-3.5 w-3.5" />
                         </IconBtn>
                       )}
-                      {wf.status === "draft" && (
-                        <IconBtn title="Publish workflow" onClick={() => void act(() => api.post(`/workflows/${wf.id}/publish`, {}), "Workflow dipublish.")}>
+                      {(wf.status === "draft" || wf.has_unpublished_changes) && (
+                        <IconBtn
+                          title={wf.has_unpublished_changes ? "Publish ulang (jadikan draft definisi live)" : "Publish workflow"}
+                          onClick={() => void act(() => api.post(`/workflows/${wf.id}/publish`, {}), wf.has_unpublished_changes ? "Workflow dipublish ulang; definisi live diperbarui." : "Workflow dipublish.")}>
                           <Send className="h-3.5 w-3.5" />
                         </IconBtn>
                       )}

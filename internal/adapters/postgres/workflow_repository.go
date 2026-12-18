@@ -26,20 +26,22 @@ const workflowSelect = `
 	       w.version, w.trigger_type, w.schedule_kind, w.schedule_time,
 	       w.schedule_interval_minutes, w.schedule_timezone, w.next_run_at,
 	       w.last_triggered_at, w.webhook_secret_hash, w.webhook_secret_hint,
-	       w.github_events, w.github_secret_ref_id, w.github_secret_hint
+	       w.github_events, w.github_secret_ref_id, w.github_secret_hint,
+	       w.published_version, w.published_name, w.published_steps
 	FROM workflows w`
 
 func scanWorkflow(row rowScanner) (*domain.Workflow, error) {
 	var w domain.Workflow
 	var status, triggerType string
-	var githubEvents []byte
+	var githubEvents, publishedSteps []byte
 	err := row.Scan(&w.ID, &w.WorkspaceID, &w.Slug, &w.Name, &w.Description, &status,
 		&w.CreatedBy, &w.ArchivedAt, &w.CreatedAt, &w.UpdatedAt, &w.RunCount, &w.LastRunAt,
 		&w.RunsSucceeded, &w.RunsFailed, &w.LastRunStatus,
 		&w.Version, &triggerType, &w.ScheduleKind, &w.ScheduleTime,
 		&w.ScheduleIntervalMinutes, &w.ScheduleTimezone, &w.NextRunAt,
 		&w.LastTriggeredAt, &w.WebhookSecretHash, &w.WebhookSecretHint,
-		&githubEvents, &w.GitHubSecretRefID, &w.GitHubSecretHint)
+		&githubEvents, &w.GitHubSecretRefID, &w.GitHubSecretHint,
+		&w.PublishedVersion, &w.PublishedName, &publishedSteps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -47,6 +49,17 @@ func scanWorkflow(row rowScanner) (*domain.Workflow, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal(githubEvents, &w.GitHubEvents)
+	if len(publishedSteps) > 0 {
+		_ = json.Unmarshal(publishedSteps, &w.PublishedSteps)
+		for i := range w.PublishedSteps {
+			if w.PublishedSteps[i].DependsOn == nil {
+				w.PublishedSteps[i].DependsOn = []string{}
+			}
+			if w.PublishedSteps[i].Config == nil {
+				w.PublishedSteps[i].Config = map[string]any{}
+			}
+		}
+	}
 	if w.GitHubEvents == nil {
 		w.GitHubEvents = []string{}
 	}
@@ -357,6 +370,30 @@ func (s *Store) SetWorkflowStatus(ctx context.Context, workspaceID, id uuid.UUID
 	return nil
 }
 
+// PublishWorkflow snapshots the current draft definition as the live
+// published definition and marks the workflow published, atomically.
+// Re-publishing an edited published workflow replaces the snapshot;
+// until then trigger/manual runs keep executing the previous snapshot.
+func (s *Store) PublishWorkflow(ctx context.Context, w *domain.Workflow) error {
+	steps, err := json.Marshal(w.Steps)
+	if err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE workflows
+		SET status = 'published', published_version = $3, published_name = $4,
+		    published_steps = $5, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND archived_at IS NULL`,
+		w.WorkspaceID, w.ID, w.Version, w.Name, steps)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) UpdateWorkflowTrigger(ctx context.Context, workspaceID, id uuid.UUID, up ports.WorkflowTriggerUpdate) error {
 	tz := up.ScheduleTimezone
 	if tz == "" {
@@ -489,7 +526,7 @@ func (s *Store) ListWorkflowRevisions(ctx context.Context, workspaceID, workflow
 const workflowRunSelect = `
 	SELECT r.id, r.workspace_id, r.workflow_id, COALESCE(w.name, ''), r.status, r.trigger_source, r.input,
 	       r.partial_from_step_key,
-	       r.error_code, r.retry_of_id, r.created_by, r.started_at, r.finished_at,
+	       r.error_code, r.retry_of_id, r.created_by, r.started_at, r.finished_at, r.idempotency_key,
 	       r.created_at, r.updated_at
 	FROM workflow_runs r
 	LEFT JOIN workflows w ON w.id = r.workflow_id`
@@ -500,7 +537,7 @@ func scanWorkflowRun(row rowScanner) (*domain.WorkflowRun, error) {
 	var input []byte
 	err := row.Scan(&r.ID, &r.WorkspaceID, &r.WorkflowID, &r.WorkflowName, &status, &r.TriggerSource, &input,
 		&r.PartialFromStepKey,
-		&r.ErrorCode, &r.RetryOfID, &r.CreatedBy, &r.StartedAt, &r.FinishedAt,
+		&r.ErrorCode, &r.RetryOfID, &r.CreatedBy, &r.StartedAt, &r.FinishedAt, &r.IdempotencyKey,
 		&r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
@@ -629,10 +666,10 @@ func insertWorkflowRunTx(ctx context.Context, tx pgx.Tx, r *domain.WorkflowRun) 
 	}
 	input, _ := json.Marshal(r.Input)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO workflow_runs (id, workspace_id, workflow_id, status, trigger_source, input, partial_from_step_key, retry_of_id, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		r.ID, r.WorkspaceID, r.WorkflowID, string(r.Status), r.TriggerSource, input, r.PartialFromStepKey, r.RetryOfID, r.CreatedBy); err != nil {
-		if isForeignKeyViolation(err) {
+		INSERT INTO workflow_runs (id, workspace_id, workflow_id, status, trigger_source, input, partial_from_step_key, retry_of_id, created_by, idempotency_key)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		r.ID, r.WorkspaceID, r.WorkflowID, string(r.Status), r.TriggerSource, input, r.PartialFromStepKey, r.RetryOfID, r.CreatedBy, r.IdempotencyKey); err != nil {
+		if isForeignKeyViolation(err) || isUniqueViolation(err) {
 			return domain.ErrConflict
 		}
 		return err
@@ -688,6 +725,21 @@ func (s *Store) GetWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) (
 		return nil, err
 	}
 	steps, err := s.loadWorkflowRunSteps(ctx, workspaceID, id)
+	if err != nil {
+		return nil, err
+	}
+	r.Steps = steps
+	return r, nil
+}
+
+// GetWorkflowRunByIdempotencyKey finds the run a previous submission
+// with the same idempotency key created (dedupe lookup).
+func (s *Store) GetWorkflowRunByIdempotencyKey(ctx context.Context, workspaceID uuid.UUID, key string) (*domain.WorkflowRun, error) {
+	r, err := scanWorkflowRun(s.pool.QueryRow(ctx, workflowRunSelect+` WHERE r.workspace_id = $1 AND r.idempotency_key = $2`, workspaceID, key))
+	if err != nil {
+		return nil, err
+	}
+	steps, err := s.loadWorkflowRunSteps(ctx, workspaceID, r.ID)
 	if err != nil {
 		return nil, err
 	}

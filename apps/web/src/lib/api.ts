@@ -97,6 +97,24 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const API_BASE_URL = BASE_URL;
 
+// startWorkflowRun submits a manual workflow run with an idempotency
+// key. Concurrent submits for the same workflow (double click, form
+// resubmit while the first request is in flight) share one request and
+// one key, so the server creates exactly one run.
+const workflowRunInFlight = new Map<string, Promise<WorkflowRun>>();
+export function startWorkflowRun(workflowId: string, input: Record<string, unknown>): Promise<WorkflowRun> {
+  const existing = workflowRunInFlight.get(workflowId);
+  if (existing) return existing;
+  const promise = api.post<WorkflowRun>(`/workflows/${workflowId}/runs`, {
+    input,
+    idempotency_key: crypto.randomUUID(),
+  }).finally(() => {
+    workflowRunInFlight.delete(workflowId);
+  });
+  workflowRunInFlight.set(workflowId, promise);
+  return promise;
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
@@ -721,6 +739,9 @@ export interface Workflow {
   description?: string;
   status: string; // draft | published | archived
   version: number;
+  // Draft-vs-live: live snapshot version + draft edited since publish.
+  published_version?: number;
+  has_unpublished_changes?: boolean;
   steps: WorkflowStep[];
   run_count: number;
   runs_succeeded: number;

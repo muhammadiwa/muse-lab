@@ -99,6 +99,8 @@ type WorkflowRepository interface {
 	// bumps the version, and snapshots a revision.
 	UpdateWorkflow(ctx context.Context, w *domain.Workflow) error
 	SetWorkflowStatus(ctx context.Context, workspaceID, id uuid.UUID, status domain.WorkflowStatus) error
+	// PublishWorkflow snapshots the draft as the live definition.
+	PublishWorkflow(ctx context.Context, w *domain.Workflow) error
 	UpdateWorkflowTrigger(ctx context.Context, workspaceID, id uuid.UUID, up WorkflowTriggerUpdate) error
 	// UpdateWorkflowStepPositions persists canvas positions without
 	// bumping the workflow version or snapshotting a revision.
@@ -117,6 +119,7 @@ type WorkflowRepository interface {
 	// lock keyed by the original run; ErrConflict when already retried.
 	CreateWorkflowRunRetry(ctx context.Context, r *domain.WorkflowRun) error
 	GetWorkflowRun(ctx context.Context, workspaceID, id uuid.UUID) (*domain.WorkflowRun, error)
+	GetWorkflowRunByIdempotencyKey(ctx context.Context, workspaceID uuid.UUID, key string) (*domain.WorkflowRun, error)
 	ListWorkflowRunsPaged(ctx context.Context, workspaceID, workflowID uuid.UUID, page domain.PageRequest) (domain.PageResult[domain.WorkflowRun], error)
 	// ListActiveWorkflowRuns returns queued/running runs across workspaces
 	// for the reconciler, oldest first.

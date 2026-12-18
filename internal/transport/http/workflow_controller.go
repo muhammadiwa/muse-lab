@@ -98,24 +98,28 @@ type workflowPinnedDataResponse struct {
 }
 
 type workflowResponse struct {
-	ID                 string                       `json:"id"`
-	Slug               string                       `json:"slug"`
-	Name               string                       `json:"name"`
-	Description        *string                      `json:"description,omitempty"`
-	Status             string                       `json:"status"`
-	Version            int                          `json:"version"`
-	Steps              []workflowStepResponse       `json:"steps"`
-	RunCount           int                          `json:"run_count"`
-	RunsSucceeded      int                          `json:"runs_succeeded"`
-	RunsFailed         int                          `json:"runs_failed"`
-	SuccessRatePercent *float64                     `json:"success_rate_percent,omitempty"`
-	LastRunAt          *time.Time                   `json:"last_run_at,omitempty"`
-	LastRunStatus      *string                      `json:"last_run_status,omitempty"`
-	Trigger            workflowTriggerResponse      `json:"trigger"`
-	StickyNotes        []workflowStickyNoteResponse `json:"sticky_notes"`
-	PinnedData         []workflowPinnedDataResponse `json:"pinned_data"`
-	CreatedAt          time.Time                    `json:"created_at"`
-	UpdatedAt          time.Time                    `json:"updated_at"`
+	ID          string  `json:"id"`
+	Slug        string  `json:"slug"`
+	Name        string  `json:"name"`
+	Description *string `json:"description,omitempty"`
+	Status      string  `json:"status"`
+	Version     int     `json:"version"`
+	// Draft-vs-live: version of the live published snapshot and whether
+	// the draft has edits that are not live yet.
+	PublishedVersion      *int                         `json:"published_version,omitempty"`
+	HasUnpublishedChanges bool                         `json:"has_unpublished_changes"`
+	Steps                 []workflowStepResponse       `json:"steps"`
+	RunCount              int                          `json:"run_count"`
+	RunsSucceeded         int                          `json:"runs_succeeded"`
+	RunsFailed            int                          `json:"runs_failed"`
+	SuccessRatePercent    *float64                     `json:"success_rate_percent,omitempty"`
+	LastRunAt             *time.Time                   `json:"last_run_at,omitempty"`
+	LastRunStatus         *string                      `json:"last_run_status,omitempty"`
+	Trigger               workflowTriggerResponse      `json:"trigger"`
+	StickyNotes           []workflowStickyNoteResponse `json:"sticky_notes"`
+	PinnedData            []workflowPinnedDataResponse `json:"pinned_data"`
+	CreatedAt             time.Time                    `json:"created_at"`
+	UpdatedAt             time.Time                    `json:"updated_at"`
 }
 
 func toWorkflowResponse(w *domain.Workflow) workflowResponse {
@@ -173,7 +177,9 @@ func toWorkflowResponse(w *domain.Workflow) workflowResponse {
 	return workflowResponse{
 		StickyNotes: notes, PinnedData: pins,
 		ID: w.ID.String(), Slug: w.Slug, Name: w.Name, Description: w.Description,
-		Status: string(w.Status), Version: w.Version, Steps: steps, RunCount: w.RunCount,
+		Status: string(w.Status), Version: w.Version,
+		PublishedVersion: w.PublishedVersion, HasUnpublishedChanges: w.HasUnpublishedChanges(),
+		Steps: steps, RunCount: w.RunCount,
 		RunsSucceeded: w.RunsSucceeded, RunsFailed: w.RunsFailed,
 		SuccessRatePercent: w.SuccessRatePercent(),
 		LastRunAt:          w.LastRunAt, LastRunStatus: w.LastRunStatus, Trigger: trigger,
@@ -488,16 +494,24 @@ func (s *Server) handleStartWorkflowRun(w http.ResponseWriter, r *http.Request) 
 	}
 	uid, _ := UserID(r.Context())
 	var req struct {
-		Input map[string]any `json:"input"`
+		Input          map[string]any `json:"input"`
+		IdempotencyKey string         `json:"idempotency_key"`
 	}
 	if err := decodeOptionalJSON(r, &req); err != nil {
 		writeError(w, r, domain.ErrInvalidInput)
 		return
 	}
-	run, err := s.ops.StartWorkflowRun(r.Context(), ws, uid, id, req.Input)
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key == "" {
+		key = strings.TrimSpace(req.IdempotencyKey)
+	}
+	run, deduped, err := s.ops.StartWorkflowRunIdempotent(r.Context(), ws, uid, id, req.Input, key)
 	if err != nil {
 		writeError(w, r, err)
 		return
+	}
+	if deduped {
+		w.Header().Set("Idempotency-Deduped", "true")
 	}
 	writeJSON(w, http.StatusCreated, toWorkflowRunResponse(run))
 }
@@ -751,14 +765,21 @@ func (s *Server) handleWorkflowWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		input["payload"] = payload
 	}
-	run, err := s.ops.FireWorkflowWebhook(r.Context(), id, secret, input)
+	deliveryKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if deliveryKey == "" {
+		deliveryKey = strings.TrimSpace(r.Header.Get("X-Delivery-Id"))
+	}
+	if deliveryKey != "" {
+		deliveryKey = "webhook:" + id.String() + ":" + deliveryKey
+	}
+	run, deduped, err := s.ops.FireWorkflowWebhookIdempotent(r.Context(), id, secret, input, deliveryKey)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"run_id": run.ID.String(), "workflow_id": run.WorkflowID.String(),
-		"status": string(run.Status),
+		"status": string(run.Status), "deduped": deduped,
 	})
 }
 
@@ -824,8 +845,9 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	event := strings.TrimSpace(r.Header.Get("X-GitHub-Event"))
-	run, matched, err := s.ops.FireGitHubWebhook(r.Context(), id, event,
-		r.Header.Get("X-Hub-Signature-256"), body, payload)
+	run, matched, deduped, err := s.ops.FireGitHubWebhookIdempotent(r.Context(), id, event,
+		r.Header.Get("X-Hub-Signature-256"), body, payload,
+		strings.TrimSpace(r.Header.Get("X-GitHub-Delivery")))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -840,6 +862,7 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"matched": true, "run_id": run.ID.String(),
 		"workflow_id": run.WorkflowID.String(), "status": string(run.Status),
+		"deduped": deduped,
 	})
 }
 

@@ -8,8 +8,7 @@ import {
 } from "lucide-react";
 import {
   api, type Agent, type Workflow, type WorkflowRevision, type WorkflowRun,
-  type WorkflowStickyNote,
-} from "../lib/api";
+  type WorkflowStickyNote, startWorkflowRun } from "../lib/api";
 import {
   ExpressionEditor, validateExpressionTemplate, type ExpressionContext,
 } from "./ExpressionEditor";
@@ -854,9 +853,7 @@ export function WorkflowBuilder() {
       setError("Execute Workflow butuh status Aktif. Publish dulu, atau pakai Test Run untuk draft.");
       return;
     }
-    const run = await api.post<WorkflowRun>(`/workflows/${saved.id}/runs`, {
-      input: { prompt: "Execute dari visual builder" },
-    });
+    const run = await startWorkflowRun(saved.id, { prompt: "Execute dari visual builder" });
     setLatestRun(run);
     setNotice(`Workflow dijalankan (${run.status}). Status node tampil di canvas.`);
   });
@@ -1098,7 +1095,7 @@ export function WorkflowBuilder() {
               <Play className="h-3.5 w-3.5" /> Test Run
             </Button>
             <Button loading={busy === "publish"} onClick={() => void doPublish()} className="h-10 text-[13px]">
-              Publish
+              {wf.has_unpublished_changes ? "Publish Ulang" : "Publish"}
             </Button>
           </div>
         </div>

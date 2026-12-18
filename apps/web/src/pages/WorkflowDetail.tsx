@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Play, RotateCcw, Send, Square } from "lucide-react";
-import { api, type Workflow, type WorkflowRun } from "../lib/api";
+import { api, type Workflow, type WorkflowRun, startWorkflowRun } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, HeroBand, Modal, StatusPill } from "../components/ui";
 import { WorkflowStatusPill, fmtRelative, triggerLabel } from "./workflowShared";
@@ -78,9 +78,7 @@ export function WorkflowDetail() {
     e.preventDefault();
     if (!wf) return;
     await act(async () => {
-      const run = await api.post<WorkflowRun>(`/workflows/${wf.id}/runs`, {
-        input: runInput.trim() ? { prompt: runInput.trim() } : {},
-      });
+      const run = await startWorkflowRun(wf.id, runInput.trim() ? { prompt: runInput.trim() } : {});
       selectedId.current = run.id;
       setRunOpen(false);
       setRunInput("");

@@ -95,6 +95,29 @@ type Workflow struct {
 	// the workflow definition; empty slices when none exist.
 	StickyNotes []WorkflowStickyNote
 	PinnedData  []WorkflowPinnedData
+	// Published snapshot (draft-vs-live): the definition trigger/manual
+	// runs execute. Editing a published workflow changes Steps (the
+	// draft) only; PublishedSteps changes on (re-)publish.
+	PublishedVersion *int
+	PublishedName    *string
+	PublishedSteps   []WorkflowStep
+}
+
+// HasUnpublishedChanges reports whether the draft differs from the live
+// published snapshot (edited after publish, not yet re-published).
+func (w *Workflow) HasUnpublishedChanges() bool {
+	return w.Status == WorkflowPublished &&
+		(w.PublishedVersion == nil || *w.PublishedVersion != w.Version)
+}
+
+// LiveSteps returns the steps a trigger/manual run must execute: the
+// published snapshot when present, else the current steps (legacy rows
+// published before snapshots existed).
+func (w *Workflow) LiveSteps() []WorkflowStep {
+	if len(w.PublishedSteps) > 0 {
+		return w.PublishedSteps
+	}
+	return w.Steps
 }
 
 // WorkflowStickyNote is a free-text note pinned to the builder canvas.
@@ -158,37 +181,37 @@ type WorkflowRevision struct {
 // submitted (fan-out branches run as concurrent tasks), position breaks
 // ties for display and previous_result resolution.
 type WorkflowStep struct {
-	ID             uuid.UUID
-	WorkspaceID    uuid.UUID
-	WorkflowID     uuid.UUID
-	StepKey        string
-	Position       int
-	Name           string
-	Kind           WorkflowStepKind
-	AgentID        *uuid.UUID // nil for approval gates
-	AgentName      string
-	AccountLabel   string // primary bound account of the agent, display only
-	PromptTemplate string
-	DependsOn      []string
-	TimeoutSeconds int // 0 = no timeout
-	MaxRetry       int // extra attempts after the first failure
-	OnError        WorkflowOnError
-	OutputArtifact *string
+	ID             uuid.UUID        `json:"id"`
+	WorkspaceID    uuid.UUID        `json:"workspace_id"`
+	WorkflowID     uuid.UUID        `json:"workflow_id"`
+	StepKey        string           `json:"step_key"`
+	Position       int              `json:"position"`
+	Name           string           `json:"name"`
+	Kind           WorkflowStepKind `json:"kind"`
+	AgentID        *uuid.UUID       `json:"agent_id,omitempty"` // nil for approval gates
+	AgentName      string           `json:"agent_name,omitempty"`
+	AccountLabel   string           `json:"account_label,omitempty"` // primary bound account, display only
+	PromptTemplate string           `json:"prompt_template"`
+	DependsOn      []string         `json:"depends_on"`
+	TimeoutSeconds int              `json:"timeout_seconds"` // 0 = no timeout
+	MaxRetry       int              `json:"max_retry"`       // extra attempts after the first failure
+	OnError        WorkflowOnError  `json:"on_error"`
+	OutputArtifact *string          `json:"output_artifact,omitempty"`
 	// Config carries kind-specific settings: mcp/adapter target server +
 	// tool + argument/payload templates, condition expression + loop,
 	// branch membership (branch_of/branch) for any step.
-	Config map[string]any
+	Config map[string]any `json:"config,omitempty"`
 	// Canvas position in the visual builder; 0,0 means auto-layout.
-	PosX float64
-	PosY float64
+	PosX float64 `json:"pos_x,omitempty"`
+	PosY float64 `json:"pos_y,omitempty"`
 	// RetryBackoffSeconds is the base delay before a retry attempt; the
 	// actual delay doubles per attempt (capped). 0 = immediate retry.
-	RetryBackoffSeconds int
+	RetryBackoffSeconds int `json:"retry_backoff_seconds,omitempty"`
 	// EscalateTo is the step key that runs when this step fails after
 	// retries with OnError=escalate.
-	EscalateTo *string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	EscalateTo *string   `json:"escalate_to,omitempty"`
+	CreatedAt  time.Time `json:"created_at,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at,omitempty"`
 }
 
 // WorkflowRunStatus is the lifecycle of one workflow execution.
@@ -218,15 +241,18 @@ type WorkflowRun struct {
 	// sini"): only that step and its downstream executed; upstream steps
 	// reused pinned data or the latest run's results.
 	PartialFromStepKey *string
-	Input              map[string]any
-	ErrorCode          *string
-	RetryOfID          *uuid.UUID
-	CreatedBy          *uuid.UUID
-	StartedAt          *time.Time
-	FinishedAt         *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	Steps              []WorkflowRunStep
+	// IdempotencyKey dedupes run submission (webhook/GitHub delivery id
+	// or client Idempotency-Key); nil for ordinary submissions.
+	IdempotencyKey *string
+	Input          map[string]any
+	ErrorCode      *string
+	RetryOfID      *uuid.UUID
+	CreatedBy      *uuid.UUID
+	StartedAt      *time.Time
+	FinishedAt     *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	Steps          []WorkflowRunStep
 }
 
 // WorkflowRunStepStatus is the lifecycle of one step inside a run.

@@ -82,6 +82,7 @@ export function workflowStatusLabel(wf: Workflow): string {
 
 export function WorkflowStatusPill({ workflow }: { workflow: Workflow }) {
   const label = workflowStatusLabel(workflow);
+  const dirty = workflow.status === "published" && workflow.has_unpublished_changes;
   const cls = label === "Aktif"
     ? "bg-brand-100 text-brand-800"
     : label === "Terjadwal"
@@ -89,9 +90,19 @@ export function WorkflowStatusPill({ workflow }: { workflow: Workflow }) {
       : "bg-surface-muted text-text-muted";
   const dot = label === "Aktif" ? "bg-brand-700" : label === "Terjadwal" ? "bg-warning" : "bg-text-muted";
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${cls}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
-      {label}
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${cls}`}>
+        <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
+        {label}
+      </span>
+      {dirty && (
+        <span
+          className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-semibold text-warning"
+          title="Draft sudah diedit setelah publish. Trigger dan run manual masih memakai definisi live lama sampai Anda publish ulang."
+        >
+          Perubahan belum publish
+        </span>
+      )}
     </span>
   );
 }
