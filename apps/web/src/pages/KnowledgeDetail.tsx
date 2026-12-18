@@ -87,7 +87,7 @@ export function KnowledgeDetail() {
   if (!src) {
     return (
       <div>
-        <Link to="/knowledge" className="mb-3 inline-flex items-center gap-1 text-[13px] font-semibold text-brand-700">
+        <Link to="/knowledge" className="mb-3 inline-flex min-h-[44px] items-center gap-1 pr-2 text-[13px] font-semibold text-brand-700 md:min-h-0">
           <ArrowLeft className="h-4 w-4" /> Kembali ke Knowledge &amp; Skill Base
         </Link>
         <Card className="border-danger/30 bg-danger/5 text-sm text-danger">{error || "Sumber tidak ditemukan."}</Card>
@@ -99,7 +99,7 @@ export function KnowledgeDetail() {
 
   return (
     <div>
-      <Link to="/knowledge" className="mb-3 inline-flex items-center gap-1 text-[13px] font-semibold text-brand-700">
+      <Link to="/knowledge" className="mb-3 inline-flex min-h-[44px] items-center gap-1 pr-2 text-[13px] font-semibold text-brand-700 md:min-h-0">
         <ArrowLeft className="h-4 w-4" /> Kembali ke Knowledge &amp; Skill Base
       </Link>
       <HeroBand
@@ -127,7 +127,7 @@ export function KnowledgeDetail() {
         </Card>
         <Card className="!p-4">
           <p className="text-[12px] font-medium text-text-muted">Indeks Pencarian</p>
-          <p className="mt-1 text-[17px] font-bold leading-8 text-text">Full-text (PostgreSQL)</p>
+          <p className="mt-1 break-words text-[15px] font-bold leading-6 text-text md:text-[17px] md:leading-8">Full-text (PostgreSQL)</p>
           <p className="text-[12px] text-text-muted">bukan embedding semantik</p>
         </Card>
         <Card className="!p-4">
@@ -171,8 +171,13 @@ export function KnowledgeDetail() {
           </div>
           <div className="max-h-[560px] overflow-y-auto px-2 pb-2">
             {(results ?? chunks).map((c) => (
-              <button key={c.id} type="button" onClick={() => setSelected(c)}
-                className={`block w-full cursor-pointer rounded-md px-3 py-2.5 text-left transition-colors ${selected?.id === c.id ? "bg-brand-50" : "hover:bg-surface-muted"}`}>
+              <button key={c.id} type="button" onClick={() => {
+                setSelected(c);
+                if (window.innerWidth < 1024) {
+                  window.setTimeout(() => document.getElementById("knowledge-chunk-content")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+                }
+              }}
+                className={`block min-h-[52px] w-full cursor-pointer rounded-md px-3 py-2.5 text-left transition-colors ${selected?.id === c.id ? "bg-brand-50" : "hover:bg-surface-muted"}`}>
                 <span className="flex items-center gap-2">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-mono text-[13px] font-semibold text-text">
@@ -208,7 +213,7 @@ export function KnowledgeDetail() {
                   ~{selected.token_estimate} tokens
                 </span>
               </div>
-              <div className="whitespace-pre-wrap rounded-md border border-border bg-surface-low p-4 text-[14px] leading-6 text-text">
+              <div id="knowledge-chunk-content" className="scroll-mt-24 whitespace-pre-wrap break-words rounded-md border border-border bg-surface-low p-4 text-[14px] leading-6 text-text">
                 {selected.content}
               </div>
             </>
@@ -224,7 +229,7 @@ export function KnowledgeDetail() {
             <div className="flex flex-wrap gap-1.5">
               {src.agent_names.map((name, i) => (
                 <Link key={src.agent_ids[i]} to={`/agents/${src.agent_ids[i]}`}
-                  className="rounded-full border border-border bg-surface px-3 py-1 text-[12px] font-semibold text-text hover:bg-surface-muted">
+                  className="flex min-h-[44px] items-center rounded-full border border-border bg-surface px-3 py-1 text-[12px] font-semibold text-text hover:bg-surface-muted md:min-h-0">
                   {name}
                 </Link>
               ))}

@@ -120,7 +120,7 @@ export function McpServerForm() {
       <button
         type="button"
         onClick={() => navigate("/mcp")}
-        className="mb-3 inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-semibold text-brand-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+        className="mb-3 inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 pr-2 text-[13px] font-semibold text-brand-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0"
       >
         <ArrowLeft className="h-4 w-4" /> Kembali ke Manajemen MCP
       </button>
@@ -225,7 +225,7 @@ export function McpServerForm() {
                     type="button"
                     aria-label={`Hapus host ${host}`}
                     onClick={() => setAllowedHosts((prev) => prev.filter((h) => h !== host))}
-                    className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted hover:text-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                    className="relative flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-text-muted after:absolute after:-inset-3 after:content-[''] hover:bg-surface-muted hover:text-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -244,13 +244,13 @@ export function McpServerForm() {
                   }
                 }}
                 placeholder="Tambah host (mis. sheets.googleapis.com)"
-                className="h-10 min-w-0 flex-1 rounded-md border border-border bg-surface px-3 font-mono text-[13px] text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+                className="h-11 min-w-0 flex-1 rounded-md border border-border bg-surface px-3 font-mono text-[13px] text-text placeholder:text-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-700/20 md:h-10"
               />
               <button
                 type="button"
                 onClick={addHost}
                 aria-label="Tambah host"
-                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:border-brand-700/50 hover:text-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:border-brand-700/50 hover:text-brand-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-10 md:w-10"
               >
                 <Plus className="h-4 w-4" />
               </button>

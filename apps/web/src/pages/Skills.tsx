@@ -286,7 +286,7 @@ export function Skills() {
           />
           <p className="-mt-1 text-[12px] text-text-muted">Referensi relatif ke berkas konten skill (bukan URL, bukan berkas eksekutabel).</p>
           {editing && (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 min-[480px]:grid-cols-2">
               <div>
                 <label htmlFor="skill-status" className="mb-0.5 block text-[13px] font-semibold text-text">Status</label>
                 <select

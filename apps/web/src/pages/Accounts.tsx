@@ -117,6 +117,15 @@ export function Accounts() {
     if (!selectedId) { setDetail(null); return; }
     loadDetail(selectedId);
   }, [selectedId, loadDetail]);
+  useEffect(() => {
+    if (selectedId && window.innerWidth < 768) {
+      const t = window.setTimeout(
+        () => document.getElementById("account-detail-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        250,
+      );
+      return () => window.clearTimeout(t);
+    }
+  }, [selectedId]);
 
   // KPI figures come from the backend summary (full workspace), not the
   // current page, so they stay correct while paging.
@@ -422,11 +431,11 @@ export function Accounts() {
       )}
 
       {detail && (
-        <Card className="mt-4 p-0">
+        <Card className="mt-4 scroll-mt-20 p-0"><div id="account-detail-panel" className="scroll-mt-20" />
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
             <div className="flex items-center gap-3">
               <AccountInitials acc={detail} index={0} />
-              <h3 className="text-[16px] font-bold text-text">Detail Akun: {detail.label}</h3>
+              <h3 className="min-w-0 break-words text-[16px] font-bold text-text">Detail Akun: {detail.label}</h3>
               <code className="rounded-md bg-surface-muted px-2 py-0.5 text-[11px] text-text-muted">acc_{detail.id.slice(0, 12)}</code>
             </div>
             <button type="button" onClick={() => setSelectedId(null)} className="-mr-2 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-surface-muted md:mr-0 md:h-8 md:w-8" aria-label="Tutup detail"><X className="h-5 w-5 md:h-4 md:w-4" /></button>
@@ -441,8 +450,8 @@ export function Accounts() {
               <div className="grid gap-4 lg:grid-cols-3">
                 <div className="rounded-xl bg-surface-muted p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Identitas & Kredensial</p>
-                  {detail.email && <p className="mt-2 text-sm font-semibold text-text">{detail.email}</p>}
-                  <p className="mt-2 text-sm text-text">{detail.display_identity ?? "—"}</p>
+                  {detail.email && <p className="mt-2 break-all text-sm font-semibold text-text">{detail.email}</p>}
+                  <p className="mt-2 break-words text-sm text-text">{detail.display_identity ?? "—"}</p>
                   <div className="mt-2 flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2">
                     <code className="text-[12px] text-text-muted">{detail.masked_hint ?? "••••"}</code>
                     <Lock className="h-3.5 w-3.5 text-text-muted" />

@@ -156,7 +156,7 @@ export function WorkflowDetail() {
                   className={`flex w-full items-center justify-between gap-2 rounded-lg border p-3 transition-colors ${selected?.id === r.id ? "border-brand-700 bg-brand-50" : "border-border hover:bg-surface-muted/60"}`}>
                   <button type="button"
                     onClick={() => { setSelected(r); selectedId.current = r.id; }}
-                    className="min-w-0 flex-1 cursor-pointer text-left">
+                    className="min-h-[44px] min-w-0 flex-1 cursor-pointer text-left md:min-h-0">
                     <span className="block text-[13px] font-semibold text-text">
                       {fmtDate(r.created_at)} <span className="font-normal text-text-muted">({fmtRelative(r.created_at)})</span>
                     </span>
@@ -169,7 +169,7 @@ export function WorkflowDetail() {
                   </button>
                   <StatusPill status={r.status} />
                   <Link to={`/workflows/${wf.id}/runs/${r.id}`}
-                    className="shrink-0 text-[12px] font-semibold text-brand-700 hover:underline">
+                    className="flex min-h-[44px] shrink-0 items-center px-1 text-[12px] font-semibold text-brand-700 hover:underline md:min-h-0">
                     Execution
                   </Link>
                 </div>
@@ -219,7 +219,7 @@ export function WorkflowDetail() {
                   </span>
                 </div>
                 {s.result_summary && (
-                  <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md bg-surface-muted/60 p-2.5 text-[13px] text-text">
+                  <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-surface-muted/60 p-2.5 text-[13px] text-text">
                     {s.result_summary}
                   </p>
                 )}

@@ -169,7 +169,7 @@ export function Knowledge() {
           </button>
         ))}
         <Link to="/skills"
-          className="rounded-full border border-border bg-surface px-3.5 py-1.5 text-[13px] font-semibold text-text-muted transition-colors hover:bg-surface-muted">
+          className="flex min-h-[44px] items-center rounded-full border border-border bg-surface px-3.5 py-1.5 text-[13px] font-semibold text-text-muted transition-colors hover:bg-surface-muted md:min-h-0">
           Agent Skills ({stats?.skills_active ?? 0}) →
         </Link>
       </div>
@@ -185,7 +185,7 @@ export function Knowledge() {
         <Card className="!p-4">
           <p className="text-[12px] font-medium text-text-muted">Agent Skills Aktif</p>
           <p className="mt-1 text-[26px] font-bold leading-8 text-brand-700">{stats?.skills_active ?? "—"}</p>
-          <Link to="/skills" className="text-[12px] font-semibold text-brand-700">Kelola di Skills →</Link>
+          <Link to="/skills" className="flex min-h-[44px] items-center text-[12px] font-semibold text-brand-700 md:min-h-0">Kelola di Skills →</Link>
         </Card>
         <Card className="!p-4">
           <p className="text-[12px] font-medium text-text-muted">Indexed Chunks</p>
@@ -215,7 +215,7 @@ export function Knowledge() {
             <Card className="p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
-                  <button type="button" onClick={() => navigate(`/knowledge/${src.id}`)} className="block max-w-full cursor-pointer truncate text-left text-[15px] font-bold text-text">
+                  <button type="button" onClick={() => navigate(`/knowledge/${src.id}`)} className="flex min-h-[44px] max-w-full cursor-pointer items-center truncate text-left text-[15px] font-bold text-text">
                     {src.name}
                   </button>
                   {src.description && <p className="mt-0.5 line-clamp-2 text-[12px] text-text-muted">{src.description}</p>}
@@ -253,6 +253,10 @@ export function Knowledge() {
                     <RotateCcw className="h-4 w-4" aria-hidden="true" /> Aktifkan
                   </button>
                 )}
+                <button type="button" aria-label={`Hapus ${src.name}`} onClick={() => setDeleting(src)}
+                  className="flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-danger/30 px-3 text-[13px] font-semibold text-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/40">
+                  <Trash2 className="h-4 w-4" aria-hidden="true" /> Hapus
+                </button>
               </div>
             </Card>
           </li>

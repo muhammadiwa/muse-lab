@@ -94,7 +94,7 @@ export function Register() {
               type="button"
               onClick={() => setShowPassword((v) => !v)}
               aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
-              className="cursor-pointer text-text-muted transition-colors hover:text-text"
+              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted transition-colors hover:text-text"
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -115,7 +115,7 @@ export function Register() {
               type="button"
               onClick={() => setShowConfirm((v) => !v)}
               aria-label={showConfirm ? "Sembunyikan password" : "Tampilkan password"}
-              className="cursor-pointer text-text-muted transition-colors hover:text-text"
+              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted transition-colors hover:text-text"
             >
               {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -150,7 +150,7 @@ export function Register() {
 
       <p className="mt-2 text-center text-[13px] text-text-muted">
         Sudah punya akun?{" "}
-        <Link to="/login" className="font-semibold text-brand-700 hover:underline">
+        <Link to="/login" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline">
           Masuk di sini
         </Link>
       </p>

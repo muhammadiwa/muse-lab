@@ -100,7 +100,7 @@ export function Login() {
               type="button"
               onClick={() => setShowPassword((v) => !v)}
               aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
-              className="cursor-pointer text-text-muted transition-colors hover:text-text"
+              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-text-muted transition-colors hover:text-text"
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -124,7 +124,7 @@ export function Login() {
           </Checkbox>
           <Link
             to="/forgot-password"
-            className="text-[13px] font-semibold text-brand-700 hover:underline"
+            className="flex min-h-[44px] items-center px-1 text-[13px] font-semibold text-brand-700 hover:underline"
           >
             Lupa password?
           </Link>
@@ -188,7 +188,7 @@ export function Login() {
 
       <p className="mt-4 text-center text-[13px] text-text-muted">
         Belum punya akun?{" "}
-        <Link to="/register" className="font-semibold text-brand-700 hover:underline">
+        <Link to="/register" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline">
           Daftar sekarang
         </Link>
       </p>

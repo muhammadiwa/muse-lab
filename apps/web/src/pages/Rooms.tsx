@@ -97,10 +97,12 @@ export function MemberPicker({
       {catalog.map((a) => {
         const picked = a.id in selected;
         return (
-          <div key={a.id} className="flex items-center gap-2 rounded-md px-1.5 py-1.5 hover:bg-surface-muted">
-            <Checkbox id={`member-${a.id}`} checked={picked} onChange={(v) => toggle(a, v)}>
-              <span className="font-semibold text-text">{a.display_name}</span>
-            </Checkbox>
+          <div key={a.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1.5 py-1.5 hover:bg-surface-muted">
+            <span className="min-w-0 flex-1">
+              <Checkbox id={`member-${a.id}`} checked={picked} onChange={(v) => toggle(a, v)}>
+                <span className="break-words font-semibold text-text">{a.display_name}</span>
+              </Checkbox>
+            </span>
             <span className="ml-auto flex items-center gap-2">
               <StatusPill status={a.presence ?? a.status} />
               <select

@@ -284,7 +284,7 @@ export function Settings() {
           </p>
         </div>
         <button type="button" onClick={() => setRevokeOpen(true)}
-          className="cursor-pointer rounded-md border border-danger/50 bg-surface px-4 py-2.5 text-[14px] font-semibold text-danger transition-colors hover:bg-danger/10">
+          className="min-h-[46px] cursor-pointer rounded-md border border-danger/50 bg-surface px-4 py-2.5 text-[14px] font-semibold text-danger transition-colors hover:bg-danger/10">
           Revoke Sessions
         </button>
       </div>
@@ -385,7 +385,7 @@ export function Settings() {
                   <dl className="space-y-1.5 text-[13px]">
                     <div className="flex justify-between">
                       <dt className="text-text-muted">Gateway</dt>
-                      <dd className="font-semibold text-brand-700">
+                      <dd className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 md:min-h-0">
                         {gateway ? `${gateway.agents_ready}/${gateway.agents_total} agent siap` : "—"}
                       </dd>
                     </div>
@@ -507,7 +507,7 @@ export function Settings() {
                   </div>
                 )}
                 <p className="mt-3 text-[13px]">
-                  <Link to="/gateway" className="font-semibold text-brand-700">Lihat keadaan gateway →</Link>
+                  <Link to="/gateway" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 md:min-h-0">Lihat keadaan gateway →</Link>
                 </p>
               </Card>
               {revokeCard}
@@ -687,6 +687,11 @@ export function Settings() {
               </div>
             </div>
           )}
+                  <div className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 mt-4 md:hidden">
+            <Button type="submit" loading={saving} className="w-full shadow-popover">
+              <Save className="h-4 w-4" /> Simpan Perubahan
+            </Button>
+          </div>
         </form>
       )}
 

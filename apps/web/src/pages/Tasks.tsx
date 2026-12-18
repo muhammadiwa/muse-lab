@@ -327,7 +327,7 @@ export function Tasks() {
                         )}
                         <button
                           type="button" onClick={() => void toggleEvents(run)}
-                          className="cursor-pointer rounded-lg border border-border px-2.5 py-1.5 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text"
+                          className="flex min-h-[44px] cursor-pointer items-center rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-text-muted hover:bg-surface-muted hover:text-text md:min-h-0 md:px-2.5"
                         >
                           {events[run.id] ? "Sembunyikan event" : "Lihat event"}
                         </button>
@@ -338,7 +338,7 @@ export function Tasks() {
                       {run.finished_at ? ` · selesai ${fmtDate(run.finished_at)}` : ""}
                       {run.error_code ? ` · error ${run.error_code}` : ""}
                     </p>
-                    {run.result_summary && <p className="mt-1 text-[13px] text-text">{run.result_summary}</p>}
+                    {run.result_summary && <p className="mt-1 break-words text-[13px] text-text">{run.result_summary}</p>}
                     {events[run.id] && (
                       events[run.id].length === 0 ? (
                         <p className="mt-2 text-[12px] text-text-muted">Tidak ada event tercatat.</p>
@@ -373,6 +373,6 @@ function Pill({ active, onClick, children }: { active: boolean; onClick: () => v
 
 function IconBtn({ title, onClick, children }: { title: string; onClick?: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" title={title} aria-label={title} onClick={onClick} className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface-muted hover:text-text">{children}</button>
+    <button type="button" title={title} aria-label={title} onClick={onClick} className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface-muted hover:text-text md:h-9 md:w-9">{children}</button>
   );
 }

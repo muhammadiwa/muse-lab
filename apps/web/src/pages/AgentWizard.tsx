@@ -218,7 +218,7 @@ export function AgentWizard() {
       <button type="button" onClick={() => navigate("/agents")} className="mb-4 flex min-h-[44px] md:min-h-0 cursor-pointer items-center gap-1 pr-2 text-[13px] font-semibold text-text-muted hover:text-text">
         <ArrowLeft className="h-4 w-4" /> Kembali ke Manajemen Agent
       </button>
-      <div className="mb-4 flex items-start justify-between gap-4">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-text">Buat Muse Agent Baru</h1>
           <p className="mt-1 text-sm text-text-muted">Konfigurasikan identitas, binding akun Muse Agent, skill, dan akses MCP tools.</p>
@@ -230,11 +230,11 @@ export function AgentWizard() {
       <nav aria-label="Langkah pembuatan agent" className="mb-6 grid grid-cols-3 gap-2">
         {STEPS.map((s, i) => (
           <button key={s.key} type="button" onClick={() => goStep(i)} aria-current={stepIdx === i ? "step" : undefined}
-            className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${stepIdx === i ? "border-brand-700 bg-brand-50" : "border-border bg-surface hover:bg-surface-muted"}`}>
+            className={`flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${stepIdx === i ? "border-brand-700 bg-brand-50" : "border-border bg-surface hover:bg-surface-muted"}`}>
             <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${stepIdx === i ? "bg-brand-700 text-white" : i < stepIdx ? "bg-brand-100 text-brand-800" : "bg-surface-muted text-text-muted"}`}>
               {i < stepIdx ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : i + 1}
             </span>
-            <span className={`text-[13px] font-semibold ${stepIdx === i ? "text-brand-800" : "text-text"}`}>{s.label}</span>
+            <span className={`text-[13px] font-semibold ${stepIdx === i ? "text-brand-800" : "text-text max-[479px]:hidden"}`}>{s.label}</span>
           </button>
         ))}
       </nav>
@@ -376,9 +376,9 @@ export function AgentWizard() {
             </Card>
           )}
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => navigate("/agents")}>Batal</Button>
-            <div className="flex flex-1 justify-end gap-2">
+            <div className="flex flex-1 flex-wrap justify-end gap-2">
               {stepIdx > 0 && (
                 <Button variant="secondary" onClick={() => goStep(stepIdx - 1)}>Kembali</Button>
               )}

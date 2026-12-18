@@ -17,7 +17,7 @@ export function ForgotPassword() {
       </p>
       <p className="mt-7 text-center text-sm text-text-muted">
         Kembali ke{" "}
-        <Link to="/login" className="font-semibold text-brand-700 hover:underline">
+        <Link to="/login" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline">
           halaman masuk
         </Link>
       </p>
@@ -37,7 +37,7 @@ export function OAuthInfo() {
       </p>
       <p className="mt-4 text-center text-[13px] text-text-muted">
         Kembali ke{" "}
-        <Link to="/login" className="font-semibold text-brand-700 hover:underline">
+        <Link to="/login" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline">
           halaman masuk
         </Link>
       </p>
@@ -52,7 +52,7 @@ function StaticPage({ title, children }: { title: string; children: React.ReactN
         <h1 className="text-2xl font-extrabold tracking-tight text-text">{title}</h1>
         <div className="mt-4 space-y-3 text-sm leading-relaxed text-text-muted">{children}</div>
         <p className="mt-8 text-sm">
-          <Link to="/login" className="font-semibold text-brand-700 hover:underline">
+          <Link to="/login" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 hover:underline">
             Kembali ke halaman masuk
           </Link>
         </p>

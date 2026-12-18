@@ -123,8 +123,8 @@ export function Audit() {
                 </div>
                 <p className="mt-1 text-[12px] text-text-muted">{fmtDate(a.created_at)}</p>
                 <dl className="mt-2 space-y-1 text-[12px]">
-                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Resource</dt><dd className="min-w-0 truncate text-right font-semibold text-text">{a.resource_type} · {a.resource_id}</dd></div>
-                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Aktor</dt><dd className="min-w-0 truncate text-right font-semibold capitalize text-text">{a.actor_type} · {a.actor_id}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Resource</dt><dd className="min-w-0 break-all text-right font-semibold text-text">{a.resource_type} · {a.resource_id}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="shrink-0 text-text-muted">Aktor</dt><dd className="min-w-0 break-all text-right font-semibold capitalize text-text">{a.actor_type} · {a.actor_id}</dd></div>
                 </dl>
               </Card>
             </li>

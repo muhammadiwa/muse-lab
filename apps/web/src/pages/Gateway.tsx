@@ -45,8 +45,8 @@ function Metric({ label, value, sub }: { label: string; value: string; sub?: str
 
 function ArchRow({ name, value }: { name: string; value: string }) {
   return (
-    <div className="flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2 text-[13px]">
-      <span className="font-medium text-text">{name}</span>
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 rounded-md border border-border bg-surface px-3 py-2 text-[13px]">
+      <span className="min-w-0 font-medium text-text">{name}</span>
       <span className="font-semibold text-brand-700">{value}</span>
     </div>
   );
@@ -181,8 +181,8 @@ export function Gateway() {
                       {data.agents.length === 0 ? (
                         <p className="text-[13px] text-text-muted">Belum ada agent terdaftar.</p>
                       ) : data.agents.slice(0, 6).map((a) => (
-                        <div key={a.id} className="flex items-center justify-between py-1 text-[13px]">
-                          <Link to={`/agents/${a.id}`} className="font-medium text-text hover:text-brand-700">{a.name}</Link>
+                        <div key={a.id} className="flex items-center justify-between gap-2 text-[13px]">
+                          <Link to={`/agents/${a.id}`} className="flex min-h-[44px] min-w-0 items-center truncate font-medium text-text hover:text-brand-700 md:min-h-0 md:py-1">{a.name}</Link>
                           <StatusPill status={a.status} />
                         </div>
                       ))}
@@ -216,11 +216,11 @@ export function Gateway() {
                     {data.mcp_servers.length === 0 ? (
                       <div className="rounded-md border border-dashed border-border px-3 py-6 text-center text-[13px] text-text-muted">
                         Belum ada MCP server terhubung.{" "}
-                        <Link to="/mcp/new" className="font-semibold text-brand-700">Tambah MCP server</Link>
+                        <Link to="/mcp/new" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 md:min-h-0">Tambah MCP server</Link>
                       </div>
                     ) : data.mcp_servers.slice(0, 6).map((m) => (
-                      <div key={m.id} className="flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2.5 text-[13px]">
-                        <Link to={`/mcp/${m.id}`} className="font-medium text-text hover:text-brand-700">{m.name} MCP</Link>
+                      <div key={m.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2.5 text-[13px]">
+                        <Link to={`/mcp/${m.id}`} className="flex min-h-[44px] min-w-0 items-center truncate font-medium text-text hover:text-brand-700 md:min-h-0">{m.name} MCP</Link>
                         <span className={m.status === "connected" ? "font-semibold text-brand-700" : "font-medium text-warning"}>
                           {m.avg_latency_ms !== null ? fmtMs(m.avg_latency_ms) : m.status}
                         </span>
@@ -352,7 +352,7 @@ export function Gateway() {
             <div className="mt-4 flex flex-col gap-3 md:hidden">
               {data.mcp_servers.length === 0 ? (
                 <Card className="py-10 text-center text-sm text-text-muted">
-                  Belum ada MCP server. <Link to="/mcp/new" className="font-semibold text-brand-700">Tambah MCP server</Link>
+                  Belum ada MCP server. <Link to="/mcp/new" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 md:min-h-0">Tambah MCP server</Link>
                 </Card>
               ) : data.mcp_servers.map((m) => (
                 <Card key={m.id} className="p-4">
@@ -405,7 +405,7 @@ export function Gateway() {
                   ))}
                   {data.mcp_servers.length === 0 && (
                     <tr><td colSpan={7} className="px-4 py-8 text-center text-text-muted">
-                      Belum ada MCP server. <Link to="/mcp/new" className="font-semibold text-brand-700">Tambah MCP server</Link>
+                      Belum ada MCP server. <Link to="/mcp/new" className="inline-flex min-h-[44px] items-center px-1 font-semibold text-brand-700 md:min-h-0">Tambah MCP server</Link>
                     </td></tr>
                   )}
                 </tbody>
