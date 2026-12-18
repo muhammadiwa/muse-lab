@@ -19,9 +19,10 @@ Multi-Agent Management & Orchestration Platform — control plane untuk mengelol
 - Notifikasi in-app (M6): dihasilkan dari event nyata (approval pending, run/workflow terminal, sesi akun perlu perhatian, backup), badge unread, tandai dibaca, retensi notifikasi terbaca. Fondasi Web Push (subscription tersimpan) tersedia, tetapi pengiriman push belum aktif: pengirim push belum diimplementasikan, jadi mengisi `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` saja tidak membuat push terkirim.
 - Backup/restore (M6): ekspor workspace terenkripsi AES-256-GCM dengan kunci Argon2id dari password; impor merge-upsert tanpa menghapus. Secret vault tidak pernah diekspor — akun/server MCP dipulihkan tanpa kredensial dan harus di-reconnect. UI di `/backup`.
 
+- Gateway (`/gateway`), knowledge base (`/knowledge`, pencarian full-text PostgreSQL — bukan embedding semantik), dan settings (`/settings`, semua kontrol tersimpan dan ditegakkan engine) sudah terimplementasi mengikuti desain Stitch 04/08/08b/10; tidak ada lagi halaman placeholder.
+
 ## Yang belum tersedia
 
-- Gateway (`/gateway`), knowledge base (`/knowledge`, pencarian full-text PostgreSQL — bukan embedding semantik), dan settings (`/settings`, semua kontrol tersimpan dan ditegakkan engine) sudah terimplementasi mengikuti desain Stitch 04/08/08b/10; tidak ada lagi halaman placeholder.
 - Logout, reset password, OAuth, RBAC per endpoint, MFA, pengiriman Web Push (pengirim belum diimplementasikan; kunci VAPID saja tidak cukup), dan deployment produksi lengkap belum dikerjakan (M7). Token usage: protokol gateway Muse yang teramati tidak mengirim hitungan token, jadi kartu Total Tokens hanya terisi bila provider benar-benar melaporkannya (field token eksplisit di payload stream ditangkap dan disimpan ke `task_runs.usage`); tidak ada angka karangan.
 
 ## Stack

@@ -32,9 +32,11 @@ Batasan produk yang wajib dipertahankan:
 
 ## 2. Status pengembangan saat ini
 
-Audit 17 Desember 2026 mencatat progres sekitar **64%** (96,5/150) sebelum M6. Setelah M6
-(workflow, analytics, notifikasi, backup/restore) selesai pada hari yang sama, fase
-**M0–M6 pada dasarnya selesai**; **M7 belum**. Persentase baru belum diaudit ulang.
+Audit 17 Desember 2026 mencatat progres sekitar **64%** (96,5/150) sebelum M6. Audit ulang
+18 Desember 2026 dengan metode dan denominator yang sama mencatat **≈84%** (126/150);
+fase **M0–M6 pada dasarnya selesai**; **M7 (hardening/produksi) belum**. Sisa terbesar ada
+di keamanan/auth (RBAC, MFA, reset password, rate limit, fail-fast secret) dan deployment
+produksi (TLS, CI GitHub belum terverifikasi karena commit lokal belum di-push).
 
 | Area | Status nyata |
 |---|---|
