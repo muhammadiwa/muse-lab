@@ -15,6 +15,9 @@ var (
 	ErrUnauthenticated     = errors.New("unauthenticated")
 	ErrForbidden           = errors.New("forbidden")
 	ErrProviderUnreachable = errors.New("provider unreachable")
+	// ErrMFARequired: password was correct but a TOTP/recovery code is
+	// still needed. Distinct so the login UI can ask for the code.
+	ErrMFARequired = errors.New("mfa required")
 )
 
 // ValidationError carries a human-readable message that is safe to show
@@ -44,6 +47,12 @@ type User struct {
 	DisplayName  string
 	PasswordHash string
 	MFAEnabled   bool
+	// Envelope-encrypted TOTP secret (active + pending enrollment).
+	// Never serialized to API responses.
+	MFASecretCiphertext  []byte
+	MFASecretWrappedKey  []byte
+	MFAPendingCiphertext []byte
+	MFAPendingWrappedKey []byte
 	// TokenVersion invalidates outstanding tokens when bumped (revoke
 	// all sessions / password change).
 	TokenVersion int

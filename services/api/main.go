@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -26,6 +28,18 @@ import (
 )
 
 func main() {
+	// Operator password reset (single-user self-host, no email service):
+	//   api reset-password <email>
+	// Reads the new password from stdin (one line), hashes it, bumps
+	// token_version (all sessions revoked) and disables MFA so a locked
+	// out owner can get back in. Requires the same env as the server.
+	if len(os.Args) > 1 && os.Args[1] == "reset-password" {
+		if err := runResetPassword(os.Args[2:]); err != nil {
+			slog.Error("reset-password failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
@@ -83,6 +97,7 @@ func run() error {
 	}
 
 	authSvc := application.NewAuthUseCase(store, hasher, tokens, audit)
+	authSvc.SetVault(vaultAdapter)
 	wsSvc := application.NewWorkspaceUseCase(store, audit)
 	accountsSvc := application.NewAccountUseCase(store, store, store, vaultAdapter, museAdapter, audit, extraProviders...)
 	agentsSvc := application.NewAgentUseCase(store, store, store, vaultAdapter, audit, providers...)
@@ -190,4 +205,48 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+func runResetPassword(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: api reset-password <email>  (new password read from stdin)")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pool, err := postgres.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := postgres.RunMigrations(ctx, pool); err != nil {
+		return err
+	}
+	store := postgres.NewStore(pool)
+	user, err := store.GetUserByEmail(ctx, args[0])
+	if err != nil {
+		return fmt.Errorf("user %q not found", args[0])
+	}
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1024))
+	if err != nil {
+		return err
+	}
+	password := strings.TrimRight(string(raw), "\r\n")
+	if len(password) < 8 {
+		return fmt.Errorf("new password must be at least 8 characters (read from stdin)")
+	}
+	hash, err := security.NewArgon2Hasher().Hash(ctx, password)
+	if err != nil {
+		return err
+	}
+	if _, err := store.UpdatePasswordHash(ctx, user.ID, hash); err != nil {
+		return err
+	}
+	if err := store.DisableMFA(ctx, user.ID); err != nil {
+		return err
+	}
+	fmt.Printf("Password for %s reset; all sessions revoked and MFA disabled. Log in with the new password.\n", user.Email)
+	return nil
 }

@@ -96,7 +96,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     navigate(q ? `${target}?q=${encodeURIComponent(q)}` : target);
   }
 
-  function logout() {
+  async function logout() {
+    // Server-side logout: revoke access+refresh tokens and clear the
+    // HttpOnly refresh cookie, then drop the local access token.
+    try {
+      await api.post("/auth/logout", {});
+    } catch {
+      // Even if the request fails, local state must not keep the session.
+    }
     clearTokens();
     navigate("/login");
   }
@@ -280,7 +287,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => { setUserOpen(false); logout(); }}
+                  onClick={() => { setUserOpen(false); void logout(); }}
                   className="flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium text-danger transition-colors hover:bg-danger/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40"
                 >
                   <LogOut className="h-4 w-4 shrink-0" /> Keluar

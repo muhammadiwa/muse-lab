@@ -56,6 +56,8 @@ func mapError(err error) (int, string, string) {
 	switch {
 	case errors.Is(err, domain.ErrInvalidInput):
 		return http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Request tidak valid"
+	case errors.Is(err, domain.ErrMFARequired):
+		return http.StatusUnauthorized, "MFA_REQUIRED", "Kode MFA (TOTP) atau recovery code diperlukan"
 	case errors.Is(err, domain.ErrUnauthenticated):
 		return http.StatusUnauthorized, "UNAUTHENTICATED", "Autentikasi diperlukan"
 	case errors.Is(err, domain.ErrForbidden):

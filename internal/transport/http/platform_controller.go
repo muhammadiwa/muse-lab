@@ -527,9 +527,16 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, domain.ErrInvalidInput)
 		return
 	}
-	if err := s.auth.ChangePassword(r.Context(), uid, req.CurrentPassword, req.NewPassword); err != nil {
+	sess, err := s.auth.ChangePassword(r.Context(), uid, req.CurrentPassword, req.NewPassword)
+	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"changed": true, "sessions_revoked": true})
+	// Other sessions are revoked via token_version; this session gets a
+	// fresh pair (new access token in body, refresh cookie rotated).
+	s.setRefreshCookie(w, r, sess.RefreshToken)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"changed": true, "other_sessions_revoked": true,
+		"access_token": sess.AccessToken, "access_expires_at": sess.AccessExpiry.Unix(),
+	})
 }

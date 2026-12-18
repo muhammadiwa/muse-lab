@@ -118,7 +118,7 @@ type authMiddleware struct {
 	// checkSession validates the token_version claim against the stored
 	// user row so revoked sessions die immediately. Nil skips the check
 	// (unit constructions without a user store).
-	checkSession func(ctx context.Context, userID uuid.UUID, version int) bool
+	checkSession func(ctx context.Context, userID uuid.UUID, version int, tokenID string) bool
 }
 
 func (m *authMiddleware) handler(next http.Handler) http.Handler {
@@ -133,7 +133,7 @@ func (m *authMiddleware) handler(next http.Handler) http.Handler {
 			writeError(w, r, errUnauthenticated())
 			return
 		}
-		if m.checkSession != nil && !m.checkSession(r.Context(), claims.UserID, claims.Version) {
+		if m.checkSession != nil && !m.checkSession(r.Context(), claims.UserID, claims.Version, claims.TokenID) {
 			writeError(w, r, errUnauthenticated())
 			return
 		}

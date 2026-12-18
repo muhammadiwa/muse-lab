@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Eye, EyeOff, Github, Lock, LogIn, Mail } from "lucide-react";
-import { api, type AuthResponse } from "../lib/api";
+import { api, ApiError, type AuthResponse } from "../lib/api";
 import { setAccessToken } from "../lib/auth";
 import { useSession } from "../lib/session";
 import { Button, Input, Checkbox } from "../components/ui";
@@ -14,6 +14,8 @@ export function Login() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(false);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
@@ -32,7 +34,14 @@ export function Login() {
     setError("");
     setLoading(true);
     try {
-      const res = await api.post<AuthResponse>("/auth/login", { email, password });
+      const res = await api.post<AuthResponse>("/auth/login", {
+        email, password,
+        ...(mfaRequired && mfaCode.trim()
+          ? (mfaCode.trim().length === 6
+              ? { totp_code: mfaCode.trim() }
+              : { recovery_code: mfaCode.trim() })
+          : {}),
+      });
       if (remember) {
         localStorage.setItem(REMEMBER_KEY, email.trim());
       } else {
@@ -43,7 +52,12 @@ export function Login() {
       await refresh();
       navigate("/");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login gagal");
+      if (err instanceof ApiError && err.code === "MFA_REQUIRED") {
+        setMfaRequired(true);
+        setError("Password benar. Masukkan kode MFA 6 digit dari aplikasi authenticator, atau recovery code.");
+      } else {
+        setError(err instanceof Error ? err.message : "Login gagal");
+      }
     } finally {
       setLoading(false);
     }
@@ -92,6 +106,17 @@ export function Login() {
             </button>
           }
         />
+
+        {mfaRequired && (
+          <Input
+            id="login-mfa-code"
+            label="Kode MFA / Recovery Code"
+            value={mfaCode}
+            onChange={setMfaCode}
+            placeholder="6 digit TOTP atau recovery code"
+            autoComplete="one-time-code"
+          />
+        )}
 
         <div className="flex items-center justify-between pt-0.5">
           <Checkbox id="remember" checked={remember} onChange={setRemember}>

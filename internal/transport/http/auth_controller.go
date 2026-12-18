@@ -54,7 +54,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeRateLimited(w, r, retry)
 		return
 	}
-	sess, err := s.auth.Login(r.Context(), application.LoginInput{Email: req.Email, Password: req.Password})
+	sess, err := s.auth.Login(r.Context(), application.LoginInput{Email: req.Email, Password: req.Password, TOTPCode: req.TOTPCode, RecoveryCode: req.RecoveryCode})
 	if err != nil {
 		if errors.Is(err, domain.ErrUnauthenticated) {
 			s.limiter.record(accountKey)
@@ -122,4 +122,102 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, userResponse{ID: u.ID.String(), Email: u.Email, DisplayName: u.DisplayName})
+}
+
+// handleLogout revokes the presented access + refresh tokens server-side
+// and clears the refresh cookie. Idempotent: always 200.
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	var req refreshRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	refreshToken := refreshTokenFromRequest(r, req.RefreshToken)
+	s.auth.Logout(r.Context(), bearerToken(r), refreshToken)
+	s.clearRefreshCookie(w, r)
+	writeJSON(w, http.StatusOK, map[string]any{"logged_out": true})
+}
+
+func (s *Server) handleMFAStatus(w http.ResponseWriter, r *http.Request) {
+	uid, ok := UserID(r.Context())
+	if !ok {
+		writeError(w, r, errUnauthenticated())
+		return
+	}
+	status, err := s.auth.MFAStatus(r.Context(), uid)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled": status.Enabled, "pending": status.Pending,
+		"recovery_codes_left": status.RecoveryCodesLeft,
+	})
+}
+
+func (s *Server) handleMFASetup(w http.ResponseWriter, r *http.Request) {
+	uid, ok := UserID(r.Context())
+	if !ok {
+		writeError(w, r, errUnauthenticated())
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	res, err := s.auth.SetupMFA(r.Context(), uid, req.Password)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"secret": res.Secret, "otpauth_uri": res.OTPAuthURI,
+		"message": "Tambahkan secret ini ke aplikasi authenticator, lalu verifikasi dengan kode 6 digit untuk mengaktifkan MFA.",
+	})
+}
+
+func (s *Server) handleMFAEnable(w http.ResponseWriter, r *http.Request) {
+	uid, ok := UserID(r.Context())
+	if !ok {
+		writeError(w, r, errUnauthenticated())
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	codes, err := s.auth.EnableMFA(r.Context(), uid, req.Code)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled": true, "recovery_codes": codes,
+		"message": "Simpan recovery code ini sekarang; hanya ditampilkan sekali dan masing-masing hanya bisa dipakai satu kali.",
+	})
+}
+
+func (s *Server) handleMFADisable(w http.ResponseWriter, r *http.Request) {
+	uid, ok := UserID(r.Context())
+	if !ok {
+		writeError(w, r, errUnauthenticated())
+		return
+	}
+	var req struct {
+		Password     string `json:"password"`
+		Code         string `json:"code"`
+		RecoveryCode string `json:"recovery_code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	if err := s.auth.DisableMFA(r.Context(), uid, req.Password, req.Code, req.RecoveryCode); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
 }

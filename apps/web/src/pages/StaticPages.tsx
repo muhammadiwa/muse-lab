@@ -9,8 +9,11 @@ export function ForgotPassword() {
         Lupa Password
       </h1>
       <p className="mx-auto mt-2 max-w-xs text-center text-sm text-text-muted">
-        Reset password mandiri belum tersedia pada versi ini. Silakan hubungi
-        administrator workspace Anda untuk mengatur ulang password.
+        Muse Lab berjalan self-hosted tanpa layanan email, jadi reset
+        password dilakukan pemilik server dari terminal: jalankan
+        perintah <code className="font-mono text-[13px]">api reset-password email-anda</code> lalu
+        masukkan password baru lewat stdin. Semua sesi lama dicabut dan MFA
+        dinonaktifkan agar Anda bisa masuk kembali.
       </p>
       <p className="mt-7 text-center text-sm text-text-muted">
         Kembali ke{" "}

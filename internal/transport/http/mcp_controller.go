@@ -449,7 +449,7 @@ func (s *Server) handleListToolBindings(w http.ResponseWriter, r *http.Request) 
 			"agent_id": b.AgentID, "agent_name": b.AgentName,
 			"agent_version_id": b.AgentVersionID, "version_no": b.VersionNo,
 			"is_active_version": b.IsActiveVersion,
-			"enabled": b.Binding.Enabled, "approval_mode": string(b.Binding.ApprovalMode),
+			"enabled":           b.Binding.Enabled, "approval_mode": string(b.Binding.ApprovalMode),
 			"limits": b.Binding.Limits,
 		})
 	}

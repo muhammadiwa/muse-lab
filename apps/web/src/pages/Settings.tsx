@@ -4,7 +4,7 @@ import { Bell, Lock, Save, ShieldAlert } from "lucide-react";
 import {
   api, type Account, type GatewayOverview, type McpServer, type WorkspaceSettings,
 } from "../lib/api";
-import { clearTokens } from "../lib/auth";
+import { clearTokens, setAccessToken } from "../lib/auth";
 import { useSession } from "../lib/session";
 import { Button, Card, Checkbox, HeroBand, Input, Modal, StatusPill } from "../components/ui";
 
@@ -58,6 +58,11 @@ export function Settings() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [revokeOpen, setRevokeOpen] = useState(false);
+  const [mfa, setMfa] = useState<{ enabled: boolean; pending: boolean; recovery_codes_left: number } | null>(null);
+  const [mfaPassword, setMfaPassword] = useState("");
+  const [mfaSecret, setMfaSecret] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [revoking, setRevoking] = useState(false);
 
   const load = useCallback(async () => {
@@ -82,6 +87,8 @@ export function Settings() {
         retentionDays: String(settings.notification_retention_days),
       });
       setDisplayName(settings.profile?.display_name ?? "");
+      api.get<{ enabled: boolean; pending: boolean; recovery_codes_left: number }>("/me/mfa")
+        .then(setMfa).catch(() => setMfa(null));
       setAccounts(accRes.accounts);
       setServers(srvRes.servers);
       setGateway(gw);
@@ -134,14 +141,60 @@ export function Settings() {
 
   async function changePassword() {
     try {
-      await api.post("/me/password", {
+      const res = await api.post<{ access_token: string }>("/me/password", {
         current_password: currentPassword, new_password: newPassword,
       });
-      // Password change revokes every session including this one.
-      clearTokens();
-      navigate("/login", { replace: true });
+      // Other sessions are revoked; this session continues with the
+      // fresh token pair the API issued.
+      setAccessToken(res.access_token);
+      setCurrentPassword("");
+      setNewPassword("");
+      setNotice("Password diganti. Sesi login lain dicabut; sesi ini tetap aktif.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal mengganti password");
+    }
+  }
+
+  async function setupMfa() {
+    try {
+      const res = await api.post<{ secret: string; otpauth_uri: string }>("/me/mfa/setup", { password: mfaPassword });
+      setMfaSecret(res.secret);
+      setNotice("Secret MFA dibuat. Tambahkan ke aplikasi authenticator, lalu masukkan kode 6 digit untuk mengaktifkan.");
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal memulai setup MFA");
+    }
+  }
+
+  async function enableMfa() {
+    try {
+      const res = await api.post<{ recovery_codes: string[] }>("/me/mfa/enable", { code: mfaCode.trim() });
+      setRecoveryCodes(res.recovery_codes);
+      setMfaSecret("");
+      setMfaCode("");
+      setMfaPassword("");
+      setMfa({ enabled: true, pending: false, recovery_codes_left: res.recovery_codes.length });
+      setNotice("MFA aktif. Simpan recovery code di bawah — hanya ditampilkan sekali.");
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Kode MFA tidak valid");
+    }
+  }
+
+  async function disableMfa() {
+    try {
+      await api.post("/me/mfa/disable", {
+        password: mfaPassword,
+        ...(mfaCode.trim().length === 6 ? { code: mfaCode.trim() } : { recovery_code: mfaCode.trim() }),
+      });
+      setMfa({ enabled: false, pending: false, recovery_codes_left: 0 });
+      setMfaPassword("");
+      setMfaCode("");
+      setRecoveryCodes([]);
+      setNotice("MFA dinonaktifkan.");
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal menonaktifkan MFA");
     }
   }
 
@@ -508,7 +561,7 @@ export function Settings() {
                 <Card>
                   <h2 className="mb-1 text-[16px] font-bold text-text">Ganti Password</h2>
                   <p className="mb-3 text-[13px] text-text-muted">
-                    Mengganti password mencabut semua sesi login, termasuk sesi ini.
+                    Mengganti password mencabut sesi login lain; sesi ini tetap aktif dengan token baru.
                   </p>
                   <div className="space-y-3">
                     <Input id="set-current-password" label="Password saat ini" type="password"
@@ -518,6 +571,54 @@ export function Settings() {
                     <Button variant="secondary" onClick={() => void changePassword()}>
                       Ganti Password
                     </Button>
+                  </div>
+                </Card>
+                <Card>
+                  <h2 className="mb-1 text-[16px] font-bold text-text">MFA (TOTP)</h2>
+                  <p className="mb-3 text-[13px] text-text-muted">
+                    {mfa?.enabled
+                      ? `MFA aktif. Recovery code tersisa: ${mfa.recovery_codes_left}. Login berikutnya meminta kode 6 digit dari aplikasi authenticator.`
+                      : "Aktifkan verifikasi dua langkah dengan aplikasi authenticator (TOTP). Tidak butuh layanan eksternal."}
+                  </p>
+                  <div className="space-y-3">
+                    <Input id="set-mfa-password" label="Password saat ini" type="password"
+                      value={mfaPassword} onChange={setMfaPassword} autoComplete="current-password" />
+                    {!mfa?.enabled && !mfaSecret && (
+                      <Button variant="secondary" onClick={() => void setupMfa()}>
+                        Mulai Setup MFA
+                      </Button>
+                    )}
+                    {mfaSecret && (
+                      <>
+                        <div className="rounded-md border border-border bg-surface-low p-3 text-[13px]">
+                          <p className="font-semibold text-text">Secret (tampilkan sekali)</p>
+                          <p className="mt-1 break-all font-mono text-[12px]">{mfaSecret}</p>
+                          <p className="mt-1 text-text-muted">Masukkan secret ini ke aplikasi authenticator Anda (akun: Muse Lab), lalu verifikasi kodenya.</p>
+                        </div>
+                        <Input id="set-mfa-code" label="Kode 6 digit" value={mfaCode}
+                          onChange={setMfaCode} autoComplete="one-time-code" />
+                        <Button variant="secondary" onClick={() => void enableMfa()}>
+                          Aktifkan MFA
+                        </Button>
+                      </>
+                    )}
+                    {mfa?.enabled && (
+                      <>
+                        <Input id="set-mfa-disable-code" label="Kode MFA / Recovery Code" value={mfaCode}
+                          onChange={setMfaCode} autoComplete="one-time-code" />
+                        <Button variant="secondary" onClick={() => void disableMfa()}>
+                          Nonaktifkan MFA
+                        </Button>
+                      </>
+                    )}
+                    {recoveryCodes.length > 0 && (
+                      <div className="rounded-md border border-warning/40 bg-warning/5 p-3 text-[13px]">
+                        <p className="font-semibold text-text">Recovery code (simpan sekarang, hanya sekali tampil)</p>
+                        <ul className="mt-1 grid grid-cols-2 gap-1 font-mono text-[12px]">
+                          {recoveryCodes.map((code) => <li key={code}>{code}</li>)}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 </Card>
               </div>

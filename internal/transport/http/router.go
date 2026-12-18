@@ -77,6 +77,7 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 		api.With(authLimit).Post("/auth/register", s.handleRegister)
 		api.With(authLimit).Post("/auth/login", s.handleLogin)
 		api.With(authLimit).Post("/auth/refresh", s.handleRefresh)
+		api.With(authLimit).Post("/auth/logout", s.handleLogout)
 		// Public workflow webhook trigger: authenticated by the
 		// per-workflow secret, not a user session.
 		api.With(webhookLimit).Post("/hooks/workflows/{workflowId}", s.handleWorkflowWebhook)
@@ -91,6 +92,10 @@ func (s *Server) Handler(corsOrigins []string) http.Handler {
 			protected.Get("/me", s.handleMe)
 			protected.Patch("/me", s.handleUpdateMe)
 			protected.Post("/me/password", s.handleChangePassword)
+			protected.Get("/me/mfa", s.handleMFAStatus)
+			protected.Post("/me/mfa/setup", s.handleMFASetup)
+			protected.Post("/me/mfa/enable", s.handleMFAEnable)
+			protected.Post("/me/mfa/disable", s.handleMFADisable)
 
 			protected.Get("/gateway/overview", s.handleGatewayOverview)
 			protected.Get("/knowledge", s.handleListKnowledge)

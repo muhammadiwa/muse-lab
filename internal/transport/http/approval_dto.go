@@ -54,9 +54,9 @@ type mcpServerRequest struct {
 	TimeoutMs    int            `json:"timeout_ms,omitempty"`
 	EgressPolicy map[string]any `json:"egress_policy,omitempty"`
 	// Secret is write-only: encrypted into the vault, never returned.
-	Secret      string `json:"secret,omitempty"`
-	AuthMode    string `json:"auth_mode,omitempty"`
-	AuthHeader  string `json:"auth_header,omitempty"`
+	Secret     string `json:"secret,omitempty"`
+	AuthMode   string `json:"auth_mode,omitempty"`
+	AuthHeader string `json:"auth_header,omitempty"`
 }
 
 type updateMCPServerRequest struct {
@@ -87,25 +87,25 @@ type discoverApplyRequest struct {
 }
 
 type discoverApplyTool struct {
-	ToolName   string `json:"tool_name"`
-	RiskLevel  string `json:"risk_level,omitempty"`
+	ToolName  string `json:"tool_name"`
+	RiskLevel string `json:"risk_level,omitempty"`
 }
 
 type mcpServerResponse struct {
-	ID           uuid.UUID              `json:"id"`
-	WorkspaceID  uuid.UUID              `json:"workspace_id"`
-	Name         string                 `json:"name"`
-	Transport    domain.MCPTransport    `json:"transport"`
-	Endpoint      *string                `json:"endpoint,omitempty"`
-	SecretRefID   *uuid.UUID             `json:"secret_ref_id,omitempty"`
-	HasSecret     bool                   `json:"has_secret"`
-	Status        domain.MCPServerStatus `json:"status"`
-	TimeoutMs     int                    `json:"timeout_ms"`
-	EgressPolicy  map[string]any         `json:"egress_policy"`
-	LastProbeAt   *time.Time             `json:"last_probe_at,omitempty"`
-	LastProbeError *string               `json:"last_probe_error,omitempty"`
-	CreatedAt     time.Time              `json:"created_at"`
-	UpdatedAt     time.Time              `json:"updated_at"`
+	ID             uuid.UUID              `json:"id"`
+	WorkspaceID    uuid.UUID              `json:"workspace_id"`
+	Name           string                 `json:"name"`
+	Transport      domain.MCPTransport    `json:"transport"`
+	Endpoint       *string                `json:"endpoint,omitempty"`
+	SecretRefID    *uuid.UUID             `json:"secret_ref_id,omitempty"`
+	HasSecret      bool                   `json:"has_secret"`
+	Status         domain.MCPServerStatus `json:"status"`
+	TimeoutMs      int                    `json:"timeout_ms"`
+	EgressPolicy   map[string]any         `json:"egress_policy"`
+	LastProbeAt    *time.Time             `json:"last_probe_at,omitempty"`
+	LastProbeError *string                `json:"last_probe_error,omitempty"`
+	CreatedAt      time.Time              `json:"created_at"`
+	UpdatedAt      time.Time              `json:"updated_at"`
 }
 
 func toMCPServerResponse(s *domain.MCPServer) mcpServerResponse {
@@ -133,17 +133,17 @@ type updateMCPToolRequest struct {
 }
 
 type mcpToolResponse struct {
-	ID          uuid.UUID        `json:"id"`
-	WorkspaceID uuid.UUID        `json:"workspace_id"`
-	ServerID    uuid.UUID        `json:"server_id"`
-	ToolName    string           `json:"tool_name"`
-	Description *string          `json:"description,omitempty"`
-	InputSchema  map[string]any     `json:"input_schema,omitempty"`
-	OutputSchema map[string]any     `json:"output_schema,omitempty"`
-	Enabled     bool             `json:"enabled"`
-	RiskLevel   domain.RiskLevel `json:"risk_level"`
-	CreatedAt   time.Time        `json:"created_at"`
-	UpdatedAt   time.Time        `json:"updated_at"`
+	ID           uuid.UUID        `json:"id"`
+	WorkspaceID  uuid.UUID        `json:"workspace_id"`
+	ServerID     uuid.UUID        `json:"server_id"`
+	ToolName     string           `json:"tool_name"`
+	Description  *string          `json:"description,omitempty"`
+	InputSchema  map[string]any   `json:"input_schema,omitempty"`
+	OutputSchema map[string]any   `json:"output_schema,omitempty"`
+	Enabled      bool             `json:"enabled"`
+	RiskLevel    domain.RiskLevel `json:"risk_level"`
+	CreatedAt    time.Time        `json:"created_at"`
+	UpdatedAt    time.Time        `json:"updated_at"`
 }
 
 func toMCPToolResponse(t *domain.MCPTool) mcpToolResponse {
