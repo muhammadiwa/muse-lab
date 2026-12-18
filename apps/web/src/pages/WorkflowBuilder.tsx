@@ -145,6 +145,7 @@ export function WorkflowBuilder() {
   const draftsRef = useRef<StepDraft[]>([]);
   draftsRef.current = drafts;
   const viewRef = useRef(view);
+  const pinchRef = useRef<{ pointers: Map<number, { x: number; y: number }>; dist: number; view: Viewport; mid: { x: number; y: number } } | null>(null);
   viewRef.current = view;
 
   const selectedKey = selectedKeys[selectedKeys.length - 1] ?? "__trigger";
@@ -504,8 +505,6 @@ export function WorkflowBuilder() {
       return { zoom, x: cx - wx * zoom, y: cy - wy * zoom };
     });
   }
-
-  const pinchRef = useRef<{ pointers: Map<number, { x: number; y: number }>; dist: number; view: Viewport; mid: { x: number; y: number } } | null>(null);
 
   // Background pointer: drag = pan, shift+drag = marquee multi-select,
   // plain click clears selection, two fingers = pinch zoom (touch).
