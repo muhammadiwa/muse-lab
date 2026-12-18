@@ -247,6 +247,21 @@ func TestWorkflowCancelAndRetryIntegration(t *testing.T) {
 	if err := h.agents.Publish(h.ctx, h.wsID, h.userID, agent.ID, ver.ID); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
+	// Bind a primary account so the workflow passes the publish gate;
+	// the binding is removed again after publish so the step task still
+	// fails at validation (no_binding) when the run executes.
+	bindAcc, err := h.accounts.Connect(h.ctx, ConnectAccountInput{
+		WorkspaceID: h.wsID, UserID: h.userID, ProviderKey: "mock",
+		Credential: "m6-bind-" + uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatalf("connect bind account: %v", err)
+	}
+	if err := h.agents.SetBindings(h.ctx, h.wsID, h.userID, agent.ID, []BindingInput{
+		{AccountID: bindAcc.ID, Role: domain.BindingPrimary},
+	}); err != nil {
+		t.Fatalf("bind account: %v", err)
+	}
 	okAgent := h.makeMockAgent(t, "wf-ok-"+h.suffix)
 
 	wf, err := h.ops.CreateWorkflow(h.ctx, WorkflowInput{
@@ -262,6 +277,9 @@ func TestWorkflowCancelAndRetryIntegration(t *testing.T) {
 	}
 	if _, err := h.ops.SetWorkflowStatus(h.ctx, h.wsID, h.userID, wf.ID, domain.WorkflowPublished); err != nil {
 		t.Fatalf("publish workflow: %v", err)
+	}
+	if err := h.agents.SetBindings(h.ctx, h.wsID, h.userID, agent.ID, nil); err != nil {
+		t.Fatalf("unbind account after publish: %v", err)
 	}
 	run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, map[string]any{"prompt": "uji"})
 	if err != nil {

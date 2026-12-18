@@ -234,13 +234,14 @@ func TestWorkflowRetryContinueAndTimeoutIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create bad agent: %v", err)
 	}
+	// Draft + test run: the unpublished agent cannot pass the publish gate.
 	wf := h.makeWorkflow(t, "rc-main-"+h.suffix, []WorkflowStepInput{
 		{StepKey: "gagal", Name: "Gagal Terus", AgentID: bad.ID, PromptTemplate: "x",
 			MaxRetry: 1, OnError: "continue"},
 		{StepKey: "lanjut", Name: "Tetap Lanjut", AgentID: good.ID, PromptTemplate: "lanjut",
 			DependsOn: []string{"gagal"}},
-	}, true)
-	run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
+	}, false)
+	run, err := h.ops.StartWorkflowTestRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
 	if err != nil {
 		t.Fatalf("start run: %v", err)
 	}

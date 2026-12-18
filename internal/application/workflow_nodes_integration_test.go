@@ -309,6 +309,8 @@ func TestWorkflowAdapterNodeIntegration(t *testing.T) {
 
 func TestWorkflowAdapterUnregisteredServerFailsHonestly(t *testing.T) {
 	h := setupOps(t)
+	// Draft: the publish gate rejects an unregistered MCP target, so the
+	// honest-failure path is exercised through a test run instead.
 	wf := h.makeWorkflow(t, "adapter-missing-"+h.suffix, []WorkflowStepInput{
 		{StepKey: "ig", Name: "Instagram Adapter", Kind: "adapter",
 			Config: map[string]any{
@@ -319,9 +321,13 @@ func TestWorkflowAdapterUnregisteredServerFailsHonestly(t *testing.T) {
 					"text": "{{input}}",
 				},
 			}},
-	}, true)
+	}, false)
+	if _, err := h.ops.SetWorkflowStatus(h.ctx, h.wsID, h.userID, wf.ID, domain.WorkflowPublished); err == nil ||
+		!strings.Contains(err.Error(), "belum terdaftar") {
+		t.Fatalf("publish unregistered adapter err = %v, want validation rejection", err)
+	}
 
-	run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID,
+	run, err := h.ops.StartWorkflowTestRun(h.ctx, h.wsID, h.userID, wf.ID,
 		map[string]any{"prompt": "halo"})
 	if err != nil {
 		t.Fatalf("start run: %v", err)
@@ -452,12 +458,14 @@ func TestWorkflowRetryBackoffIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
+	// Draft + test run: an agent without a published version cannot pass
+	// the publish gate, but backoff behavior still needs proving.
 	wf := h.makeWorkflow(t, "backoff-"+h.suffix, []WorkflowStepInput{
 		{StepKey: "gagal", Name: "Selalu Gagal", AgentID: agent.ID, PromptTemplate: "kerja",
 			MaxRetry: 2, RetryBackoffSeconds: 30},
-	}, true)
+	}, false)
 
-	run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
+	run, err := h.ops.StartWorkflowTestRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
 	if err != nil {
 		t.Fatalf("start run: %v", err)
 	}
@@ -501,15 +509,16 @@ func TestWorkflowEscalationIntegration(t *testing.T) {
 		t.Fatalf("create broken agent: %v", err)
 	}
 	helper := h.makeMockAgent(t, "esc-helper-"+h.suffix)
+	// Draft + test run: the broken agent cannot pass the publish gate.
 	wf := h.makeWorkflow(t, "escalation-"+h.suffix, []WorkflowStepInput{
 		{StepKey: "utama", Name: "Utama", AgentID: broken.ID, PromptTemplate: "kerja utama",
 			OnError: "escalate", EscalateTo: "penolong"},
 		{StepKey: "penolong", Name: "Penolong", AgentID: helper.ID, PromptTemplate: "tangani eskalasi"},
 		{StepKey: "lanjut", Name: "Lanjut", AgentID: helper.ID, PromptTemplate: "lanjut setelah utama",
 			DependsOn: []string{"utama"}},
-	}, true)
+	}, false)
 
-	run, err := h.ops.StartWorkflowRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
+	run, err := h.ops.StartWorkflowTestRun(h.ctx, h.wsID, h.userID, wf.ID, nil)
 	if err != nil {
 		t.Fatalf("start run: %v", err)
 	}

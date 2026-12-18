@@ -399,8 +399,20 @@ func (u *OpsUseCase) SetWorkflowStatus(ctx context.Context, workspaceID, userID,
 		if w.Status == domain.WorkflowArchived || len(w.Steps) == 0 {
 			return nil, domain.ErrConflict
 		}
-		if _, err := domain.TopoSortSteps(w.Steps); err != nil {
+		// Publish gate (PRD acceptance): the full validation must pass —
+		// DAG shape, every agent runnable (published version, enabled
+		// primary binding, not archived), every MCP/adapter target
+		// registered, and the trigger fully configured. Publishing from
+		// the list/detail must not bypass what the builder's Validate
+		// button checks.
+		issues, err := u.validateWorkflowDefinition(ctx, w)
+		if err != nil {
 			return nil, err
+		}
+		if len(issues) > 0 {
+			return nil, &domain.ValidationError{
+				Message: "Workflow belum bisa dipublish: " + strings.Join(issues, " "),
+			}
 		}
 	case domain.WorkflowDraft:
 		if w.Status != domain.WorkflowPublished {
@@ -430,12 +442,20 @@ func (u *OpsUseCase) SetWorkflowStatus(ctx context.Context, workspaceID, userID,
 // ValidateWorkflow checks a saved definition the way the builder's
 // Validate button needs: DAG shape plus every agent step actually
 // runnable (published version + enabled primary account binding).
-// Returns human-readable issues; empty means valid.
+// Returns human-readable issues; empty means valid. The publish gate in
+// SetWorkflowStatus runs the same check, so no publish path bypasses it.
 func (u *OpsUseCase) ValidateWorkflow(ctx context.Context, workspaceID, id uuid.UUID) ([]string, error) {
 	w, err := u.store.GetWorkflow(ctx, workspaceID, id)
 	if err != nil {
 		return nil, err
 	}
+	return u.validateWorkflowDefinition(ctx, w)
+}
+
+// validateWorkflowDefinition is ValidateWorkflow over an already-loaded
+// definition (publish gate + Validate button share one implementation).
+func (u *OpsUseCase) validateWorkflowDefinition(ctx context.Context, w *domain.Workflow) ([]string, error) {
+	workspaceID := w.WorkspaceID
 	issues := []string{}
 	if len(w.Steps) == 0 {
 		issues = append(issues, "Workflow belum punya step.")
