@@ -10,7 +10,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o /out/api ./services/api
 
 # --- Runtime ---
 FROM alpine:3.20
-RUN adduser -D -H app
+RUN adduser -D -H app && mkdir -p /data/files /data/backups && chown -R app /data
 COPY --from=build /out/api /usr/local/bin/api
 USER app
 EXPOSE 8080

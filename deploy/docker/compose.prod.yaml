@@ -1,0 +1,133 @@
+# Muse Creative Lab — compose PRODUKSI (M7).
+#
+# Hanya Caddy yang membuka port publik (80/443, TLS otomatis Let's
+# Encrypt untuk MUSE_DOMAIN). API, web (nginx), dan PostgreSQL hanya
+# di jaringan internal compose — jangan pernah mempublikasikan port
+# mereka langsung.
+#
+# Pakai:
+#   cp deploy/docker/.env.prod.example deploy/docker/.env.prod
+#   # isi semua nilai wajib (secret kuat unik), lalu:
+#   docker compose -f deploy/docker/compose.prod.yaml \
+#     --env-file deploy/docker/.env.prod up -d --build
+#
+# Panduan lengkap: docs/DEPLOY_PRODUCTION.md
+# Compose lokal/dev ada di compose.yaml (APP_ENV=local) — bukan untuk produksi.
+
+name: muse-creative-lab-prod
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      MUSE_DOMAIN: ${MUSE_DOMAIN:?MUSE_DOMAIN wajib diisi (domain publik, mis. muse.example.com)}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      # Sertifikat sendiri (opsional): taruh cert+key di ./certs lalu
+      # aktifkan baris tls di Caddyfile dan mount ini:
+      # - ./certs:/etc/caddy/certs:ro
+    depends_on:
+      - web
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.web
+    restart: unless-stopped
+    # Tanpa ports: hanya Caddy yang menjangkau nginx ini.
+    expose:
+      - "80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.api
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      HTTP_ADDR: ":8080"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      APP_BASE_URL: https://${MUSE_DOMAIN:?MUSE_DOMAIN wajib diisi}
+      DATABASE_URL: postgres://muse:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diisi}@postgres:5432/muse_lab?sslmode=disable
+      AUTH_ISSUER: muse-creative-lab
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET wajib diisi (openssl rand -hex 32)}
+      SECRET_MASTER_KEY_FILE: /run/secrets/muse_master_key
+      CORS_ALLOWED_ORIGINS: https://${MUSE_DOMAIN:?MUSE_DOMAIN wajib diisi}
+      WEBSOCKET_ALLOWED_ORIGINS: https://${MUSE_DOMAIN:?MUSE_DOMAIN wajib diisi}
+      # API di belakang Caddy+nginx tepercaya: X-Forwarded-* boleh dipakai
+      # untuk rate limit per IP dan deteksi HTTPS cookie.
+      TRUST_PROXY: "1"
+      COOKIE_SECURE: "true"
+      FILE_STORAGE_BACKEND: local
+      FILE_STORAGE_DIR: /data/files
+      # Backup terjadwal (opsional): set BACKUP_SCHEDULE_HOURS>0 beserta
+      # BACKUP_PASSWORD; file terenkripsi ditulis ke volume backup_data.
+      BACKUP_SCHEDULE_HOURS: ${BACKUP_SCHEDULE_HOURS:-0}
+      BACKUP_DIR: /data/backups
+      BACKUP_PASSWORD: ${BACKUP_PASSWORD:-}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      RATE_LIMIT_AUTH_PER_MINUTE: ${RATE_LIMIT_AUTH_PER_MINUTE:-20}
+      RATE_LIMIT_WEBHOOK_PER_MINUTE: ${RATE_LIMIT_WEBHOOK_PER_MINUTE:-60}
+    secrets:
+      - muse_master_key
+    volumes:
+      - file_data:/data/files
+      - backup_data:/data/backups
+    expose:
+      - "8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: muse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diisi}
+      POSTGRES_DB: muse_lab
+    # Tanpa ports: hanya API di jaringan internal yang menjangkau DB.
+    expose:
+      - "5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U muse -d muse_lab"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+secrets:
+  # File berisi base64 32 byte: openssl rand -base64 32 > deploy/docker/master_key.txt
+  # (chmod 600, jangan commit). Kehilangan file ini = secret vault tidak terbaca.
+  muse_master_key:
+    file: ${MASTER_KEY_FILE:-./master_key.txt}
+
+volumes:
+  pgdata:
+  file_data:
+  backup_data:
+  caddy_data:
+  caddy_config:

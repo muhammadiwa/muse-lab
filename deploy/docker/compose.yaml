@@ -1,3 +1,6 @@
+# Compose LOKAL/DEV SAJA (APP_ENV=local, secret dev, port terbuka).
+# JANGAN dipakai produksi — produksi pakai compose.prod.yaml + Caddy TLS
+# (docs/DEPLOY_PRODUCTION.md).
 name: muse-creative-lab
 
 services:

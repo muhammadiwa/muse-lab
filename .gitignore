@@ -2,6 +2,9 @@
 .env
 .env.*
 !.env.example
+!deploy/docker/.env.prod.example
+deploy/docker/master_key.txt
+deploy/docker/certs/
 *.pem
 *.key
 secrets/**

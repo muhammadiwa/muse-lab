@@ -1,0 +1,25 @@
+# Reverse proxy TLS produksi (M7). Caddy mengambil sertifikat Let's
+# Encrypt otomatis untuk MUSE_DOMAIN (DNS harus menunjuk ke server ini
+# dan port 80/443 terbuka). Untuk sertifikat sendiri: mount ./certs di
+# compose.prod.yaml lalu ganti baris tls di bawah.
+{
+	email {$ACME_EMAIL}
+}
+
+{$MUSE_DOMAIN} {
+	# Sertifikat sendiri (opsional, hapus komentar + mount certs):
+	# tls /etc/caddy/certs/cert.pem /etc/caddy/certs/key.pem
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	reverse_proxy web:80
+}
