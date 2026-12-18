@@ -226,6 +226,8 @@ func scanAccount(row rowScanner) (*domain.MuseAccount, error) {
 
 // --- M8-B health scheduler ---
 
+// Unhealthy accounts sort first so a newly degraded account is rechecked
+// promptly even when many healthy accounts are also due.
 func (s *Store) ListAccountsDueForHealthCheck(ctx context.Context, now time.Time, limit int) ([]domain.MuseAccount, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -234,7 +236,11 @@ func (s *Store) ListAccountsDueForHealthCheck(ctx context.Context, now time.Time
 		WHERE archived_at IS NULL
 		  AND connection_status IN ('connected','degraded','reconnect_required')
 		  AND (next_check_at IS NULL OR next_check_at <= $1)
-		ORDER BY next_check_at ASC NULLS FIRST, created_at ASC
+		ORDER BY CASE connection_status
+		           WHEN 'degraded' THEN 0
+		           WHEN 'reconnect_required' THEN 1
+		           ELSE 2 END,
+		         next_check_at ASC NULLS FIRST, created_at ASC
 		LIMIT $2`, now, limit)
 	if err != nil {
 		return nil, err
