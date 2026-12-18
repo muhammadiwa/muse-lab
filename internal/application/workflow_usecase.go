@@ -501,7 +501,7 @@ func (u *OpsUseCase) validateWorkflowDefinition(ctx context.Context, w *domain.W
 			if serverRef == "" {
 				serverRef = configString(st.Config, "server_name")
 			}
-			res := u.runtime.ResolveWorkflowMCPTool(ctx, workspaceID, serverRef, configString(st.Config, "tool_name"))
+			res := u.runtime.ResolveWorkflowMCPToolForAgent(ctx, workspaceID, st.AgentID, serverRef, configString(st.Config, "tool_name"))
 			if res.Code != "" {
 				issues = append(issues, fmt.Sprintf("Node %q: %s", st.Name, res.Message))
 			}

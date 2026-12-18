@@ -37,7 +37,7 @@ func (h *workflowToolHandler) ExecuteTool(_ context.Context, req ports.ToolExecu
 
 // makeMCPTool registers an enabled catalog tool on a new server and
 // wires an in-process handler for it (production uses the MCP client).
-func (h *opsHarness) makeMCPTool(t *testing.T, serverName, toolName, risk string, handler *workflowToolHandler) {
+func (h *opsHarness) makeMCPTool(t *testing.T, serverName, toolName, risk string, handler *workflowToolHandler) *domain.MCPTool {
 	t.Helper()
 	srv, err := h.runtime.CreateMCPServer(h.ctx, CreateMCPServerInput{
 		WorkspaceID: h.wsID, UserID: h.userID, Name: serverName,
@@ -61,6 +61,48 @@ func (h *opsHarness) makeMCPTool(t *testing.T, serverName, toolName, risk string
 		t.Fatalf("enable mcp tool: %v", err)
 	}
 	h.runtime.RegisterToolHandler(toolName, handler)
+	return tool
+}
+
+// bindToolToAgent publishes a new agent version binding the tool with the
+// given approval mode/limits, merging any existing active bindings. This
+// is the policy a workflow MCP/adapter node owned by the agent obeys.
+func (h *opsHarness) bindToolToAgent(t *testing.T, agent *domain.Agent, tool *domain.MCPTool, mode string, enabled bool, limits map[string]any) {
+	t.Helper()
+	var inputs []VersionToolInput
+	if agent.ActiveVersionID != nil {
+		existing, err := h.runtime.ListVersionTools(h.ctx, h.wsID, *agent.ActiveVersionID)
+		if err != nil {
+			t.Fatalf("list existing bindings: %v", err)
+		}
+		for _, b := range existing {
+			if b.ToolID == tool.ID {
+				continue
+			}
+			en := b.Enabled
+			inputs = append(inputs, VersionToolInput{ToolID: b.ToolID, ApprovalMode: string(b.ApprovalMode), Enabled: &en, Limits: b.Limits})
+		}
+	}
+	inputs = append(inputs, VersionToolInput{ToolID: tool.ID, ApprovalMode: mode, Enabled: &enabled, Limits: limits})
+	ver, err := h.agents.CreateVersion(h.ctx, CreateVersionInput{
+		WorkspaceID: h.wsID, UserID: h.userID, AgentID: agent.ID,
+		PersonaName: "Persona " + agent.Slug, SystemInstruction: "Kamu agent uji.",
+		ProviderKey: "mock",
+	})
+	if err != nil {
+		t.Fatalf("create version for binding: %v", err)
+	}
+	if _, err := h.runtime.SetVersionTools(h.ctx, h.wsID, h.userID, agent.ID, ver.ID, inputs); err != nil {
+		t.Fatalf("bind tool to agent: %v", err)
+	}
+	if err := h.agents.Publish(h.ctx, h.wsID, h.userID, agent.ID, ver.ID); err != nil {
+		t.Fatalf("publish binding version: %v", err)
+	}
+	fresh, err := h.agents.Get(h.ctx, h.wsID, agent.ID)
+	if err != nil {
+		t.Fatalf("reload agent: %v", err)
+	}
+	*agent = *fresh
 }
 
 func runStepByKey(run *domain.WorkflowRun, key string) *domain.WorkflowRunStep {
@@ -124,9 +166,11 @@ func TestWorkflowQALoopIntegration(t *testing.T) {
 		}
 		return map[string]any{"status": "ok", "call": call}
 	}}
-	h.makeMCPTool(t, "qa-srv-"+h.suffix, "qa_check_"+h.suffix, "low", handler)
+	qaTool := h.makeMCPTool(t, "qa-srv-"+h.suffix, "qa_check_"+h.suffix, "low", handler)
+	qaAgent := h.makeMockAgent(t, "qa-a-"+h.suffix)
+	h.bindToolToAgent(t, qaAgent, qaTool, "never", true, nil)
 	wf := h.makeWorkflow(t, "qa-loop-"+h.suffix, []WorkflowStepInput{
-		{StepKey: "qa", Name: "QA Check", Kind: "mcp",
+		{StepKey: "qa", Name: "QA Check", Kind: "mcp", AgentID: qaAgent.ID,
 			Config: map[string]any{"server_name": "qa-srv-" + h.suffix, "tool_name": "qa_check_" + h.suffix}},
 		{StepKey: "kondisi", Name: "QA OK?", Kind: "condition", DependsOn: []string{"qa"},
 			Config: map[string]any{"source_step": "qa", "operator": "contains", "value": "\"ok\"",
@@ -158,10 +202,11 @@ func TestWorkflowQALoopMaxIterationsIntegration(t *testing.T) {
 	handler := &workflowToolHandler{respond: func(call int, _ ports.ToolExecutionRequest) map[string]any {
 		return map[string]any{"status": "retry", "call": call}
 	}}
-	h.makeMCPTool(t, "qa-max-"+h.suffix, "qa_never_"+h.suffix, "low", handler)
+	qaTool := h.makeMCPTool(t, "qa-max-"+h.suffix, "qa_never_"+h.suffix, "low", handler)
 	a := h.makeMockAgent(t, "qa-max-a-"+h.suffix)
+	h.bindToolToAgent(t, a, qaTool, "never", true, nil)
 	wf := h.makeWorkflow(t, "qa-max-wf-"+h.suffix, []WorkflowStepInput{
-		{StepKey: "qa", Name: "QA Check", Kind: "mcp",
+		{StepKey: "qa", Name: "QA Check", Kind: "mcp", AgentID: a.ID,
 			Config: map[string]any{"server_name": "qa-max-" + h.suffix, "tool_name": "qa_never_" + h.suffix}},
 		{StepKey: "kondisi", Name: "QA OK?", Kind: "condition", DependsOn: []string{"qa"},
 			Config: map[string]any{"source_step": "qa", "operator": "contains", "value": "\"ok\"",
@@ -199,10 +244,11 @@ func TestWorkflowMCPNodeIntegration(t *testing.T) {
 	handler := &workflowToolHandler{respond: func(_ int, req ports.ToolExecutionRequest) map[string]any {
 		return map[string]any{"echo": req.Arguments["query"], "found": true}
 	}}
-	h.makeMCPTool(t, "search-srv-"+h.suffix, "web_search_"+h.suffix, "low", handler)
+	searchTool := h.makeMCPTool(t, "search-srv-"+h.suffix, "web_search_"+h.suffix, "low", handler)
 	a := h.makeMockAgent(t, "mcp-a-"+h.suffix)
+	h.bindToolToAgent(t, a, searchTool, "never", true, nil)
 	wf := h.makeWorkflow(t, "mcp-node-"+h.suffix, []WorkflowStepInput{
-		{StepKey: "cari", Name: "Cari", Kind: "mcp",
+		{StepKey: "cari", Name: "Cari", Kind: "mcp", AgentID: a.ID,
 			Config: map[string]any{
 				"server_name": "search-srv-" + h.suffix,
 				"tool_name":   "web_search_" + h.suffix,
@@ -237,9 +283,11 @@ func TestWorkflowMCPNodeIntegration(t *testing.T) {
 func TestWorkflowMCPNodeApprovalIntegration(t *testing.T) {
 	h := setupOps(t)
 	handler := &workflowToolHandler{}
-	h.makeMCPTool(t, "risky-srv-"+h.suffix, "publish_"+h.suffix, "high", handler)
+	riskyTool := h.makeMCPTool(t, "risky-srv-"+h.suffix, "publish_"+h.suffix, "high", handler)
+	riskyAgent := h.makeMockAgent(t, "risky-a-"+h.suffix)
+	h.bindToolToAgent(t, riskyAgent, riskyTool, "never", true, nil)
 	wf := h.makeWorkflow(t, "mcp-approval-"+h.suffix, []WorkflowStepInput{
-		{StepKey: "terbit", Name: "Terbit", Kind: "mcp",
+		{StepKey: "terbit", Name: "Terbit", Kind: "mcp", AgentID: riskyAgent.ID,
 			Config: map[string]any{"server_name": "risky-srv-" + h.suffix, "tool_name": "publish_" + h.suffix}},
 	}, true)
 
@@ -275,11 +323,12 @@ func TestWorkflowAdapterNodeIntegration(t *testing.T) {
 	handler := &workflowToolHandler{respond: func(_ int, req ports.ToolExecutionRequest) map[string]any {
 		return map[string]any{"posted": true, "platform": req.Arguments["platform"]}
 	}}
-	h.makeMCPTool(t, "social-srv-"+h.suffix, "social_post_"+h.suffix, "low", handler)
+	socialTool := h.makeMCPTool(t, "social-srv-"+h.suffix, "social_post_"+h.suffix, "low", handler)
 	a := h.makeMockAgent(t, "ad-a-"+h.suffix)
+	h.bindToolToAgent(t, a, socialTool, "never", true, nil)
 	wf := h.makeWorkflow(t, "adapter-"+h.suffix, []WorkflowStepInput{
 		{StepKey: "naskah", Name: "Naskah", AgentID: a.ID, PromptTemplate: "Tulis caption kopi"},
-		{StepKey: "threads", Name: "Threads Adapter", Kind: "adapter", DependsOn: []string{"naskah"},
+		{StepKey: "threads", Name: "Threads Adapter", Kind: "adapter", AgentID: a.ID, DependsOn: []string{"naskah"},
 			Config: map[string]any{
 				"platform":    "threads",
 				"server_name": "social-srv-" + h.suffix,

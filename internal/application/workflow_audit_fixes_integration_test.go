@@ -334,9 +334,11 @@ func TestWorkflowOrphanApprovalsClosedIntegration(t *testing.T) {
 
 	// Parked MCP node (high risk): cancel closes its approval too.
 	handler := &workflowToolHandler{}
-	h.makeMCPTool(t, "orph-srv-"+h.suffix, "orph_tool_"+h.suffix, "high", handler)
+	orphTool := h.makeMCPTool(t, "orph-srv-"+h.suffix, "orph_tool_"+h.suffix, "high", handler)
+	orphAgent := h.makeMockAgent(t, "orph-a-"+h.suffix)
+	h.bindToolToAgent(t, orphAgent, orphTool, "never", true, nil)
 	mcpWf := h.makeWorkflow(t, "orph-mcp-"+h.suffix, []WorkflowStepInput{
-		{StepKey: "panggil", Name: "Panggil", Kind: "mcp",
+		{StepKey: "panggil", Name: "Panggil", Kind: "mcp", AgentID: orphAgent.ID,
 			Config: map[string]any{
 				"server_name": "orph-srv-" + h.suffix,
 				"tool_name":   "orph_tool_" + h.suffix,
@@ -472,7 +474,8 @@ func TestBackupModernWorkflowRoundTripIntegration(t *testing.T) {
 	handler := &workflowToolHandler{respond: func(_ int, _ ports.ToolExecutionRequest) map[string]any {
 		return map[string]any{"ok": true}
 	}}
-	h.makeMCPTool(t, "bkmodern-srv-"+h.suffix, "bkmodern_tool_"+h.suffix, "low", handler)
+	bkTool := h.makeMCPTool(t, "bkmodern-srv-"+h.suffix, "bkmodern_tool_"+h.suffix, "low", handler)
+	h.bindToolToAgent(t, a, bkTool, "never", true, nil)
 
 	wf := h.makeWorkflow(t, "bkmodern-"+h.suffix, []WorkflowStepInput{
 		{StepKey: "naskah", Name: "Naskah", AgentID: a.ID, PromptTemplate: "Tulis {{input}}",
@@ -480,7 +483,7 @@ func TestBackupModernWorkflowRoundTripIntegration(t *testing.T) {
 			OnError: "escalate", EscalateTo: "penolong", OutputArtifact: "naskah.md"},
 		{StepKey: "penolong", Name: "Penolong", AgentID: a.ID, PromptTemplate: "Tangani eskalasi",
 			PosX: 10, PosY: 220},
-		{StepKey: "echo", Name: "Echo MCP", Kind: "mcp", DependsOn: []string{"naskah"},
+		{StepKey: "echo", Name: "Echo MCP", Kind: "mcp", AgentID: a.ID, DependsOn: []string{"naskah"},
 			PosX: 320, PosY: 20, RetryBackoffSeconds: 7,
 			Config: map[string]any{
 				"server_name": "bkmodern-srv-" + h.suffix,
@@ -501,7 +504,7 @@ func TestBackupModernWorkflowRoundTripIntegration(t *testing.T) {
 			Config: map[string]any{"branch_of": "kondisi", "branch": "false"}},
 		{StepKey: "gate", Name: "Gate", Kind: "approval", PromptTemplate: "Setujui terbit?",
 			DependsOn: []string{"lolos", "manual"}, PosX: 1220, PosY: 120},
-		{StepKey: "kirim", Name: "Kirim Threads", Kind: "adapter", DependsOn: []string{"gate"},
+		{StepKey: "kirim", Name: "Kirim Threads", Kind: "adapter", AgentID: a.ID, DependsOn: []string{"gate"},
 			PosX: 1520, PosY: 120,
 			Config: map[string]any{
 				"platform":    "threads",

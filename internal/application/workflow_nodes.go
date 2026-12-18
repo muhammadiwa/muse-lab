@@ -194,7 +194,7 @@ func mcpNodeTarget(run *domain.WorkflowRun, step *domain.WorkflowRunStep) (serve
 func (u *OpsUseCase) executeMCPNodeStep(ctx context.Context, run *domain.WorkflowRun, step *domain.WorkflowRunStep, attempt int, approved bool) (bool, string, error) {
 	serverRef, toolName, arguments := mcpNodeTarget(run, step)
 	output, code, message := u.runtime.ExecuteWorkflowMCPTool(
-		ctx, run.WorkspaceID, step.ID, serverRef, toolName, arguments, approved)
+		ctx, run.WorkspaceID, step.ID, step.AgentID, serverRef, toolName, arguments, approved)
 	step.Attempt = attempt
 	if code != "" {
 		fail, ferr := u.failStepMsg(ctx, run, step, code, message)
@@ -217,7 +217,7 @@ func (u *OpsUseCase) executeMCPNodeStep(ctx context.Context, run *domain.Workflo
 func (u *OpsUseCase) submitMCPNodeStep(ctx context.Context, run *domain.WorkflowRun, step *domain.WorkflowRunStep) (bool, string, error) {
 	attempt := step.Attempt + 1
 	serverRef, toolName, _ := mcpNodeTarget(run, step)
-	res := u.runtime.ResolveWorkflowMCPTool(ctx, run.WorkspaceID, serverRef, toolName)
+	res := u.runtime.ResolveWorkflowMCPToolForAgent(ctx, run.WorkspaceID, step.AgentID, serverRef, toolName)
 	if res.Code == "" && WorkflowMCPNeedsApproval(res) {
 		appr := &domain.Approval{
 			ID: uuid.New(), WorkspaceID: run.WorkspaceID,

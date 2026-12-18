@@ -208,8 +208,8 @@ export function newStepDraft(
     step_key: key,
     name: names[kind] ?? "Muse Agent",
     kind,
-    agent_id: kind === "agent" ? agents[0]?.id ?? "" : "",
-    agent_name: kind === "agent" ? agents[0]?.display_name ?? "" : "",
+    agent_id: kind === "agent" || kind === "mcp" || kind === "adapter" ? agents[0]?.id ?? "" : "",
+    agent_name: kind === "agent" || kind === "mcp" || kind === "adapter" ? agents[0]?.display_name ?? "" : "",
     account_label: kind === "agent" ? agents[0]?.account_label ?? "" : "",
     prompt_template: kind === "approval"
       ? "Setujui langkah ini untuk melanjutkan workflow."
@@ -260,7 +260,7 @@ export function draftsToPayload(wf: Workflow, drafts: StepDraft[]) {
       step_key: s.step_key,
       name: s.name.trim(),
       kind: s.kind,
-      agent_id: s.kind === "agent" ? s.agent_id : "",
+      agent_id: s.kind === "agent" || s.kind === "mcp" || s.kind === "adapter" ? s.agent_id : "",
       prompt_template: s.prompt_template.trim(),
       depends_on: s.depends_on,
       timeout_seconds: s.timeout_seconds,
@@ -861,6 +861,27 @@ export function StepPropertiesFields({
       )}
       {draft.kind === "mcp" && (
         <>
+          <div>
+            <label htmlFor={`${idPrefix}-policy-agent`} className={labelCls}>Agent Pemilik Policy</label>
+            <select
+              id={`${idPrefix}-policy-agent`}
+              value={draft.agent_id}
+              onChange={(e) => {
+                const agent = agents.find((a) => a.id === e.target.value);
+                onChange({ ...draft, agent_id: e.target.value, agent_name: agent?.display_name ?? "" });
+              }}
+              className={`${inputCls} cursor-pointer`}
+            >
+              <option value="">— pilih agent</option>
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>{a.display_name}</option>
+              ))}
+            </select>
+            <p className="mt-1 text-[12px] leading-snug text-text-muted">
+              Tool hanya jalan bila terikat dan aktif pada versi terpublish agent ini;
+              approval dan limit binding agent berlaku.
+            </p>
+          </div>
           <McpTargetFields draft={draft} onChange={onChange} idPrefix={idPrefix} />
           <MappingEditor
             draft={draft}
@@ -887,6 +908,27 @@ export function StepPropertiesFields({
               <option value="instagram">Instagram</option>
               <option value="facebook">Facebook</option>
             </select>
+          </div>
+          <div>
+            <label htmlFor={`${idPrefix}-policy-agent`} className={labelCls}>Agent Pemilik Policy</label>
+            <select
+              id={`${idPrefix}-policy-agent`}
+              value={draft.agent_id}
+              onChange={(e) => {
+                const agent = agents.find((a) => a.id === e.target.value);
+                onChange({ ...draft, agent_id: e.target.value, agent_name: agent?.display_name ?? "" });
+              }}
+              className={`${inputCls} cursor-pointer`}
+            >
+              <option value="">— pilih agent</option>
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>{a.display_name}</option>
+              ))}
+            </select>
+            <p className="mt-1 text-[12px] leading-snug text-text-muted">
+              Tool hanya jalan bila terikat dan aktif pada versi terpublish agent ini;
+              approval dan limit binding agent berlaku.
+            </p>
           </div>
           <McpTargetFields draft={draft} onChange={onChange} idPrefix={idPrefix} />
           <MappingEditor

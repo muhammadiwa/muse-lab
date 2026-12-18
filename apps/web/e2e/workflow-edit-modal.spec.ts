@@ -88,6 +88,22 @@ test.describe("Workflow edit modal preserves nodes", () => {
     });
     expect(enable.status, JSON.stringify(enable.json)).toBe(200);
 
+    // Bind the tool to the agent's policy (new published version).
+    const ver2 = await apiCall(page, "POST", `/agents/${agentId}/versions`, {
+      persona_name: "Persona Edit Modal",
+      system_instruction: "Kamu agent uji modal edit.",
+      provider_key: "mock",
+    });
+    expect(ver2.status, JSON.stringify(ver2.json)).toBe(201);
+    const ver2Id = (ver2.json as { id: string }).id;
+    const bindTool = await apiCall(page, "PUT", `/agents/${agentId}/tools`, {
+      version_id: ver2Id,
+      tools: [{ tool_id: (tool.json as { id: string }).id, approval_mode: "never", enabled: true }],
+    });
+    expect(bindTool.status, JSON.stringify(bindTool.json)).toBe(200);
+    const publish2 = await apiCall(page, "POST", `/agents/${agentId}/publish`, { version_id: ver2Id });
+    expect(publish2.status, JSON.stringify(publish2.json)).toBe(200);
+
     const wfName = `Workflow Edit Modal ${suffix}`;
     const wf = await apiCall(page, "POST", "/workflows", {
       slug: `editmodal-${suffix}`,
@@ -105,7 +121,7 @@ test.describe("Workflow edit modal preserves nodes", () => {
           prompt_template: "Tangani eskalasi", depends_on: [], pos_x: 10, pos_y: 220,
         },
         {
-          step_key: "echo", name: "Echo MCP", kind: "mcp", prompt_template: "",
+          step_key: "echo", name: "Echo MCP", kind: "mcp", agent_id: agentId, prompt_template: "",
           depends_on: ["naskah"], pos_x: 320, pos_y: 20, retry_backoff_seconds: 7,
           config: {
             server_name: serverName, tool_name: "echo_text",
@@ -136,7 +152,7 @@ test.describe("Workflow edit modal preserves nodes", () => {
           pos_x: 1220, pos_y: 120,
         },
         {
-          step_key: "kirim", name: "Kirim Threads", kind: "adapter", prompt_template: "",
+          step_key: "kirim", name: "Kirim Threads", kind: "adapter", agent_id: agentId, prompt_template: "",
           depends_on: ["gate"], pos_x: 1520, pos_y: 120,
           config: {
             platform: "threads", server_name: serverName, tool_name: "echo_text",

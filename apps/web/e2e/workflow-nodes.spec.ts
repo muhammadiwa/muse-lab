@@ -99,6 +99,24 @@ test.describe("Workflow nodes completion", () => {
     });
     expect(enable.status, JSON.stringify(enable.json)).toBe(200);
 
+    // Bind the tool to the agent's policy (new published version): MCP
+    // nodes execute under the owning agent's tool binding.
+    const toolId = (tool.json as { id: string }).id;
+    const ver2 = await apiCall(page, "POST", `/agents/${agentId}/versions`, {
+      persona_name: "Persona Nodes",
+      system_instruction: "Kamu agent uji node workflow.",
+      provider_key: "mock",
+    });
+    expect(ver2.status, JSON.stringify(ver2.json)).toBe(201);
+    const ver2Id = (ver2.json as { id: string }).id;
+    const bindTool = await apiCall(page, "PUT", `/agents/${agentId}/tools`, {
+      version_id: ver2Id,
+      tools: [{ tool_id: toolId, approval_mode: "never", enabled: true }],
+    });
+    expect(bindTool.status, JSON.stringify(bindTool.json)).toBe(200);
+    const publish2 = await apiCall(page, "POST", `/agents/${agentId}/publish`, { version_id: ver2Id });
+    expect(publish2.status, JSON.stringify(publish2.json)).toBe(200);
+
     // Workflow: agent -> condition -> true/false branches, plus MCP node.
     const wf = await apiCall(page, "POST", "/workflows", {
       slug: `nodes-${suffix}`,
@@ -125,7 +143,7 @@ test.describe("Workflow nodes completion", () => {
           config: { branch_of: "kondisi", branch: "false" },
         },
         {
-          step_key: "echo", name: "Echo MCP", kind: "mcp",
+          step_key: "echo", name: "Echo MCP", kind: "mcp", agent_id: agentId,
           prompt_template: "", depends_on: ["terbit"],
           config: {
             server_name: serverName, tool_name: "echo_text",
@@ -164,6 +182,7 @@ test.describe("Workflow nodes completion", () => {
 
     // Configure the adapter node in the inspector (server + tool selects).
     await page.getByTestId("canvas-node-platform-adapter").click();
+    await page.selectOption("#builder-policy-agent", agentId);
     await page.selectOption("#builder-mcp-server", serverName);
     await expect(page.locator("#builder-mcp-tool option[value='echo_text']")).toHaveCount(1, { timeout: 10000 });
     await page.selectOption("#builder-mcp-tool", "echo_text");
@@ -213,6 +232,11 @@ test.describe("Workflow nodes completion", () => {
     await page.getByTestId("canvas-node-platform-adapter").click();
     await page.getByRole("button", { name: "Simpan Konfigurasi Node" }).click();
     await expect(page.getByText("Konfigurasi node disimpan.")).toBeVisible({ timeout: 15000 });
+
+    // Draft-vs-live: builder edits are draft until re-published; the
+    // manual run below must execute the updated live definition.
+    await page.getByRole("button", { name: "Publish Ulang" }).click();
+    await expect(page.getByText("Workflow dipublish dan aktif.")).toBeVisible({ timeout: 15000 });
 
     const runRes = await apiCall(page, "POST", `/workflows/${workflowId}/runs`, {
       input: { prompt: "jalankan" },

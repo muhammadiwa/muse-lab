@@ -27,10 +27,56 @@ import (
 // Code is empty when the tool is executable; otherwise it is the honest
 // failure code the step records (never a mock success).
 type WorkflowMCPResolution struct {
-	Server  *domain.MCPServer
-	Tool    *domain.MCPTool
+	Server *domain.MCPServer
+	Tool   *domain.MCPTool
+	// Binding is the owning agent's tool policy for this node (M7). It is
+	// set only when the agent's active version binds the tool enabled.
+	Binding *domain.AgentToolBinding
 	Code    string
 	Message string
+}
+
+// ResolveWorkflowMCPToolForAgent resolves the catalog target AND the
+// owning agent's tool policy: the node must name an agent whose active
+// version binds this exact tool enabled. A tool the agent is not bound
+// to (or bound disabled) is denied — workflow nodes never bypass the
+// agent tool policy that agent runs obey.
+func (u *RuntimeUseCase) ResolveWorkflowMCPToolForAgent(ctx context.Context, ws uuid.UUID, agentID *uuid.UUID, serverRef, toolName string) WorkflowMCPResolution {
+	res := u.ResolveWorkflowMCPTool(ctx, ws, serverRef, toolName)
+	if res.Code != "" {
+		return res
+	}
+	if agentID == nil || *agentID == uuid.Nil {
+		res.Code = "mcp_agent_required"
+		res.Message = "Node MCP/adapter wajib memilih agent pemilik policy. Pilih agent yang tool-nya terikat dan aktif, lalu publish ulang."
+		return res
+	}
+	agent, err := u.agents.Get(ctx, ws, *agentID)
+	if err != nil || agent.ArchivedAt != nil || agent.ActiveVersionID == nil {
+		res.Code = "mcp_agent_invalid"
+		res.Message = "Agent pemilik policy node MCP tidak ditemukan, terarsip, atau belum punya versi aktif terpublish."
+		return res
+	}
+	bindings, err := u.tools.ListVersionTools(ctx, ws, *agent.ActiveVersionID)
+	if err != nil {
+		res.Code = "mcp_resolve_failed"
+		res.Message = "Gagal membaca policy tool agent: " + truncateProbeError(err)
+		return res
+	}
+	for i := range bindings {
+		if bindings[i].ToolID == res.Tool.ID {
+			if !bindings[i].Enabled {
+				res.Code = "tool_binding_disabled"
+				res.Message = fmt.Sprintf("Tool %q terikat ke agent %q tetapi binding-nya dinonaktifkan. Aktifkan binding tool agent itu atau pilih agent lain.", res.Tool.ToolName, agent.Slug)
+				return res
+			}
+			res.Binding = &bindings[i]
+			return res
+		}
+	}
+	res.Code = "tool_not_allowed_for_agent"
+	res.Message = fmt.Sprintf("Tool %q tidak terikat ke agent %q, jadi node ini ditolak oleh policy tool agent. Ikatkan tool ke versi aktif agent atau pilih agent yang berhak.", res.Tool.ToolName, agent.Slug)
+	return res
 }
 
 // ResolveWorkflowMCPTool finds the target server (by UUID or name) and
@@ -85,19 +131,26 @@ func (u *RuntimeUseCase) ResolveWorkflowMCPTool(ctx context.Context, ws uuid.UUI
 // WorkflowMCPNeedsApproval reports whether the resolved tool's risk
 // level requires a human approval before execution.
 func WorkflowMCPNeedsApproval(res WorkflowMCPResolution) bool {
-	return res.Tool != nil &&
-		(res.Tool.RiskLevel == domain.RiskHigh || res.Tool.RiskLevel == domain.RiskCritical)
+	if res.Tool == nil {
+		return false
+	}
+	if res.Tool.RiskLevel == domain.RiskHigh || res.Tool.RiskLevel == domain.RiskCritical {
+		return true
+	}
+	// The owning agent's binding can be stricter (approval_mode=always),
+	// never weaker than the catalog risk gate above.
+	return res.Binding != nil && res.Binding.ApprovalMode.RequiresApproval(res.Tool.RiskLevel)
 }
 
 // ExecuteWorkflowMCPTool runs one workflow node tool call and records
 // the invocation. It returns the redacted output on success, or a
 // failure code + human message. approved must be true only after a
 // human approved the parked step; high/critical tools refuse otherwise.
-func (u *RuntimeUseCase) ExecuteWorkflowMCPTool(ctx context.Context, ws, runStepID uuid.UUID, serverRef, toolName string, arguments map[string]any, approved bool) (map[string]any, string, string) {
+func (u *RuntimeUseCase) ExecuteWorkflowMCPTool(ctx context.Context, ws, runStepID uuid.UUID, agentID *uuid.UUID, serverRef, toolName string, arguments map[string]any, approved bool) (map[string]any, string, string) {
 	if arguments == nil {
 		arguments = map[string]any{}
 	}
-	res := u.ResolveWorkflowMCPTool(ctx, ws, serverRef, toolName)
+	res := u.ResolveWorkflowMCPToolForAgent(ctx, ws, agentID, serverRef, toolName)
 	traceID, _ := uuid.Parse(TraceIDFrom(ctx))
 	inv := &domain.ToolInvocation{
 		ID:                uuid.New(),
@@ -148,9 +201,20 @@ func (u *RuntimeUseCase) ExecuteWorkflowMCPTool(ctx context.Context, ws, runStep
 		}
 		return nil, "schema_invalid", "Argumen node tidak sesuai skema tool: " + strings.Join(msgs, "; ")
 	}
+	if lim := bindingLimitInt(res.Binding, "max_input_bytes"); lim > 0 {
+		if encoded, merr := json.Marshal(arguments); merr == nil && len(encoded) > lim {
+			finish(domain.InvocationDenied, "input_too_large", true, nil)
+			return nil, "input_too_large", fmt.Sprintf("Argumen node %d byte melewati limit binding agent max_input_bytes=%d.", len(encoded), lim)
+		}
+	}
 	allowPrivate := false
 	if v, ok := res.Server.EgressPolicy["allow_local"].(bool); ok && v {
 		allowPrivate = true
+	}
+	if res.Binding != nil {
+		if v, ok := res.Binding.Limits["allow_private_targets"].(bool); ok && v {
+			allowPrivate = true
+		}
 	}
 	if egressBlockedForServer(res.Server, allowPrivate, arguments) {
 		finish(domain.InvocationDenied, "egress_blocked", true, nil)
@@ -169,6 +233,9 @@ func (u *RuntimeUseCase) ExecuteWorkflowMCPTool(ctx context.Context, ws, runStep
 		if res.Server.TimeoutMs > 0 {
 			timeout = time.Duration(res.Server.TimeoutMs) * time.Millisecond
 		}
+		if lim := bindingLimitInt(res.Binding, "timeout_ms"); lim > 0 {
+			timeout = time.Duration(lim) * time.Millisecond
+		}
 		execCtx, cancel := context.WithTimeout(ctx, timeout)
 		out, err = handler.ExecuteTool(execCtx, ports.ToolExecutionRequest{
 			ToolName: res.Tool.ToolName, ServerKey: res.Server.Name, Arguments: arguments,
@@ -177,7 +244,7 @@ func (u *RuntimeUseCase) ExecuteWorkflowMCPTool(ctx context.Context, ws, runStep
 	} else {
 		out, err = u.executeViaMCPClient(ctx, ws, inv, ports.ToolCallRequest{
 			Name: res.Tool.ToolName, ServerKey: res.Server.Name, Arguments: arguments,
-		}, 0)
+		}, bindingLimitInt(res.Binding, "timeout_ms"))
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ports.ErrMCPTimeout) {
@@ -201,7 +268,11 @@ func (u *RuntimeUseCase) ExecuteWorkflowMCPTool(ctx context.Context, ws, runStep
 			return nil, "output_invalid", "Output tool tidak sesuai output_schema katalog."
 		}
 	}
-	redacted := capToolOutput(redactMap(out), defaultMaxToolOutputBytes)
+	maxOutput := defaultMaxToolOutputBytes
+	if lim := bindingLimitInt(res.Binding, "max_output"); lim > 0 {
+		maxOutput = lim
+	}
+	redacted := capToolOutput(redactMap(out), maxOutput)
 	finish(domain.InvocationSucceeded, "", false, redacted)
 	return redacted, "", ""
 }
