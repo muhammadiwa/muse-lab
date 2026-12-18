@@ -86,6 +86,8 @@ test.describe("M6 workflows/analytics/notifications/backup", () => {
     await page.fill("#wf-step-prompt-1", "Ringkas: {{previous_result}}");
     await page.getByRole("button", { name: "Buat Workflow" }).last().click();
 
+    // Filter first: accumulated test workflows paginate the new row away.
+    await page.getByPlaceholder(/Cari workflow/).fill(workflowName);
     const row = page.locator("tr", { hasText: workflowName });
     await expect(row).toBeVisible({ timeout: 10000 });
     await expect(row.getByText("Draft")).toBeVisible();
@@ -107,6 +109,7 @@ test.describe("M6 workflows/analytics/notifications/backup", () => {
     await expect(page.getByRole("heading", { name: "Workflow & Automasi" })).toBeVisible({ timeout: 10000 });
 
     // Detail: run reaches succeeded with both steps succeeded.
+    await page.getByPlaceholder(/Cari workflow/).fill(workflowName);
     await page.locator("tr", { hasText: workflowName }).getByRole("link", { name: workflowName }).click();
     await expect(page.getByRole("heading", { name: workflowName })).toBeVisible();
     await expect(page.getByText("2/2 step sukses")).toBeVisible({ timeout: 30000 });

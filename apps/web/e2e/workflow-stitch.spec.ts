@@ -90,6 +90,8 @@ test.describe("Stitch workflow screens", () => {
     await expect(page.getByRole("heading", { name: "Workflow & Automasi" })).toBeVisible();
     await expect(page.getByText(/Workflow Aktif/)).toBeVisible();
     await expect(page.getByText("AI Multi-Agent Content Creation Pipeline")).toBeVisible();
+    // Filter first: accumulated test workflows paginate the new row away.
+    await page.getByPlaceholder(/Cari workflow/).fill(workflowName);
     const row = page.locator("tr", { hasText: workflowName });
     await expect(row).toBeVisible({ timeout: 10000 });
     await expect(row.getByText("Manual")).toBeVisible();
@@ -164,6 +166,7 @@ test.describe("Stitch workflow screens", () => {
     });
     expect(sched.status, JSON.stringify(sched.json)).toBe(200);
     await page.goto("/workflows");
+    await page.getByPlaceholder(/Cari workflow/).fill(workflowName);
     const schedRow = page.locator("tr", { hasText: workflowName });
     await expect(schedRow.getByText("Cron · Harian 07:00")).toBeVisible({ timeout: 10000 });
     await expect(schedRow.getByText("Terjadwal")).toBeVisible();

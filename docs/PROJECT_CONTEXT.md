@@ -142,7 +142,7 @@ muse-creative-lab-technical-docs/
 | Vault | **SEBAGIAN** | Envelope vault internal selesai; permukaan mandiri `/vault/secrets` tidak ada. |
 | Audit | **SEBAGIAN** | Penulisan audit dan `GET /activity` ada; halaman `/audit`, filter/ekspor/retensi belum ada. |
 | Gateway UI | **STUB** | `/gateway` masih `ComingSoon`; jalur gateway internal Muse bukan modul UI ini. |
-| Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, fan-out paralel di atas task/run, cancel, retry dari step gagal, trigger schedule/webhook, properti step timeout/max-retry/on-error/artifact, approval gate, template pipeline konten, metrik execution nyata. UI Stitch 07/07b/07c: list + panel builder, execution detail, canvas visual (tanpa drag-and-drop/branching). |
+| Workflows | **TERIMPLEMENTASI** | CRUD + publish/unpublish/archive, DAG validation, fan-out paralel di atas task/run, cancel, retry dari step gagal, trigger schedule/webhook/GitHub (HMAC-SHA256, secret di vault, filter event), node MCP/adapter/condition (branch + QA loop maks iterasi), properti step timeout/max-retry/backoff terjadwal/on-error stop-continue-eskalasi/artifact, approval gate (termasuk tool MCP high/critical), template pipeline konten, metrik execution nyata. UI Stitch 07/07b/07c: list + panel builder, execution detail, canvas visual drag-and-drop (posisi tersimpan, sambung port, hapus edge/node) tanpa label "Segera". |
 | Analytics | **TERIMPLEMENTASI** | `GET /analytics/summary?days=` agregat live (akun/kuota, agent, run + seri harian, workflow, MCP, approvals) + halaman `/analytics` (kartu, grafik SVG, tabel). |
 | Knowledge/settings | **STUB** | Route masih `ComingSoon`; backend modul khusus belum ada. |
 | Notifications | **TERIMPLEMENTASI (in-app)** | Tabel + API + halaman + badge unread; event approval/run/workflow/akun/backup; dedupe per user; retensi purge notifikasi terbaca. Web Push: subscription tersimpan, pengiriman belum aktif tanpa kunci VAPID. |
@@ -300,7 +300,7 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 ## 14. Gap dan risiko saat ini
 
 1. **Permukaan UI belum utuh:** CRUD skills, tasks/runs, approvals terpusat, audit penuh, dan WS streaming belum mempunyai UI lengkap.
-2. **Sisa di luar M6:** settings, knowledge base, drag-and-drop canvas + branching/loop workflow, trigger GitHub, pengiriman Web Push (butuh VAPID).
+2. **Sisa di luar M6:** settings, knowledge base, pengiriman Web Push (butuh VAPID). Workflow selesai penuh (drag-and-drop, branching/QA loop, node MCP/adapter, trigger GitHub, backoff, eskalasi); token usage hanya terisi bila provider Muse melaporkan field token eksplisit — protokol gateway yang teramati tidak mengirimnya, jadi tidak ada angka karangan.
 3. **Hardening M7 belum ada:** RBAC, MFA, rate limit, security/load test, backup drill, deployment produksi.
 4. **CI belum membuktikan integrasi:** test DB dan e2e tidak berjalan di CI; lint frontend belum berfungsi.
 5. **Deploy belum lengkap:** belum ada service frontend/proxy/TLS/volume file dalam compose; Redis masih komponen rencana.
