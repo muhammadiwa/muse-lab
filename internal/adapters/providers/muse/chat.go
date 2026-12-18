@@ -45,6 +45,15 @@ type museChatStream struct {
 	pending  []ports.ExecutionEvent
 	finished bool
 
+	// usage holds provider-reported token counts captured from stream
+	// payloads (delta.message_done / agent.status). The Muse gateway
+	// protocol observed so far does not send token counts, so this
+	// stays empty in practice and the done event reports no usage —
+	// never a fabricated number. If a payload ever carries explicit
+	// token fields, they are captured verbatim here and persisted to
+	// task_runs.usage by the worker.
+	usage map[string]any
+
 	// fetchPending verifies a pending sentinel approval; injected in
 	// tests, bound to the connection in production.
 	fetchPending      func() (string, string, bool)
@@ -131,8 +140,36 @@ func (a *Adapter) DecideMuseApproval(ctx context.Context, credential, approvalID
 func (s *museChatStream) hasText() bool { return strings.TrimSpace(s.replyText) != "" }
 
 func (s *museChatStream) queueDone() {
-	s.pending = append(s.pending, ports.ExecutionEvent{Kind: "done", Usage: map[string]any{}})
+	usage := s.usage
+	if usage == nil {
+		usage = map[string]any{}
+	}
+	s.pending = append(s.pending, ports.ExecutionEvent{Kind: "done", Usage: usage})
 	s.finished = true
+}
+
+// captureUsage extracts explicit token-count fields from one stream
+// payload. Only known token keys count (total_tokens, input/output or
+// prompt/completion pairs), looked up at the payload top level and
+// inside a nested "usage" object. Quota/percent fields are not token
+// counts and are deliberately ignored.
+func (s *museChatStream) captureUsage(payload map[string]any) {
+	keys := []string{"total_tokens", "input_tokens", "output_tokens",
+		"prompt_tokens", "completion_tokens"}
+	sources := []map[string]any{payload}
+	if nested, ok := payload["usage"].(map[string]any); ok {
+		sources = append(sources, nested)
+	}
+	for _, src := range sources {
+		for _, key := range keys {
+			if v, ok := src[key].(float64); ok && v >= 0 {
+				if s.usage == nil {
+					s.usage = map[string]any{}
+				}
+				s.usage[key] = v
+			}
+		}
+	}
 }
 
 func (s *museChatStream) queueError(code string) {
@@ -366,6 +403,7 @@ func (s *museChatStream) processLine(_ context.Context, line string) {
 	if payload == nil {
 		payload = map[string]any{}
 	}
+	s.captureUsage(payload)
 	switch evName {
 	case "delta.message_start":
 		s.curMsgHasText = false

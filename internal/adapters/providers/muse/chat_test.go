@@ -83,3 +83,34 @@ func TestChatStreamApprovalKeywordWithoutPendingIsIgnored(t *testing.T) {
 		t.Fatalf("lastActivity = %q", s.lastActivity)
 	}
 }
+
+// Token usage: explicit token fields in a payload are captured into the
+// done event (persisted to task_runs.usage by the worker); payloads
+// without them report empty usage — never a fabricated count. Quota
+// percent fields are not token counts.
+func TestChatStreamCapturesTokenUsage(t *testing.T) {
+	ctx := context.Background()
+	s := &museChatStream{}
+	s.processLine(ctx, `{"event":"delta.text_append","payload":{"text":"halo"}}`)
+	s.processLine(ctx, `{"event":"delta.message_done","payload":{"usage":{"input_tokens":120,"output_tokens":45,"percentUsed":64.4}}}`)
+	s.processLine(ctx, `{"event":"agent.status","payload":{"activity_code":"online"}}`)
+	last := s.pending[len(s.pending)-1]
+	if last.Kind != "done" {
+		t.Fatalf("last pending = %+v, want done", last)
+	}
+	if last.Usage["input_tokens"] != float64(120) || last.Usage["output_tokens"] != float64(45) {
+		t.Fatalf("usage = %v, want input 120 output 45", last.Usage)
+	}
+	if _, ok := last.Usage["percentUsed"]; ok {
+		t.Fatalf("quota percent must not be captured as usage: %v", last.Usage)
+	}
+
+	s2 := &museChatStream{}
+	s2.processLine(ctx, `{"event":"delta.text_append","payload":{"text":"halo"}}`)
+	s2.processLine(ctx, `{"event":"delta.message_done","payload":{}}`)
+	s2.processLine(ctx, `{"event":"agent.status","payload":{"activity_code":"online"}}`)
+	last2 := s2.pending[len(s2.pending)-1]
+	if last2.Kind != "done" || len(last2.Usage) != 0 {
+		t.Fatalf("done without provider usage = %+v, want empty usage", last2)
+	}
+}
