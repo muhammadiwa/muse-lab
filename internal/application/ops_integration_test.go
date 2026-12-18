@@ -488,7 +488,7 @@ func TestNotificationsFromRealEventsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("push status: %v", err)
 	}
-	if status.Configured || status.SubscriptionCnt != 1 {
+	if status.Configured || status.SendingActive || status.SubscriptionCnt != 1 {
 		t.Fatalf("push status = %+v, want unconfigured with 1 subscription", status)
 	}
 	if err := h.ops.UnsubscribePush(h.ctx, h.wsID, h.userID,

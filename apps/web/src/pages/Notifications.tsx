@@ -101,7 +101,7 @@ export function Notifications() {
   }
 
   async function enablePush() {
-    if (!push?.configured || !push.vapid_public_key) return;
+    if (!push?.vapid_public_key) return;
     setPushBusy(true);
     setError("");
     try {
@@ -116,7 +116,7 @@ export function Notifications() {
         applicationServerKey: urlBase64ToUint8Array(push.vapid_public_key) as BufferSource,
       });
       await api.post("/notifications/push-subscriptions", sub.toJSON());
-      setNotice("Web Push aktif untuk browser ini.");
+      setNotice("Subscription browser ini tersimpan. Pengiriman push belum aktif di server.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal mengaktifkan Web Push");
@@ -153,13 +153,15 @@ export function Notifications() {
           <div>
             <p className="text-sm font-semibold text-text">Web Push</p>
             <p className="text-[13px] text-text-muted">
-              {push?.configured
-                ? `Server siap mengirim push (VAPID terkonfigurasi) · ${push.subscription_count} subscription tersimpan.`
-                : "Fondasi subscription sudah tersedia, tetapi pengiriman push belum aktif: server belum dikonfigurasi kunci VAPID (VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY). Notifikasi in-app tetap berjalan."}
+              {push?.sending_active
+                ? `Pengiriman push aktif · ${push.subscription_count} subscription tersimpan.`
+                : push?.vapid_configured
+                  ? `Kunci VAPID terkonfigurasi dan subscription dapat disimpan (${push.subscription_count} tersimpan), tetapi pengiriman push belum aktif: pengirim push belum diimplementasikan di server. Notifikasi in-app tetap berjalan.`
+                  : "Pengiriman push belum aktif: pengirim push belum diimplementasikan dan kunci VAPID (VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY) belum dikonfigurasi. Subscription tetap dapat disimpan bila kunci tersedia. Notifikasi in-app tetap berjalan."}
             </p>
           </div>
         </div>
-        <Button variant="secondary" disabled={!push?.configured} loading={pushBusy} onClick={() => void enablePush()}>
+        <Button variant="secondary" disabled={!push?.vapid_public_key} loading={pushBusy} onClick={() => void enablePush()}>
           Aktifkan di Browser Ini
         </Button>
       </Card>

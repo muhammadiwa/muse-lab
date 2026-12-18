@@ -854,7 +854,11 @@ export interface AppNotification {
 }
 
 export interface PushStatus {
+  // configured/sending_active stay false until a real push sender exists;
+  // vapid_configured only means keys are present on the server.
   configured: boolean;
+  vapid_configured: boolean;
+  sending_active: boolean;
   vapid_public_key: string;
   subscription_count: number;
 }
@@ -952,6 +956,6 @@ export interface WorkspaceSettings {
     mcp_servers_total: number; mcp_servers_connected: number;
     pending_approvals: number;
   };
-  push?: { configured: boolean; subscription_count: number };
+  push?: { configured: boolean; vapid_configured: boolean; sending_active: boolean; subscription_count: number };
   token_masking?: { enabled: boolean; locked: boolean };
 }

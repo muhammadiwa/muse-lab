@@ -170,6 +170,8 @@ func (s *Server) handlePushStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"configured":         status.Configured,
+		"vapid_configured":   status.VAPIDConfigured,
+		"sending_active":     status.SendingActive,
 		"vapid_public_key":   status.PublicKey,
 		"subscription_count": status.SubscriptionCnt,
 	})

@@ -540,9 +540,11 @@ export function Settings() {
                   <div className="mt-4 rounded-md border border-border bg-surface-low p-3.5 text-[13px]">
                     <p className="font-semibold text-text">Web Push (VAPID)</p>
                     <p className="mt-0.5 text-text-muted">
-                      {data.push?.configured
-                        ? `Terkonfigurasi · ${data.push.subscription_count} subscription browser Anda.`
-                        : "Belum terkonfigurasi di server (VAPID keys kosong) — subscription dapat disimpan, tetapi push belum terkirim."}
+                      {data.push?.sending_active
+                        ? `Pengiriman push aktif · ${data.push.subscription_count} subscription browser Anda.`
+                        : data.push?.vapid_configured
+                          ? `Kunci VAPID terkonfigurasi · ${data.push.subscription_count} subscription browser Anda — tetapi pengiriman push belum aktif (pengirim belum diimplementasikan).`
+                          : "Pengiriman push belum aktif: pengirim belum diimplementasikan dan VAPID keys kosong — subscription dapat disimpan, tetapi push belum terkirim."}
                     </p>
                     <Link to="/notifications" className="mt-1 inline-block font-semibold text-brand-700">
                       Kelola notifikasi →

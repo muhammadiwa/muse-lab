@@ -434,7 +434,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"pending_approvals": overview.PendingApprovals,
 	}
 	out["push"] = map[string]any{
-		"configured": push.Configured, "subscription_count": push.SubscriptionCnt,
+		"configured": push.Configured, "vapid_configured": push.VAPIDConfigured,
+		"sending_active": push.SendingActive, "subscription_count": push.SubscriptionCnt,
 	}
 	// Token masking is system behaviour (redacted logs/invocations), not a
 	// toggle: reported locked so the UI cannot pretend to switch it off.

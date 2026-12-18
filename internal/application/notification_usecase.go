@@ -196,10 +196,14 @@ func (u *OpsUseCase) PurgeReadNotifications(ctx context.Context, workspaceID, us
 
 // --- Web Push foundation ---
 
-// PushStatus reports whether Web Push sending is configured. Without
-// VAPID keys subscriptions can be stored but nothing is sent.
+// PushStatus reports Web Push readiness honestly. There is no push
+// sender implemented yet, so Configured/SendingActive are always false
+// even when VAPID keys are set: subscriptions can be stored, but nothing
+// is ever sent. VAPIDConfigured only reports that keys are present.
 type PushStatus struct {
 	Configured      bool
+	VAPIDConfigured bool
+	SendingActive   bool
 	PublicKey       string
 	SubscriptionCnt int
 }
@@ -210,7 +214,10 @@ func (u *OpsUseCase) PushStatus(ctx context.Context, workspaceID, userID uuid.UU
 		return PushStatus{}, err
 	}
 	return PushStatus{
-		Configured:      u.vapidPub != "" && u.vapidPriv != "",
+		// No sender exists yet; never claim push is ready to send.
+		Configured:      false,
+		VAPIDConfigured: u.vapidPub != "" && u.vapidPriv != "",
+		SendingActive:   false,
 		PublicKey:       u.vapidPub,
 		SubscriptionCnt: len(subs),
 	}, nil

@@ -12,15 +12,15 @@ import (
 // and runtime instead of duplicating them; workflow steps execute as
 // ordinary tasks/runs through RuntimeUseCase.
 type OpsUseCase struct {
-	store     ports.OpsStore
-	agents    *AgentUseCase
-	accounts  *AccountUseCase
-	runtime   *RuntimeUseCase
-	audit     *AuditService
+	store    ports.OpsStore
+	agents   *AgentUseCase
+	accounts *AccountUseCase
+	runtime  *RuntimeUseCase
+	audit    *AuditService
 	// vault/secrets store the GitHub trigger HMAC secret envelope-
 	// encrypted (same pattern as MCP server credentials).
-	vault   ports.Vault
-	secrets ports.SecretRepository
+	vault     ports.Vault
+	secrets   ports.SecretRepository
 	log       *slog.Logger
 	vapidPub  string
 	vapidPriv string
@@ -48,8 +48,9 @@ func (u *OpsUseCase) SetSecretVault(vault ports.Vault, secrets ports.SecretRepos
 	u.secrets = secrets
 }
 
-// SetVAPIDKeys wires optional Web Push credentials. Without them push
-// subscriptions are stored but nothing is sent (foundation only).
+// SetVAPIDKeys wires optional Web Push credentials. Even with them,
+// subscriptions are only stored: no push sender is implemented yet, so
+// nothing is sent (foundation only).
 func (u *OpsUseCase) SetVAPIDKeys(publicKey, privateKey string) {
 	u.vapidPub = publicKey
 	u.vapidPriv = privateKey
