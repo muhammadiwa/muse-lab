@@ -11,6 +11,7 @@ export function Button({
   className = "",
   ariaLabel,
   title,
+  testId,
 }: {
   children: ReactNode;
   onClick?: () => void;
@@ -21,6 +22,7 @@ export function Button({
   className?: string;
   ariaLabel?: string;
   title?: string;
+  testId?: string;
 }) {
   const base =
     "inline-flex h-[46px] cursor-pointer items-center justify-center gap-2 rounded-md px-4 text-[15px] font-semibold transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
@@ -38,6 +40,7 @@ export function Button({
       disabled={disabled || loading}
       aria-label={ariaLabel}
       title={title}
+      data-testid={testId}
       className={`${base} ${variants[variant]} ${className}`}
     >
       {loading && <Loader2 className="h-4 w-4 animate-spin" />}

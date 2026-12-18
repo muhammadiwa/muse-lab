@@ -2,12 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft, Blocks, Bot, CalendarClock, Check, CheckCircle2, ChevronDown,
-  Copy, GitBranch, Github, History, Loader2, Maximize, Minus, Network, Play,
-  Plus, Redo2, Search, ShieldCheck, Trash2, Undo2, Webhook, X, XCircle, Zap,
+  Copy, GitBranch, Github, History, Loader2, Maximize, Minus, Network, Pin,
+  PinOff, Play, Plus, Redo2, Search, ShieldCheck, StickyNote, Trash2, Undo2,
+  Webhook, X, XCircle, Zap,
 } from "lucide-react";
 import {
   api, type Agent, type Workflow, type WorkflowRevision, type WorkflowRun,
+  type WorkflowStickyNote,
 } from "../lib/api";
+import {
+  ExpressionEditor, validateExpressionTemplate, type ExpressionContext,
+} from "./ExpressionEditor";
 import { useSession } from "../lib/session";
 import { Button, Card } from "../components/ui";
 import {
@@ -27,6 +32,16 @@ const SNAP = 11;
 type InspectorTab = "params" | "datamap" | "data" | "error";
 interface Viewport { x: number; y: number; zoom: number }
 interface PickerState { fromKey: string | null; at?: { x: number; y: number } }
+interface CanvasSnapshot { drafts: StepDraft[]; notes: WorkflowStickyNote[] }
+
+const NOTE_COLORS: Record<string, { bg: string; border: string; label: string }> = {
+  kuning: { bg: "#FEF3C7", border: "#F59E0B", label: "Kuning" },
+  hijau: { bg: "#D1FAE5", border: "#078443", label: "Hijau" },
+  biru: { bg: "#DBEAFE", border: "#2563EB", label: "Biru" },
+  pink: { bg: "#FCE7F3", border: "#DB2777", label: "Pink" },
+  ungu: { bg: "#EDE9FE", border: "#7C3AED", label: "Ungu" },
+  abu: { bg: "#F3F4F6", border: "#6B7280", label: "Abu" },
+};
 
 const NODE_CATALOG: {
   category: string;
@@ -47,6 +62,12 @@ const NODE_CATALOG: {
       { kind: "agent", label: "Muse Agent", desc: "Agent AI dengan akun terikat", icon: Bot },
       { kind: "mcp", label: "MCP Tool", desc: "Panggil tool MCP terdaftar via gateway", icon: Blocks },
       { kind: "adapter", label: "Platform Adapter", desc: "Kirim ke platform (Threads/IG/FB) via MCP", icon: Network },
+    ],
+  },
+  {
+    category: "Canvas",
+    items: [
+      { kind: "__sticky", label: "Sticky Note", desc: "Catatan tempel berwarna di canvas", icon: StickyNote },
     ],
   },
   {
@@ -103,9 +124,16 @@ export function WorkflowBuilder() {
   const [pickerQuery, setPickerQuery] = useState("");
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [latestRun, setLatestRun] = useState<WorkflowRun | null>(null);
+  const [notes, setNotes] = useState<WorkflowStickyNote[]>([]);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [pinText, setPinText] = useState("");
+  const notesRef = useRef<WorkflowStickyNote[]>([]);
+  notesRef.current = notes;
+  const notesDirtyRef = useRef(false);
+  const notesSaveTimer = useRef<number | null>(null);
   const [editingName, setEditingName] = useState<string | null>(null);
-  const [undoStack, setUndoStack] = useState<StepDraft[][]>([]);
-  const [redoStack, setRedoStack] = useState<StepDraft[][]>([]);
+  const [undoStack, setUndoStack] = useState<CanvasSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<CanvasSnapshot[]>([]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const fittedRef = useRef(false);
   const historyCoalesce = useRef(0);
@@ -127,6 +155,8 @@ export function WorkflowBuilder() {
       setWf(w);
       setAgents(ag.agents);
       setDrafts(workflowToDrafts(w));
+      setNotes(w.sticky_notes ?? []);
+      notesDirtyRef.current = false;
       setSelectedKeys([w.steps[0]?.step_key ?? "__trigger"]);
       setLatestRun(runs.runs[0] ?? null);
       setDirty(false);
@@ -152,6 +182,28 @@ export function WorkflowBuilder() {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [workflowId, latestRun?.status, latestRun?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep the pin JSON editor in sync with the selected node's pin (or
+  // its latest output as a starting point for a manual pin).
+  useEffect(() => {
+    if (!wf || selectedKey === "__trigger") return;
+    const pin = (wf.pinned_data ?? []).find((item) => item.step_key === selectedKey);
+    if (pin) {
+      setPinText(JSON.stringify(pin.data, null, 2));
+      return;
+    }
+    const runStep = (latestRun?.steps ?? []).find((st) => st.step_key === selectedKey);
+    if (runStep?.status === "succeeded" && runStep.result_summary) {
+      try {
+        setPinText(JSON.stringify(JSON.parse(runStep.result_summary) as unknown, null, 2));
+      } catch {
+        setPinText(JSON.stringify(runStep.result_summary));
+      }
+      return;
+    }
+    setPinText(JSON.stringify({ hasil: "data contoh" }, null, 2));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedKey, wf?.id, wf?.pinned_data]);
 
   const layout = useMemo(() => {
     const byKey = new Map(drafts.map((d) => [d.step_key, d]));
@@ -204,8 +256,13 @@ export function WorkflowBuilder() {
       maxX = Math.max(maxX, p.x + NODE_W + PAD);
       maxY = Math.max(maxY, p.y + NODE_H + PAD);
     }
+    for (const note of notes) {
+      minX = Math.min(minX, note.pos_x); minY = Math.min(minY, note.pos_y);
+      maxX = Math.max(maxX, note.pos_x + note.width + PAD);
+      maxY = Math.max(maxY, note.pos_y + note.height + PAD);
+    }
     return { pos, edges, bounds: { minX, minY, maxX, maxY } };
-  }, [drafts]);
+  }, [drafts, notes]);
 
   const fitView = useCallback(() => {
     const el = canvasRef.current;
@@ -243,44 +300,75 @@ export function WorkflowBuilder() {
     }
   }, [loading, wf, fitView, layout]);
 
-  // ---- history (undo/redo over canvas drafts) ----
-  const undoStackRef = useRef<StepDraft[][]>([]);
-  const redoStackRef = useRef<StepDraft[][]>([]);
+  // ---- history (undo/redo over canvas drafts + sticky notes) ----
+  const undoStackRef = useRef<CanvasSnapshot[]>([]);
+  const redoStackRef = useRef<CanvasSnapshot[]>([]);
+  const snapshot = useCallback((): CanvasSnapshot => ({
+    drafts: structuredClone(draftsRef.current),
+    notes: structuredClone(notesRef.current),
+  }), []);
   const pushHistory = useCallback((coalesce = false) => {
     const now = Date.now();
     if (coalesce && now - historyCoalesce.current < 900) return;
     historyCoalesce.current = now;
-    undoStackRef.current = [...undoStackRef.current.slice(-49), structuredClone(draftsRef.current)];
+    undoStackRef.current = [...undoStackRef.current.slice(-49), snapshot()];
     redoStackRef.current = [];
     setUndoStack(undoStackRef.current);
     setRedoStack([]);
-  }, []);
+  }, [snapshot]);
+
+  const persistNotes = useCallback(async (next: WorkflowStickyNote[]) => {
+    if (!workflowId) return;
+    try {
+      const saved = await api.put<Workflow>(`/workflows/${workflowId}/sticky-notes`, {
+        notes: next.map((n) => ({
+          id: n.id, text: n.text, color: n.color,
+          pos_x: n.pos_x, pos_y: n.pos_y, width: n.width, height: n.height,
+        })),
+      });
+      notesDirtyRef.current = false;
+      setWf((prev) => (prev ? { ...prev, sticky_notes: saved.sticky_notes } : prev));
+    } catch (e) {
+      notesDirtyRef.current = true;
+      setError(e instanceof Error ? e.message : "Gagal menyimpan catatan tempel");
+    }
+  }, [workflowId]);
+
+  const persistNotesDebounced = useCallback((next: WorkflowStickyNote[]) => {
+    notesDirtyRef.current = true;
+    if (notesSaveTimer.current) window.clearTimeout(notesSaveTimer.current);
+    notesSaveTimer.current = window.setTimeout(() => { void persistNotes(next); }, 700);
+  }, [persistNotes]);
+
+  const applySnapshot = useCallback((snap: CanvasSnapshot) => {
+    setDrafts(structuredClone(snap.drafts));
+    setNotes(structuredClone(snap.notes));
+    setDirty(true);
+    setValidated(null);
+    void persistNotes(snap.notes);
+  }, [persistNotes]);
 
   const undo = useCallback(() => {
     const prev = undoStackRef.current;
     if (prev.length === 0) return;
     const next = prev[prev.length - 1];
     undoStackRef.current = prev.slice(0, -1);
-    redoStackRef.current = [...redoStackRef.current, structuredClone(draftsRef.current)];
+    redoStackRef.current = [...redoStackRef.current, snapshot()];
     setUndoStack(undoStackRef.current);
     setRedoStack(redoStackRef.current);
-    setDrafts(structuredClone(next));
-    setDirty(true);
-    setValidated(null);
-  }, []);
+    applySnapshot(next);
+  }, [snapshot, applySnapshot]);
 
   const redo = useCallback(() => {
     const prev = redoStackRef.current;
     if (prev.length === 0) return;
     const next = prev[prev.length - 1];
     redoStackRef.current = prev.slice(0, -1);
-    undoStackRef.current = [...undoStackRef.current, structuredClone(draftsRef.current)];
+    undoStackRef.current = [...undoStackRef.current, snapshot()];
     setUndoStack(undoStackRef.current);
     setRedoStack(redoStackRef.current);
-    setDrafts(structuredClone(next));
-    setDirty(true);
-    setValidated(null);
-  }, []);
+    applySnapshot(next);
+  }, [snapshot, applySnapshot]);
 
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   useEffect(() => {
@@ -325,12 +413,40 @@ export function WorkflowBuilder() {
     setValidated(null);
   }
 
+  function addNote(at?: { x: number; y: number }) {
+    pushHistory();
+    const el = canvasRef.current;
+    const v = viewRef.current;
+    const center = at ?? (el
+      ? { x: (el.clientWidth / 2 - v.x) / v.zoom - 120, y: (el.clientHeight / 2 - v.y) / v.zoom - 80 }
+      : { x: PAD, y: PAD });
+    const cascade = (notesRef.current.length % 5) * 28;
+    const note: WorkflowStickyNote = {
+      id: crypto.randomUUID(),
+      text: "Catatan baru — klik untuk menulis…",
+      color: "kuning",
+      pos_x: snap(Math.max(0, center.x + cascade)),
+      pos_y: snap(Math.max(0, center.y + cascade)),
+      width: 240,
+      height: 160,
+    };
+    const next = [...notesRef.current, note];
+    setNotes(next);
+    setSelectedNoteId(note.id);
+    void persistNotes(next);
+    setNotice("Catatan tempel ditambahkan dan tersimpan. Seret kepalanya untuk memindah, sudut kanan-bawah untuk mengubah ukuran.");
+  }
+
   function pickNode(kind: string) {
     const fromKey = picker?.fromKey ?? null;
     const at = picker?.at;
     setPicker(null);
     setPickerQuery("");
     (document.activeElement as HTMLElement | null)?.blur();
+    if (kind === "__sticky") {
+      addNote(at);
+      return;
+    }
     if (kind.startsWith("__trigger")) {
       setSelectedKeys(["__trigger"]);
       setNotice("Atur trigger di panel inspector kanan, lalu simpan.");
@@ -356,6 +472,10 @@ export function WorkflowBuilder() {
     const kind = e.dataTransfer.getData("application/x-muse-node-kind");
     if (!kind) return;
     const point = worldPoint(e.clientX, e.clientY);
+    if (kind === "__sticky") {
+      addNote({ x: point.x - 120, y: point.y - 80 });
+      return;
+    }
     addStep(kind, { x: point.x - NODE_W / 2, y: point.y - NODE_H / 2 });
   }
 
@@ -413,6 +533,7 @@ export function WorkflowBuilder() {
       } else if (!moved) {
         setSelectedKeys([]);
         setSelectedEdge(null);
+        setSelectedNoteId(null);
       }
     };
     window.addEventListener("pointermove", onMove);
@@ -470,6 +591,52 @@ export function WorkflowBuilder() {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+  }
+
+  // Sticky note drag (header) and resize (bottom-right handle). Both
+  // push one history entry and persist to the backend on release.
+  function onNotePointerDown(e: React.PointerEvent, note: WorkflowStickyNote, mode: "move" | "resize") {
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedNoteId(note.id);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origin = { ...note };
+    let moved = false;
+    let historyPushed = false;
+    const onMove = (ev: PointerEvent) => {
+      const v = viewRef.current;
+      const dx = (ev.clientX - startX) / v.zoom;
+      const dy = (ev.clientY - startY) / v.zoom;
+      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      if (!moved) return;
+      if (!historyPushed) { pushHistory(); historyPushed = true; }
+      setNotes((prev) => prev.map((n) => {
+        if (n.id !== note.id) return n;
+        if (mode === "move") {
+          return { ...n, pos_x: snap(Math.max(0, origin.pos_x + dx)), pos_y: snap(Math.max(0, origin.pos_y + dy)) };
+        }
+        return {
+          ...n,
+          width: Math.min(2000, Math.max(120, snap(origin.width + dx))),
+          height: Math.min(2000, Math.max(80, snap(origin.height + dy))),
+        };
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (moved) void persistNotes(notesRef.current);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  function updateNote(note: WorkflowStickyNote, patch: Partial<WorkflowStickyNote>, immediate = false) {
+    const next = notesRef.current.map((n) => (n.id === note.id ? { ...n, ...patch } : n));
+    setNotes(next);
+    if (immediate) void persistNotes(next);
+    else persistNotesDebounced(next);
   }
 
   function onPortPointerDown(e: React.PointerEvent, fromKey: string) {
@@ -532,6 +699,15 @@ export function WorkflowBuilder() {
   }
 
   function deleteSelected() {
+    if (selectedNoteId) {
+      pushHistory();
+      const next = notesRef.current.filter((n) => n.id !== selectedNoteId);
+      setNotes(next);
+      setSelectedNoteId(null);
+      void persistNotes(next);
+      setNotice("Catatan tempel dihapus (Ctrl+Z untuk membatalkan).");
+      return;
+    }
     const keys = selectedKeys.filter((k) => k !== "__trigger");
     if (selectedEdge && selectedEdge.from !== "__trigger") {
       deleteEdge(selectedEdge.from, selectedEdge.to);
@@ -583,8 +759,33 @@ export function WorkflowBuilder() {
     setValidated(null);
   }
 
+  function validateDraftExpressions(): string | null {
+    for (const draft of drafts) {
+      const fields: [string, string][] = [[draft.prompt_template, `Node "${draft.name}" instruksi`]];
+      const collect = (value: unknown, label: string) => {
+        if (typeof value === "string") fields.push([value, label]);
+        else if (value && typeof value === "object" && !Array.isArray(value)) {
+          for (const [k, v] of Object.entries(value as Record<string, unknown>)) collect(v, `${label}.${k}`);
+        } else if (Array.isArray(value)) {
+          value.forEach((v, i) => collect(v, `${label}[${i}]`));
+        }
+      };
+      for (const key of ["arguments", "payload_mapping", "value"]) {
+        if (draft.config?.[key] !== undefined) collect(draft.config[key], `Node "${draft.name}" ${key}`);
+      }
+      for (const [text, label] of fields) {
+        const errors = validateExpressionTemplate(text);
+        if (errors.length > 0) return `${label}: ${errors[0]}`;
+      }
+    }
+    return null;
+  }
+
   async function ensureSaved(): Promise<Workflow> {
     if (!wf) throw new Error("Workflow belum dimuat");
+    const expressionError = validateDraftExpressions();
+    if (expressionError) throw new Error(expressionError);
+    if (notesDirtyRef.current) await persistNotes(notesRef.current);
     if (!dirty) return wf;
     const saved = await saveWorkflowDrafts(wf, drafts);
     setWf(saved);
@@ -647,6 +848,38 @@ export function WorkflowBuilder() {
     setNotice(`Workflow dijalankan (${run.status}). Status node tampil di canvas.`);
   });
 
+  const doPartialRun = (fromKey: string) => runAction("partial", async (saved) => {
+    const run = await api.post<WorkflowRun>(`/workflows/${saved.id}/partial-run`, {
+      from_step_key: fromKey,
+      input: { prompt: "Partial execution dari visual builder" },
+    });
+    setLatestRun(run);
+    const reused = run.steps.filter((st) => st.data_source === "reused").length;
+    const pinned = run.steps.filter((st) => st.data_source === "pinned").length;
+    const skipped = run.steps.filter((st) => st.status === "skipped").length;
+    setNotice(
+      `Partial execution dari node "${fromKey}" dimulai (${run.status}): ` +
+      `${reused} node upstream memakai hasil run sebelumnya, ${pinned} memakai data pin, ` +
+      `${skipped} node di luar jalur dilewati. Hanya node itu + downstream yang dieksekusi.`,
+    );
+    setTab("data");
+  });
+
+  async function pinAction(action: string, fn: () => Promise<Workflow>, message: string) {
+    setBusy(action);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await fn();
+      setWf((prev) => (prev ? { ...prev, pinned_data: saved.pinned_data } : saved));
+      setNotice(message);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Aksi pin gagal");
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function toggleHistory() {
     const next = !historyOpen;
     setHistoryOpen(next);
@@ -665,6 +898,11 @@ export function WorkflowBuilder() {
     const name = editingName.trim();
     setEditingName(null);
     if (!name || name === wf.name) return;
+    const expressionError = validateDraftExpressions();
+    if (expressionError) {
+      setError(expressionError);
+      return;
+    }
     const renamed: Workflow = { ...wf, name };
     setWf(renamed);
     setDirty(true);
@@ -686,7 +924,8 @@ export function WorkflowBuilder() {
       icon: item.icon,
       kind: item.kind.startsWith("__trigger") ? undefined : item.kind,
       action: () => {
-        if (item.kind.startsWith("__trigger")) setSelectedKeys(["__trigger"]);
+        if (item.kind === "__sticky") addNote();
+        else if (item.kind.startsWith("__trigger")) setSelectedKeys(["__trigger"]);
         else addStep(item.kind);
       },
     })),
@@ -720,6 +959,41 @@ export function WorkflowBuilder() {
   };
 
   const selectedRunStep = selected ? runStepByKey.get(selected.step_key) : undefined;
+  const pinnedKeys = new Set((wf.pinned_data ?? []).map((pin) => pin.step_key));
+  const selectedPin = selected
+    ? (wf.pinned_data ?? []).find((pin) => pin.step_key === selected.step_key)
+    : undefined;
+  const selectedNote = notes.find((n) => n.id === selectedNoteId) ?? null;
+
+  // Expression sample data: pinned data wins (that is what runs will
+  // use), then the latest run's succeeded results.
+  const expressionContext: ExpressionContext = (() => {
+    const stepResults: Record<string, string> = {};
+    for (const st of latestRun?.steps ?? []) {
+      if (st.status === "succeeded" && st.result_summary) stepResults[st.step_key] = st.result_summary;
+    }
+    for (const pin of wf.pinned_data ?? []) {
+      stepResults[pin.step_key] = typeof pin.data === "string" ? pin.data : JSON.stringify(pin.data);
+    }
+    let previousResult: string | undefined;
+    if (selected) {
+      const idx = drafts.findIndex((d) => d.step_key === selected.step_key);
+      for (let i = idx - 1; i >= 0; i -= 1) {
+        if (stepResults[drafts[i].step_key] !== undefined) {
+          previousResult = stepResults[drafts[i].step_key];
+          break;
+        }
+      }
+    }
+    return {
+      stepKeys: drafts.filter((d) => d.step_key !== selectedKey).map((d) => d.step_key),
+      sample: {
+        input: latestRun?.input ?? { prompt: "Contoh input run" },
+        stepResults,
+        previousResult,
+      },
+    };
+  })();
 
   return (
     <div>
@@ -875,7 +1149,7 @@ export function WorkflowBuilder() {
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-text">
               <span className={`h-1.5 w-1.5 rounded-full ${runActive ? "animate-pulse bg-warning" : "bg-brand-700"}`} />
-              {wf.name} · {drafts.length} Nodes
+              {wf.name} · {drafts.length} Nodes{notes.length > 0 ? ` · ${notes.length} Catatan` : ""}
               {selectedKeys.length > 1 && ` · ${selectedKeys.length} terpilih`}
             </span>
             <span className="hidden text-[11px] text-text-muted lg:inline">
@@ -995,6 +1269,84 @@ export function WorkflowBuilder() {
                 />
               )}
 
+              {notes.map((note) => {
+                const color = NOTE_COLORS[note.color] ?? NOTE_COLORS.kuning;
+                const isSelected = selectedNoteId === note.id;
+                return (
+                  <div
+                    key={note.id}
+                    data-testid={`sticky-note-${note.id}`}
+                    data-note-color={note.color}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => setSelectedNoteId(note.id)}
+                    className={`absolute flex flex-col overflow-hidden rounded-xl border-2 shadow-card ${isSelected ? "ring-2 ring-brand-700/40" : ""}`}
+                    style={{
+                      left: note.pos_x, top: note.pos_y,
+                      width: note.width, height: note.height,
+                      backgroundColor: color.bg, borderColor: color.border,
+                    }}
+                  >
+                    <div
+                      data-note-drag
+                      title="Seret untuk memindahkan catatan"
+                      onPointerDown={(e) => onNotePointerDown(e, note, "move")}
+                      className="flex h-7 shrink-0 cursor-grab touch-none items-center justify-between px-2.5 active:cursor-grabbing"
+                      style={{ backgroundColor: `${color.border}33` }}
+                    >
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-text/70">
+                        <StickyNote className="h-3 w-3" /> Catatan
+                      </span>
+                      {isSelected && (
+                        <span className="flex items-center gap-1" onPointerDown={(e) => e.stopPropagation()}>
+                          {Object.entries(NOTE_COLORS).map(([key, c]) => (
+                            <button key={key} type="button" title={`Warna ${c.label}`}
+                              aria-label={`Warna catatan ${c.label}`}
+                              data-note-color-option={key}
+                              onClick={() => { pushHistory(true); updateNote(note, { color: key }, true); }}
+                              className={`h-4 w-4 cursor-pointer rounded-full border-2 ${note.color === key ? "border-text" : "border-white/70"}`}
+                              style={{ backgroundColor: c.bg }}
+                            />
+                          ))}
+                          <button type="button" title="Hapus catatan" aria-label="Hapus catatan"
+                            data-note-delete
+                            onClick={() => {
+                              pushHistory();
+                              const next = notesRef.current.filter((n) => n.id !== note.id);
+                              setNotes(next);
+                              setSelectedNoteId(null);
+                              void persistNotes(next);
+                              setNotice("Catatan tempel dihapus (Ctrl+Z untuk membatalkan).");
+                            }}
+                            className="ml-1 cursor-pointer rounded-full p-0.5 text-text/60 hover:bg-danger hover:text-white">
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                    <textarea
+                      aria-label="Isi catatan tempel"
+                      data-note-text
+                      value={note.text}
+                      onFocus={() => { setSelectedNoteId(note.id); pushHistory(true); }}
+                      onChange={(e) => updateNote(note, { text: e.target.value })}
+                      onBlur={() => void persistNotes(notesRef.current)}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      placeholder="Tulis catatan…"
+                      className="min-h-0 w-full flex-1 resize-none bg-transparent px-3 py-2 text-[13px] leading-relaxed text-text focus:outline-none"
+                    />
+                    <span
+                      data-note-resize
+                      title="Seret untuk mengubah ukuran catatan"
+                      onPointerDown={(e) => onNotePointerDown(e, note, "resize")}
+                      className="absolute bottom-0 right-0 h-5 w-5 cursor-nwse-resize touch-none"
+                      style={{
+                        background: `linear-gradient(135deg, transparent 55%, ${color.border} 55%, ${color.border} 65%, transparent 65%, transparent 78%, ${color.border} 78%)`,
+                      }}
+                    />
+                  </div>
+                );
+              })}
+
               <CanvasNode
                 nodeKey="__trigger"
                 x={layout.pos.get("__trigger")?.x ?? PAD}
@@ -1027,7 +1379,7 @@ export function WorkflowBuilder() {
                     x={pos.x}
                     y={pos.y}
                     selected={selectedKeys.includes(draft.step_key)}
-                    onClick={() => setTab("params")}
+                    onClick={() => { setTab("params"); setSelectedNoteId(null); }}
                     onPointerDown={(e) => onNodePointerDown(e, draft)}
                     onPortPointerDown={(e) => onPortPointerDown(e, draft.step_key)}
                     onAdd={() => setPicker({ fromKey: draft.step_key })}
@@ -1047,6 +1399,9 @@ export function WorkflowBuilder() {
                     runStatus={runStep?.status}
                     runDurationMs={runStep?.duration_ms}
                     branchResult={draft.kind === "condition" ? runStep?.branch_result : undefined}
+                    pinned={pinnedKeys.has(draft.step_key)}
+                    dataSource={runStep?.data_source}
+                    onRunFrom={() => void doPartialRun(draft.step_key)}
                   />
                 );
               })}
@@ -1074,6 +1429,7 @@ export function WorkflowBuilder() {
             {/* Minimap */}
             <Minimap
               layout={layout}
+              notes={notes}
               drafts={drafts}
               selectedKeys={selectedKeys}
               view={view}
@@ -1163,6 +1519,10 @@ export function WorkflowBuilder() {
               className="flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-brand-700/50 hover:bg-brand-50">
               <Plus className="h-3.5 w-3.5" /> Tambah Node
             </button>
+            <button type="button" data-testid="add-sticky-note" onClick={() => addNote()}
+              className="flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-[13px] font-semibold text-text hover:border-warning/60 hover:bg-warning/10">
+              <StickyNote className="h-3.5 w-3.5" /> Catatan
+            </button>
             <Button loading={busy === "execute"} onClick={() => void doExecute()} className="h-10 text-[13px]">
               <Play className="h-3.5 w-3.5" /> Execute Workflow
             </Button>
@@ -1172,7 +1532,35 @@ export function WorkflowBuilder() {
         {/* Inspector */}
         <Card className="p-4">
           <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Node Inspector</p>
-          {selectedKeys.length > 1 ? (
+          {selectedNote ? (
+            <div className="mt-2" data-testid="note-inspector">
+              <h2 className="inline-flex items-center gap-1.5 text-[16px] font-bold text-text">
+                <StickyNote className="h-4 w-4 text-warning" /> Catatan Tempel
+              </h2>
+              <p className="mt-1 text-[12px] leading-relaxed text-text-muted">
+                Teks diedit langsung di canvas. Catatan tersimpan otomatis ke
+                backend per workflow dan ikut undo/redo (Ctrl+Z).
+              </p>
+              <p className="mb-1.5 mt-3 text-[12px] font-semibold text-text-muted">Warna</p>
+              <div className="flex gap-2">
+                {Object.entries(NOTE_COLORS).map(([key, c]) => (
+                  <button key={key} type="button" title={c.label} aria-label={`Warna ${c.label}`}
+                    data-note-inspector-color={key}
+                    onClick={() => { pushHistory(true); updateNote(selectedNote, { color: key }, true); }}
+                    className={`h-7 w-7 cursor-pointer rounded-full border-2 ${selectedNote.color === key ? "border-text" : "border-border"}`}
+                    style={{ backgroundColor: c.bg }}
+                  />
+                ))}
+              </div>
+              <p className="mt-3 text-[12px] text-text-muted">
+                Ukuran {Math.round(selectedNote.width)}×{Math.round(selectedNote.height)} ·
+                posisi {Math.round(selectedNote.pos_x)}, {Math.round(selectedNote.pos_y)}
+              </p>
+              <Button variant="secondary" className="mt-3 h-9 text-[12px]" onClick={deleteSelected}>
+                <Trash2 className="h-3.5 w-3.5" /> Hapus Catatan
+              </Button>
+            </div>
+          ) : selectedKeys.length > 1 ? (
             <div className="mt-2">
               <h2 className="text-[16px] font-bold text-text">{selectedKeys.length} node terpilih</h2>
               <p className="mt-1 text-[12px] leading-relaxed text-text-muted">
@@ -1239,15 +1627,25 @@ export function WorkflowBuilder() {
                       onChange={(e) => updateDraft({ ...selected, name: e.target.value })}
                       className="h-10 w-full rounded-md border border-border bg-surface px-3 text-[13px] text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
                   </div>
-                  <StepPropertiesFields draft={selected} agents={agents} allDrafts={drafts} onChange={updateDraft} idPrefix="builder" />
+                  <StepPropertiesFields draft={selected} agents={agents} allDrafts={drafts} onChange={updateDraft} idPrefix="builder" expressionContext={expressionContext} />
                   {(selected.kind === "agent" || selected.kind === "approval") && (
                     <div>
                       <label htmlFor="builder-step-prompt" className="mb-0.5 block text-[12px] font-semibold text-text-muted">
                         Instruksi Tugas Node <span className="font-mono font-normal">{"{{input}}"}</span>
                       </label>
-                      <textarea id="builder-step-prompt" value={selected.prompt_template} rows={6}
-                        onChange={(e) => updateDraft({ ...selected, prompt_template: e.target.value })}
-                        className="w-full rounded-md border border-border bg-surface px-3 py-2.5 text-[13px] leading-relaxed text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
+                      <ExpressionEditor
+                        id="builder-step-prompt"
+                        value={selected.prompt_template}
+                        rows={6}
+                        context={expressionContext}
+                        placeholder="Instruksi tugas node. Ketik {{ untuk variabel…"
+                        onChange={(text) => updateDraft({ ...selected, prompt_template: text })}
+                      />
+                      <p className="mt-1 text-[11px] leading-snug text-text-muted">
+                        Ketik <span className="font-mono">{"{{"}</span> untuk autocomplete variabel
+                        (input, hasil node lain, field JSON dari data pin/run terakhir).
+                        Sintaks divalidasi sebelum simpan.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -1314,6 +1712,64 @@ export function WorkflowBuilder() {
 
               {tab === "data" && (
                 <div className="space-y-3" data-testid="node-data-panel">
+                  <div className="rounded-lg border border-[#7C3AED]/30 bg-[#7C3AED]/5 p-3" data-testid="pin-panel">
+                    <p className="inline-flex items-center gap-1.5 text-[12px] font-bold text-text">
+                      <Pin className="h-3.5 w-3.5 text-[#7C3AED]" /> Pin Data Node
+                      {selectedPin && (
+                        <span data-testid="pin-active-badge" className="rounded-full bg-[#7C3AED] px-2 py-0.5 text-[10px] font-bold text-white">
+                          ter-pin · {selectedPin.source === "last_run" ? "run terakhir" : "manual"}
+                        </span>
+                      )}
+                    </p>
+                    <p className="mt-1 text-[11px] leading-snug text-text-muted">
+                      Selama ter-pin, run berikutnya memakai data ini untuk node
+                      tersebut tanpa mengeksekusinya (tercatat sebagai data pin di run).
+                    </p>
+                    <label htmlFor="builder-pin-data" className="mb-0.5 mt-2 block text-[12px] font-semibold text-text-muted">
+                      Data Pin (JSON)
+                    </label>
+                    <textarea id="builder-pin-data" data-testid="pin-data-input" value={pinText} rows={5}
+                      spellCheck={false}
+                      onChange={(e) => setPinText(e.target.value)}
+                      className="w-full rounded-md border border-border bg-surface px-3 py-2.5 font-mono text-[12px] leading-relaxed text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20" />
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button variant="secondary" className="h-9 text-[12px]" loading={busy === "pin-last"}
+                        testId="pin-from-last-run"
+                        onClick={() => void pinAction("pin-last",
+                          async () => {
+                            const savedWf = await ensureSaved();
+                            return api.post<Workflow>(`/workflows/${savedWf.id}/pins/${selected.step_key}/from-last-run`, {});
+                          },
+                          `Output run terakhir node "${selected.name}" di-pin.`)}>
+                        <Pin className="h-3.5 w-3.5" /> Pin Output Run Terakhir
+                      </Button>
+                      <Button variant="secondary" className="h-9 text-[12px]" loading={busy === "pin-manual"}
+                        testId="pin-manual"
+                        onClick={() => void pinAction("pin-manual",
+                          async () => {
+                            let data: unknown;
+                            try {
+                              data = JSON.parse(pinText) as unknown;
+                            } catch {
+                              throw new Error("Data pin belum JSON valid. Perbaiki dulu, mis. {\"judul\": \"contoh\"} atau \"teks hasil\".");
+                            }
+                            const savedWf = await ensureSaved();
+                            return api.put<Workflow>(`/workflows/${savedWf.id}/pins/${selected.step_key}`, { data });
+                          },
+                          `Data manual node "${selected.name}" di-pin.`)}>
+                        Simpan Pin Manual
+                      </Button>
+                      {selectedPin && (
+                        <Button variant="secondary" className="h-9 text-[12px]" loading={busy === "unpin"}
+                          testId="unpin"
+                          onClick={() => void pinAction("unpin",
+                            () => api.del<Workflow>(`/workflows/${wf.id}/pins/${selected.step_key}`),
+                            `Pin node "${selected.name}" dilepas; node akan dieksekusi lagi.`)}>
+                          <PinOff className="h-3.5 w-3.5" /> Unpin
+                        </Button>
+                      )}
+                    </div>
+                  </div>
                   {!latestRun || !selectedRunStep ? (
                     <p className="rounded-lg bg-surface-muted/60 p-3 text-[12px] leading-relaxed text-text-muted">
                       Belum ada data eksekusi untuk node ini. Jalankan Test Run
@@ -1330,6 +1786,12 @@ export function WorkflowBuilder() {
                         <span className="rounded-full bg-surface-muted px-2 py-0.5 font-semibold text-text">
                           {fmtStepDuration(selectedRunStep.duration_ms)}
                         </span>
+                        {selectedRunStep.data_source && (
+                          <span data-testid="run-step-data-source" className="inline-flex items-center gap-1 rounded-full bg-[#7C3AED] px-2 py-0.5 font-semibold text-white">
+                            <Pin className="h-3 w-3" />
+                            {selectedRunStep.data_source === "pinned" ? "memakai data pin" : "hasil run sebelumnya"}
+                          </span>
+                        )}
                         {selectedRunStep.tokens !== undefined && (
                           <span className="rounded-full bg-surface-muted px-2 py-0.5 font-semibold text-text">
                             {selectedRunStep.tokens} token
@@ -1433,7 +1895,16 @@ export function WorkflowBuilder() {
                 </div>
               )}
 
-              <Button loading={busy === "save"} className="mt-4 h-11 w-full"
+              <Button variant="secondary" loading={busy === "partial"} testId="partial-run-node"
+                className="mt-4 h-11 w-full border-brand-700/40 text-brand-800"
+                onClick={() => void doPartialRun(selected.step_key)}>
+                <Play className="h-4 w-4" /> Jalankan dari Sini
+              </Button>
+              <p className="mt-1 text-center text-[11px] leading-snug text-text-muted">
+                Partial execution: hanya node ini + downstream yang jalan;
+                upstream memakai data pin atau hasil run terakhir.
+              </p>
+              <Button loading={busy === "save"} className="mt-2 h-11 w-full"
                 onClick={() => void runAction("save", async () => {
                   setNotice("Konfigurasi node disimpan.");
                 })}>
@@ -1457,7 +1928,14 @@ export function WorkflowBuilder() {
   );
 }
 
-function RunStatusBadge({ status, durationMs }: { status?: string; durationMs?: number }) {
+function RunStatusBadge({ status, durationMs, dataSource }: { status?: string; durationMs?: number; dataSource?: string }) {
+  if (dataSource === "pinned" || dataSource === "reused") {
+    return (
+      <span data-node-data-source={dataSource} className="absolute -top-2.5 right-3 inline-flex items-center gap-1 rounded-full bg-[#7C3AED] px-1.5 py-0.5 text-[10px] font-bold text-white shadow-card">
+        <Pin className="h-3 w-3" /> {dataSource === "pinned" ? "data pin" : "run sebelumnya"}
+      </span>
+    );
+  }
   if (!status) return null;
   if (status === "succeeded") {
     return (
@@ -1490,6 +1968,7 @@ function RunStatusBadge({ status, durationMs }: { status?: string; durationMs?: 
 function CanvasNode({
   nodeKey, x, y, selected, onClick, onPointerDown, onPortPointerDown, onAdd, onDelete,
   icon, title, subtitle, warning, runStatus, runDurationMs, branchResult,
+  pinned, dataSource, onRunFrom,
 }: {
   nodeKey: string;
   x: number;
@@ -1507,6 +1986,9 @@ function CanvasNode({
   runStatus?: string;
   runDurationMs?: number;
   branchResult?: boolean;
+  pinned?: boolean;
+  dataSource?: string;
+  onRunFrom?: () => void;
 }) {
   const isTrigger = nodeKey === "__trigger";
   return (
@@ -1525,7 +2007,23 @@ function CanvasNode({
       } ${runStatus === "running" ? "ring-2 ring-warning/50" : ""}`}
       style={{ left: x, top: y, width: NODE_W, height: NODE_H }}
     >
-      <RunStatusBadge status={runStatus} durationMs={runDurationMs} />
+      <RunStatusBadge status={runStatus} durationMs={runDurationMs} dataSource={dataSource} />
+      {pinned && (
+        <span data-node-pinned title="Output node ini di-pin: run memakai data pin tanpa mengeksekusi node"
+          className="absolute -left-2 -top-2 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-[#7C3AED] text-white shadow-card">
+          <Pin className="h-3 w-3" />
+        </span>
+      )}
+      {selected && onRunFrom && !isTrigger && (
+        <button type="button" data-node-run-from data-testid={`node-run-from-${nodeKey}`}
+          aria-label={`Jalankan dari node ${title}`}
+          title="Jalankan dari sini (partial execution)"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onRunFrom(); }}
+          className="absolute -bottom-2.5 left-3 z-10 inline-flex cursor-pointer items-center gap-1 rounded-full bg-brand-700 px-2 py-0.5 text-[10px] font-bold text-white shadow-card hover:bg-brand-800">
+          <Play className="h-3 w-3" /> Dari sini
+        </button>
+      )}
       {!isTrigger && (
         <span
           data-node-input-port
@@ -1576,9 +2074,10 @@ function CanvasNode({
 }
 
 function Minimap({
-  layout, drafts, selectedKeys, view, canvasRef, onPan,
+  layout, notes, drafts, selectedKeys, view, canvasRef, onPan,
 }: {
   layout: { pos: Map<string, { x: number; y: number }>; bounds: { minX: number; minY: number; maxX: number; maxY: number } };
+  notes: WorkflowStickyNote[];
   drafts: StepDraft[];
   selectedKeys: string[];
   view: Viewport;
@@ -1630,6 +2129,14 @@ function Minimap({
       title="Minimap — klik/seret untuk berpindah"
     >
       <svg width={W} height={H} aria-hidden="true">
+        {notes.map((note) => {
+          const m = toMini(note.pos_x, note.pos_y);
+          return (
+            <rect key={note.id} x={m.x} y={m.y}
+              width={Math.max(5, note.width * scale)} height={Math.max(4, note.height * scale)}
+              rx="2" fill={(NOTE_COLORS[note.color] ?? NOTE_COLORS.kuning).border} opacity="0.55" />
+          );
+        })}
         {[...layout.pos.entries()].map(([key, p]) => {
           const m = toMini(p.x, p.y);
           const isTrigger = key === "__trigger";

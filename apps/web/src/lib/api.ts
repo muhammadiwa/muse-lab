@@ -696,6 +696,24 @@ export interface WorkflowTrigger {
   github_path?: string;
 }
 
+export interface WorkflowStickyNote {
+  id: string;
+  text: string;
+  color: string; // kuning | hijau | biru | pink | ungu | abu
+  pos_x: number;
+  pos_y: number;
+  width: number;
+  height: number;
+}
+
+export interface WorkflowPinnedData {
+  step_key: string;
+  data: unknown;
+  source: string; // manual | last_run
+  source_run_id?: string;
+  updated_at: string;
+}
+
 export interface Workflow {
   id: string;
   slug: string;
@@ -711,6 +729,8 @@ export interface Workflow {
   last_run_at?: string;
   last_run_status?: string;
   trigger: WorkflowTrigger;
+  sticky_notes: WorkflowStickyNote[];
+  pinned_data: WorkflowPinnedData[];
   created_at: string;
   updated_at: string;
 }
@@ -746,6 +766,7 @@ export interface WorkflowRunStep {
   escalate_to?: string;
   status: string; // pending | running | succeeded | failed | skipped | cancelled
   attempt: number;
+  data_source?: string; // pinned | reused (absent = executed)
   branch_result?: boolean;
   iteration: number;
   next_attempt_at?: string;
@@ -767,7 +788,8 @@ export interface WorkflowRun {
   workflow_id: string;
   workflow_name?: string;
   status: string; // queued | running | succeeded | failed | cancelled
-  trigger_source: string; // manual | schedule | webhook | test | github
+  trigger_source: string; // manual | schedule | webhook | test | github | partial
+  partial_from_step_key?: string;
   input: Record<string, unknown>;
   error_code?: string;
   retry_of_id?: string;

@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Plus, Trash2 } from "lucide-react";
+import {
+  ExpressionEditor, type ExpressionContext,
+} from "./ExpressionEditor";
 import {
   api, type Agent, type McpServer, type McpTool, type Workflow, type WorkflowRun,
 } from "../lib/api";
@@ -670,15 +673,19 @@ function McpTargetFields({
   );
 }
 
-// JsonConfigField edits one JSON object in step config (arguments /
-// payload mapping). Values may use {{input}} and {{step.<key>.result}}.
-function JsonConfigField({
+// MappingEditor edits one JSON object in step config (MCP arguments /
+// adapter payload mapping) as key rows whose values are expression
+// fields with autocomplete + preview. A value that parses as JSON
+// (angka, boolean, objek, array) is stored typed; anything else is a
+// template string.
+function MappingEditor({
   draft,
   configKey,
   label,
   hint,
   onChange,
   idPrefix,
+  expressionContext,
 }: {
   draft: StepDraft;
   configKey: string;
@@ -686,42 +693,93 @@ function JsonConfigField({
   hint: string;
   onChange: (next: StepDraft) => void;
   idPrefix: string;
+  expressionContext: ExpressionContext;
 }) {
-  const [text, setText] = useState(() => JSON.stringify(draft.config?.[configKey] ?? {}, null, 2));
-  const [invalid, setInvalid] = useState(false);
+  const configValue = (draft.config?.[configKey] ?? {}) as Record<string, unknown>;
+  const toRows = (obj: Record<string, unknown>) =>
+    Object.entries(obj).map(([key, value]) => ({
+      key,
+      text: typeof value === "string" ? value : JSON.stringify(value),
+    }));
+  const [rows, setRows] = useState(() => toRows(configValue));
+  const lastEmitted = useRef(JSON.stringify(configValue));
+
+  // Resync when switching nodes or when the config changes from outside
+  // (undo/redo), but not for our own edits.
   useEffect(() => {
-    setText(JSON.stringify(draft.config?.[configKey] ?? {}, null, 2));
-    setInvalid(false);
-    // Reset only when switching nodes/fields, not on every keystroke save.
+    const incoming = JSON.stringify((draft.config?.[configKey] ?? {}) as Record<string, unknown>);
+    if (incoming !== lastEmitted.current) {
+      lastEmitted.current = incoming;
+      setRows(toRows(JSON.parse(incoming) as Record<string, unknown>));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.step_key, configKey]);
+  }, [draft.step_key, configKey, draft.config]);
+
+  function emit(nextRows: { key: string; text: string }[]) {
+    setRows(nextRows);
+    const obj: Record<string, unknown> = {};
+    for (const row of nextRows) {
+      const key = row.key.trim();
+      if (!key) continue;
+      const text = row.text;
+      let value: unknown = text;
+      const trimmed = text.trim();
+      if (/^(\{|\[|-?\d|true$|false$|null$)/.test(trimmed)) {
+        try {
+          value = JSON.parse(trimmed) as unknown;
+        } catch {
+          value = text;
+        }
+      }
+      obj[key] = value;
+    }
+    lastEmitted.current = JSON.stringify(obj);
+    onChange(withConfig(draft, { [configKey]: obj }));
+  }
+
   return (
     <div>
-      <label htmlFor={`${idPrefix}-${configKey}`} className={labelCls}>{label}</label>
-      <textarea
-        id={`${idPrefix}-${configKey}`}
-        value={text}
-        rows={4}
-        spellCheck={false}
-        onChange={(e) => {
-          setText(e.target.value);
-          try {
-            const parsed = JSON.parse(e.target.value) as unknown;
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-              setInvalid(false);
-              onChange(withConfig(draft, { [configKey]: parsed }));
-            } else {
-              setInvalid(true);
-            }
-          } catch {
-            setInvalid(true);
-          }
-        }}
-        className="w-full rounded-md border border-border bg-surface px-3 py-2.5 font-mono text-[12px] leading-relaxed text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
-      />
-      <p className={`mt-1 text-[11px] leading-snug ${invalid ? "text-danger" : "text-text-muted"}`}>
-        {invalid ? "JSON belum valid — perubahan belum disimpan." : hint}
-      </p>
+      <span className={labelCls}>{label}</span>
+      <div className="space-y-2">
+        {rows.map((row, i) => (
+          <div key={i} className="rounded-lg border border-border p-2">
+            <div className="mb-1.5 flex items-center gap-2">
+              <input
+                aria-label={`Nama field ${label} ${i + 1}`}
+                value={row.key}
+                onChange={(e) => emit(rows.map((r, j) => (j === i ? { ...r, key: e.target.value } : r)))}
+                placeholder="nama_field"
+                className="h-8 min-w-0 flex-1 rounded-md border border-border bg-surface px-2 font-mono text-[12px] text-text focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20"
+              />
+              <button
+                type="button"
+                aria-label={`Hapus field ${row.key || i + 1}`}
+                onClick={() => emit(rows.filter((_, j) => j !== i))}
+                className="cursor-pointer rounded-md p-1.5 text-text-muted hover:bg-danger/5 hover:text-danger"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <ExpressionEditor
+              id={`${idPrefix}-${configKey}-${i}`}
+              value={row.text}
+              rows={2}
+              mono
+              context={expressionContext}
+              placeholder="{{step.riset.result}}"
+              onChange={(text) => emit(rows.map((r, j) => (j === i ? { ...r, text } : r)))}
+            />
+          </div>
+        ))}
+        <button
+          type="button"
+          onClick={() => emit([...rows, { key: `field_${rows.length + 1}`, text: "" }])}
+          className="flex cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-border px-3 py-2 text-[12px] font-semibold text-text-muted hover:border-brand-700/50 hover:text-brand-700"
+        >
+          <Plus className="h-3.5 w-3.5" /> Tambah Field
+        </button>
+      </div>
+      <p className="mt-1 text-[11px] leading-snug text-text-muted">{hint}</p>
     </div>
   );
 }
@@ -733,13 +791,19 @@ export function StepPropertiesFields({
   allDrafts,
   onChange,
   idPrefix,
+  expressionContext,
 }: {
   draft: StepDraft;
   agents: Agent[];
   allDrafts?: StepDraft[];
   onChange: (next: StepDraft) => void;
   idPrefix: string;
+  expressionContext?: ExpressionContext;
 }) {
+  const exprContext: ExpressionContext = expressionContext ?? {
+    stepKeys: (allDrafts ?? []).filter((d) => d.step_key !== draft.step_key).map((d) => d.step_key),
+    sample: { input: { prompt: "Contoh input run" }, stepResults: {} },
+  };
   const selectedAgent = agents.find((a) => a.id === draft.agent_id);
   const accountLabel = selectedAgent?.account_label || draft.account_label;
   const others = (allDrafts ?? []).filter((d) => d.step_key !== draft.step_key);
@@ -787,13 +851,14 @@ export function StepPropertiesFields({
       {draft.kind === "mcp" && (
         <>
           <McpTargetFields draft={draft} onChange={onChange} idPrefix={idPrefix} />
-          <JsonConfigField
+          <MappingEditor
             draft={draft}
             configKey="arguments"
-            label="Argumen Tool (JSON)"
-            hint={"Nilai string mendukung template {{input}} dan {{step.<key>.result}}. Hasil tool tersedia sebagai {{step." + draft.step_key + ".result}}."}
+            label="Argumen Tool"
+            hint={"Nilai mendukung ekspresi {{input}}, {{previous_result}}, dan {{step.<key>.result.field}}. Hasil tool tersedia sebagai {{step." + draft.step_key + ".result}}."}
             onChange={onChange}
             idPrefix={idPrefix}
+            expressionContext={exprContext}
           />
         </>
       )}
@@ -813,13 +878,14 @@ export function StepPropertiesFields({
             </select>
           </div>
           <McpTargetFields draft={draft} onChange={onChange} idPrefix={idPrefix} />
-          <JsonConfigField
+          <MappingEditor
             draft={draft}
             configKey="payload_mapping"
-            label="Mapping Payload (JSON)"
-            hint='Petakan hasil step sebelumnya ke payload platform, mis. {"text": "{{step.naskah.result}}"}. Field platform ditambahkan otomatis.'
+            label="Mapping Payload"
+            hint="Petakan hasil step sebelumnya ke payload platform, mis. field text = {{step.naskah.result}}. Field platform ditambahkan otomatis."
             onChange={onChange}
             idPrefix={idPrefix}
+            expressionContext={exprContext}
           />
         </>
       )}
@@ -862,13 +928,14 @@ export function StepPropertiesFields({
               </select>
             </div>
             <div>
-              <label htmlFor={`${idPrefix}-cond-value`} className={labelCls}>Nilai</label>
-              <input
+              <label htmlFor={`${idPrefix}-cond-value`} className={labelCls}>Nilai (boleh ekspresi)</label>
+              <ExpressionEditor
                 id={`${idPrefix}-cond-value`}
                 value={configStr(draft, "value")}
-                onChange={(e) => onChange(withConfig(draft, { value: e.target.value }))}
-                placeholder="mis. lulus"
-                className={inputCls}
+                rows={2}
+                context={exprContext}
+                placeholder="mis. lulus atau {{input.payload.target}}"
+                onChange={(text) => onChange(withConfig(draft, { value: text }))}
               />
             </div>
           </div>

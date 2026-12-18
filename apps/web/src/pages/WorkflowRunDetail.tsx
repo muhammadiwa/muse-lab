@@ -159,6 +159,7 @@ export function WorkflowRunDetail() {
                 {run.workflow_name || "Workflow"}
               </Link>
               {" "}· Dimulai {fmtDateTime(run.started_at ?? run.created_at)} · Trigger {run.trigger_source}
+              {run.partial_from_step_key ? ` · partial dari node ${run.partial_from_step_key}` : ""}
               {run.retry_of_id ? " · retry" : ""}
               {run.error_code ? ` · error ${run.error_code}` : ""}
             </p>
@@ -207,7 +208,9 @@ export function WorkflowRunDetail() {
                       ? "Schedule terpicu"
                       : run.trigger_source === "test"
                         ? "Test run dari builder"
-                        : "Manual run"}
+                        : run.trigger_source === "partial"
+                          ? `Partial execution dari node ${run.partial_from_step_key ?? ""}`
+                          : "Manual run"}
                 </span>
               </span>
               <span className="text-[12px] text-text-muted">—</span>
@@ -232,6 +235,8 @@ export function WorkflowRunDetail() {
                         st.iteration > 0 ? `iterasi loop ${st.iteration}` : null,
                         st.tokens !== undefined ? `${st.tokens.toLocaleString("id-ID")} tokens` : null,
                         st.tool_calls.length > 0 ? `${st.tool_calls.length} MCP tool call` : null,
+                        st.data_source === "pinned" ? "memakai data pin (tidak dieksekusi)"
+                          : st.data_source === "reused" ? "hasil run sebelumnya (tidak dieksekusi ulang)" : null,
                         st.attempt > 1 ? `attempt ${st.attempt}` : null,
                         st.last_backoff_seconds > 0 ? `backoff ${st.last_backoff_seconds}d` : null,
                         st.error_code,
