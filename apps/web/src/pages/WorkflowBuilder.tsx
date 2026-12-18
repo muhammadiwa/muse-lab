@@ -187,6 +187,7 @@ export function WorkflowBuilder() {
   // otherwise with the next workflow save).
   function onNodePointerDown(e: React.PointerEvent, draft: StepDraft) {
     if ((e.target as HTMLElement).closest("[data-node-port],[data-node-delete]")) return;
+    e.preventDefault();
     const pos = layout.pos.get(draft.step_key) ?? { x: PAD, y: PAD };
     dragState.current = {
       key: draft.step_key, startX: e.clientX, startY: e.clientY,

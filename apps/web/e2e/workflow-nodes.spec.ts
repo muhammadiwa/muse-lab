@@ -155,7 +155,7 @@ test.describe("Workflow nodes completion", () => {
       const rect = canvas.getBoundingClientRect();
       const opts = {
         bubbles: true, cancelable: true, dataTransfer: dt,
-        clientX: rect.left + 520, clientY: rect.top + 360,
+        clientX: rect.left + 190, clientY: rect.top + 440,
       };
       canvas.dispatchEvent(new DragEvent("dragover", opts));
       canvas.dispatchEvent(new DragEvent("drop", opts));
@@ -182,8 +182,8 @@ test.describe("Workflow nodes completion", () => {
       return steps.find((s) => s.step_key === "cek")?.pos_x ?? 0;
     }, { timeout: 10000 }).toBeGreaterThan(0);
 
-    // Connect echo -> platform-adapter by dragging the output port.
-    const port = page.getByTestId("node-port-echo");
+    // Connect kondisi -> platform-adapter by dragging the output port.
+    const port = page.getByTestId("node-port-kondisi");
     const portBox = await port.boundingBox();
     const adapterBox = await page.getByTestId("canvas-node-platform-adapter").boundingBox();
     expect(portBox && adapterBox).toBeTruthy();
@@ -191,10 +191,13 @@ test.describe("Workflow nodes completion", () => {
     await page.mouse.down();
     await page.mouse.move(adapterBox!.x + 80, adapterBox!.y + 30, { steps: 14 });
     await page.mouse.up();
-    await expect(page.getByText(/kini bergantung pada echo/)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(/kini bergantung pada kondisi/)).toBeVisible({ timeout: 10000 });
 
     // Delete that edge again: click the connector, then the × button.
-    await page.locator('[data-edge-from="echo"][data-edge-to="platform-adapter"]').click({ force: true });
+    await page.evaluate(() => {
+      document.querySelector('[data-edge-from="kondisi"][data-edge-to="platform-adapter"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
     await page.getByTestId("delete-edge").click();
     await expect(page.getByTestId("delete-edge")).toHaveCount(0);
 
