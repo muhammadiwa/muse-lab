@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Check, ShieldQuestion, X } from "lucide-react";
 import { api, type Agent, type Approval, type PaginationMeta } from "../lib/api";
 import { useSession } from "../lib/session";
@@ -45,6 +46,9 @@ export function Approvals() {
   const [pendingCount, setPendingCount] = useState(0);
 
   const [deciding, setDeciding] = useState<{ approval: Approval; decision: "approved" | "rejected" } | null>(null);
+  const [reviewing, setReviewing] = useState<Approval | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusHandled = useRef("");
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [decideError, setDecideError] = useState("");
@@ -65,6 +69,27 @@ export function Approvals() {
   }, [workspace, page, perPage, status, risk]);
 
   useEffect(load, [load]);
+
+  // ?focus=<id> (from the dashboard urgency block) opens the review
+  // detail for that approval; deciding happens inside the detail,
+  // never directly from a card.
+  useEffect(() => {
+    const focus = searchParams.get("focus");
+    if (!focus || focusHandled.current === focus) return;
+    focusHandled.current = focus;
+    api.get<Approval>(`/approvals/${focus}`)
+      .then((a) => setReviewing(a))
+      .catch(() => {});
+  }, [searchParams]);
+
+  function closeReview() {
+    setReviewing(null);
+    if (searchParams.get("focus")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("focus");
+      setSearchParams(next, { replace: true });
+    }
+  }
   useEffect(() => { setPage(1); }, [status, risk, perPage]);
   useEffect(() => {
     if (!workspace) return;
@@ -102,7 +127,7 @@ export function Approvals() {
       {error && <Card className="mb-4 border-danger/30 bg-danger/5 text-sm text-danger">{error}</Card>}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
+        <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
           {(Object.keys(STATUS_LABELS) as StatusFilter[]).map((s) => (
             <Pill key={s} active={status === s} onClick={() => setStatus(s)}>
               {STATUS_LABELS[s]}{s === "pending" && pendingCount > 0 ? ` (${pendingCount})` : ""}
@@ -113,7 +138,7 @@ export function Approvals() {
           Risiko
           <select
             aria-label="Filter risiko" value={risk} onChange={(e) => setRisk(e.target.value)}
-            className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30"
+            className="min-h-[44px] cursor-pointer rounded-md border border-border bg-surface px-2 text-[13px] text-text focus:outline-none focus:ring-2 focus:ring-brand-700/30 md:min-h-0 md:py-1.5"
           >
             <option value="">Semua</option>
             <option value="low">Low</option>
@@ -160,11 +185,14 @@ export function Approvals() {
                   )}
                 </div>
                 {a.status === "pending" && (
-                  <div className="flex shrink-0 gap-2">
-                    <Button onClick={() => { setDeciding({ approval: a, decision: "approved" }); setNote(""); setDecideError(""); }}>
+                  <div className="flex w-full shrink-0 gap-2 sm:w-auto">
+                    <Button className="flex-1 sm:flex-none" onClick={() => setReviewing(a)}>
+                      Tinjau Detail
+                    </Button>
+                    <Button variant="secondary" className="hidden sm:inline-flex" onClick={() => { setDeciding({ approval: a, decision: "approved" }); setNote(""); setDecideError(""); }}>
                       <Check className="h-4 w-4" /> Setujui
                     </Button>
-                    <Button variant="secondary" onClick={() => { setDeciding({ approval: a, decision: "rejected" }); setNote(""); setDecideError(""); }}>
+                    <Button variant="secondary" className="hidden sm:inline-flex" onClick={() => { setDeciding({ approval: a, decision: "rejected" }); setNote(""); setDecideError(""); }}>
                       <X className="h-4 w-4" /> Tolak
                     </Button>
                   </div>
@@ -189,6 +217,43 @@ export function Approvals() {
           />
         </div>
       )}
+
+      <Modal open={reviewing !== null} title="Detail Persetujuan" onClose={closeReview}>
+        {reviewing && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusPill status={reviewing.status} />
+              <span className={`inline-flex rounded-full px-2.5 py-1 text-[12px] font-semibold capitalize ${riskClass(reviewing.risk_level)}`}>
+                risiko {reviewing.risk_level}
+              </span>
+              <span className="text-[12px] uppercase tracking-wide text-text-muted">{reviewing.resource_type.replace(/_/g, " ")}</span>
+            </div>
+            <p className="text-[15px] font-semibold leading-[22px] text-text">{reviewing.action_summary}</p>
+            <dl className="space-y-1.5 rounded-lg bg-surface-muted p-3 text-[13px]">
+              <div className="flex justify-between gap-3"><dt className="text-text-muted">Diminta oleh</dt><dd className="text-right font-semibold text-text">{reviewing.requested_by_agent_id ? (agentNames[reviewing.requested_by_agent_id] ?? reviewing.requested_by_agent_id.slice(0, 8)) : "Sistem"}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-text-muted">Dibuat</dt><dd className="font-semibold text-text">{fmtDate(reviewing.created_at)}</dd></div>
+              {reviewing.expires_at && <div className="flex justify-between gap-3"><dt className="text-text-muted">Kedaluwarsa</dt><dd className="font-semibold text-text">{fmtDate(reviewing.expires_at)}</dd></div>}
+              <div className="flex justify-between gap-3"><dt className="text-text-muted">Resource</dt><dd className="break-all text-right font-mono text-[12px] text-text">{reviewing.resource_id}</dd></div>
+            </dl>
+            <p className="text-[12px] leading-[18px] text-text-muted">
+              Menyetujui akan melanjutkan eksekusi yang menunggu; menolak akan membatalkannya.
+              Periksa ringkasan aksi dan risikonya sebelum memutuskan.
+            </p>
+            {reviewing.status === "pending" ? (
+              <div className="flex gap-2">
+                <Button className="flex-1" onClick={() => { setDeciding({ approval: reviewing, decision: "approved" }); setNote(""); setDecideError(""); closeReview(); }}>
+                  <Check className="h-4 w-4" /> Setujui
+                </Button>
+                <Button variant="secondary" className="flex-1" onClick={() => { setDeciding({ approval: reviewing, decision: "rejected" }); setNote(""); setDecideError(""); closeReview(); }}>
+                  <X className="h-4 w-4" /> Tolak
+                </Button>
+              </div>
+            ) : (
+              <Button variant="secondary" className="w-full" onClick={closeReview}>Tutup</Button>
+            )}
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={deciding !== null}
@@ -228,6 +293,6 @@ export function Approvals() {
 
 function Pill({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className={`cursor-pointer rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
+    <button type="button" onClick={onClick} className={`flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-3 md:py-1.5 ${active ? "bg-brand-700 text-white" : "border border-border bg-surface text-text-muted hover:bg-surface-muted"}`}>{children}</button>
   );
 }
