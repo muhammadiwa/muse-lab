@@ -8,6 +8,8 @@ import {
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, Card, Checkbox, Input, Modal, Pagination, StatusPill } from "../components/ui";
+import { clockLabel, useIsMobile } from "../components/mobile";
+import { ChevronLeft } from "lucide-react";
 import {
   MEMBER_ROLE_LABEL, MEMBER_ROLES, MemberPicker, agentNameMap, clockTime,
   loadAgentCatalog, markRoomRead, relTime, roomHasUnread, type MemberRole,
@@ -935,9 +937,9 @@ export function RoomDetail({
   }
 
   return (
-    <div className={embedded ? "flex min-h-0 flex-1 flex-col" : "flex h-[calc(100dvh-6rem)] flex-col sm:h-[calc(100dvh-7rem)]"}>
+    <div className={embedded ? "flex min-h-0 flex-1 flex-col" : "flex h-[100dvh] flex-col md:h-[calc(100dvh-7rem)]"}>
       {!embedded && (
-        <div className="shrink-0">
+        <div className="hidden shrink-0 md:block">
           <BackLink onClick={() => navigate("/rooms")} />
         </div>
       )}
@@ -954,7 +956,7 @@ export function RoomDetail({
         </select>
       )}
 
-      <div className={`${embedded ? "grid-rows-[minmax(0,1fr)]" : "mt-3"} grid min-h-0 flex-1 items-stretch gap-4 overflow-y-auto lg:overflow-hidden xl:grid-cols-[260px_minmax(0,1fr)_280px] lg:grid-cols-[240px_minmax(0,1fr)]`}>
+      <div className={`${embedded ? "grid-rows-[minmax(0,1fr)]" : "md:mt-3"} grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] items-stretch gap-4 overflow-hidden md:overflow-y-auto lg:overflow-hidden xl:grid-cols-[260px_minmax(0,1fr)_280px] lg:grid-cols-[240px_minmax(0,1fr)]`}>
         {/* Left rail: room switcher (design 05) */}
         <aside className="hidden min-h-0 lg:flex lg:flex-col">
           <Card className="flex h-full min-h-0 flex-col p-0">
@@ -1017,11 +1019,21 @@ export function RoomDetail({
         </aside>
 
         {/* Center: chat / activity */}
-        <section className={`flex min-w-0 flex-col lg:h-full lg:min-h-0 ${embedded ? "h-full min-h-0" : "h-[calc(100dvh-9.5rem)]"}`}>
-          <Card className="flex h-full min-h-0 flex-col p-0">
-            <div className="shrink-0 border-b border-border px-4 pb-3 pt-3 lg:px-5">
+        <section className={`flex min-w-0 flex-col lg:h-full lg:min-h-0 ${embedded ? "h-full min-h-0" : "h-full min-h-0 md:h-[calc(100dvh-9.5rem)]"}`}>
+          <Card className="flex h-full min-h-0 flex-col rounded-none border-0 p-0 shadow-none md:rounded-lg md:border md:shadow-card">
+            <div className="shrink-0 border-b border-border px-3 pb-3 pt-[calc(0.5rem+env(safe-area-inset-top))] md:px-4 md:pt-3 lg:px-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-3">
+                {!embedded && (
+                  <button
+                    type="button"
+                    onClick={() => navigate("/rooms")}
+                    aria-label="Kembali ke daftar room"
+                    className="-ml-1 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-text transition-colors hover:bg-surface-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:hidden"
+                  >
+                    <ChevronLeft className="h-6 w-6" aria-hidden="true" />
+                  </button>
+                )}
+                <div className="flex min-w-0 flex-1 items-center gap-3">
                   <div className="flex shrink-0 -space-x-2" aria-hidden="true">
                     {activeMembers.slice(0, 4).map((mem) => (
                       <span
@@ -1040,7 +1052,7 @@ export function RoomDetail({
                   </div>
                   <div className="min-w-0">
                     <h1 className="truncate text-[15px] font-semibold text-text">{room.name}</h1>
-                    <p className="text-[11px] font-medium text-brand-800">
+                    <p className="text-[12px] font-medium text-brand-800">
                       {activeMembers.length} Agent · {anyOnline ? "Online" : (ROOM_STATUS_LABEL[room.status] ?? room.status)}
                     </p>
                   </div>
@@ -1051,7 +1063,7 @@ export function RoomDetail({
                     aria-label="Tambah Agent"
                     onClick={() => setMembersOpen(true)}
                     disabled={archived}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-surface-low px-3 py-1.5 text-[12px] font-semibold text-text transition-colors hover:border-brand-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface-low px-3 text-[12px] font-semibold text-text transition-colors hover:border-brand-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 md:min-h-0 md:rounded-sm md:py-1.5"
                   >
                     <UserPlus className="h-4 w-4 text-brand-700" aria-hidden="true" /> <span className="hidden sm:inline">Tambah Agent</span>
                   </button>
@@ -1061,7 +1073,7 @@ export function RoomDetail({
                     title="Pengaturan room"
                     onClick={() => setSettingsOpen(true)}
                     disabled={archived}
-                    className="inline-flex cursor-pointer items-center justify-center rounded-sm border border-border bg-surface-low p-2 text-text-muted transition-colors hover:border-brand-700/50 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-low text-text-muted transition-colors hover:border-brand-700/50 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 md:h-auto md:w-auto md:rounded-sm md:p-2"
                   >
                     <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -1079,7 +1091,7 @@ export function RoomDetail({
                       aria-label="Cari di percakapan"
                       aria-expanded={searchOpen}
                       onClick={() => { setSearchOpen((v) => !v); if (searchOpen) setSearchQuery(""); }}
-                      className={`cursor-pointer rounded-md border p-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${searchOpen ? "border-brand-700 bg-brand-700 text-white" : "border-border text-text-muted hover:bg-surface-muted hover:text-text"}`}
+                      className={`flex h-11 w-11 cursor-pointer items-center justify-center rounded-md border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:h-auto md:w-auto md:p-2 ${searchOpen ? "border-brand-700 bg-brand-700 text-white" : "border-border text-text-muted hover:bg-surface-muted hover:text-text"}`}
                     >
                       <Search className="h-4 w-4" />
                     </button>
@@ -1088,7 +1100,7 @@ export function RoomDetail({
                     type="button"
                     aria-expanded={infoOpen}
                     onClick={() => setInfoOpen((v) => !v)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-2 text-[12px] font-semibold text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 xl:hidden"
+                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 text-[12px] font-semibold text-text-muted transition-colors hover:bg-surface-muted hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-2 xl:hidden"
                   >
                     <Users className="h-4 w-4" /> Info &amp; Anggota
                   </button>
@@ -1206,7 +1218,7 @@ export function RoomDetail({
                   )}
                 </div>
 
-                <div className="max-h-[50dvh] shrink-0 overflow-y-auto border-t border-border bg-surface px-3 py-3 lg:px-4">
+                <div className="max-h-[50dvh] shrink-0 overflow-y-auto border-t border-border bg-surface px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 md:pb-3 lg:px-4">
                   {approvals.length > 0 && pendingApprovalTaskId && (
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-[13px] text-text">
                       <span>
@@ -1256,7 +1268,7 @@ export function RoomDetail({
                       type="button"
                       onClick={insertMentionAtCaret}
                       disabled={archived}
-                      className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-semibold text-brand-800 transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 px-1 text-[12px] font-semibold text-brand-800 transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 md:min-h-0"
                     >
                       <AtSign className="h-3.5 w-3.5" aria-hidden="true" /> Mention Agent
                     </button>
@@ -1264,7 +1276,7 @@ export function RoomDetail({
                       type="button"
                       onClick={insertSlashAtCaret}
                       disabled={archived}
-                      className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-semibold text-brand-800 transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 px-1 text-[12px] font-semibold text-brand-800 transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 disabled:cursor-not-allowed disabled:opacity-40 md:min-h-0"
                     >
                       <Command className="h-3.5 w-3.5" aria-hidden="true" /> Template
                     </button>
@@ -1372,7 +1384,7 @@ export function RoomDetail({
                       value={mode}
                       disabled={archived}
                       onChange={(e) => setMode(e.target.value)}
-                      className="h-[46px] w-[104px] shrink-0 cursor-pointer rounded-md border border-border bg-surface-low px-2 text-[13px] text-text transition-colors focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20 disabled:cursor-not-allowed disabled:opacity-50 max-sm:order-4"
+                      className="h-[46px] w-[104px] shrink-0 cursor-pointer rounded-md border border-border bg-surface-low px-2 text-[13px] text-text transition-colors focus:border-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-700/20 disabled:cursor-not-allowed disabled:opacity-50 max-md:order-4 max-md:w-full"
                     >
                       <option value="">Otomatis</option>
                       <option value="parallel">Paralel</option>
@@ -1637,6 +1649,157 @@ function BackLink({ onClick }: { onClick: () => void }) {
 // RoomDetail in place; /rooms/:id deep-links render the same workspace
 // standalone.
 export function RoomsWorkspace() {
+  const isMobile = useIsMobile();
+  if (isMobile) return <MobileRoomsList />;
+  return <DesktopRoomsWorkspace />;
+}
+
+// MobileRoomsList is the phone entry to Agent Room (the Stitch design
+// jumped straight into one conversation; with more than one room the
+// user first needs this list). Data: /rooms (member_count, members,
+// last_message) + the agent catalog for member names/presence; unread
+// comes from the same device-local read markers as desktop.
+function MobileRoomsList() {
+  const { workspace } = useSession();
+  const navigate = useNavigate();
+  const [rooms, setRooms] = useState<Room[] | null>(null);
+  const [catalog, setCatalog] = useState<Agent[]>([]);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+
+  const load = useCallback(() => {
+    if (!workspace) return;
+    setError("");
+    api.get<{ rooms: Room[] }>("/rooms?per_page=100")
+      .then((r) => setRooms(r.rooms))
+      .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat room"));
+    loadAgentCatalog().then(setCatalog);
+  }, [workspace]);
+
+  useEffect(load, [load]);
+
+  const names = agentNameMap(catalog);
+  const visible = (rooms ?? [])
+    .filter((r) => r.name.toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => Date.parse(b.last_message?.created_at ?? b.updated_at) - Date.parse(a.last_message?.created_at ?? a.updated_at));
+
+  return (
+    <div>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-[22px] font-extrabold tracking-tight text-text">Agent Room</h1>
+          <p className="mt-0.5 text-[13px] text-text-muted">
+            {rooms ? `${rooms.filter((r) => r.status !== "archived").length} room aktif` : "Kolaborasi multi-agent dalam satu ruang."}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate("/rooms/new")}
+          className="flex min-h-[48px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-gradient-to-r from-brand-700 to-brand-800 px-4 text-[14px] font-semibold text-white shadow-[0_6px_14px_-3px_rgba(7,132,67,0.34)] focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" /> Buat Room
+        </button>
+      </div>
+
+      <label className="mb-3 flex min-h-[48px] items-center gap-2 rounded-full border border-border bg-surface px-4">
+        <Search className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Cari room…"
+          aria-label="Cari room"
+          className="w-full bg-transparent text-[14px] text-text placeholder:text-text-muted focus:outline-none"
+        />
+      </label>
+
+      {error ? (
+        <Card className="flex flex-col items-start gap-3 border-danger/30 bg-danger/5">
+          <p className="text-sm text-danger">{error}</p>
+          <Button variant="secondary" onClick={load}>Coba lagi</Button>
+        </Card>
+      ) : rooms === null ? (
+        <p className="py-12 text-center text-sm text-text-muted">Memuat room…</p>
+      ) : visible.length === 0 ? (
+        <Card className="flex flex-col items-center gap-3 py-12 text-center">
+          <MessagesSquare className="h-8 w-8 text-text-muted" aria-hidden="true" />
+          <p className="max-w-xs text-sm text-text-muted">
+            {query.trim()
+              ? "Tidak ada room yang cocok dengan pencarian."
+              : "Belum ada room. Buat room pertama, tambahkan agent sebagai anggota, lalu mulai kolaborasi."}
+          </p>
+          {!query.trim() && (
+            <Button onClick={() => navigate("/rooms/new")}>
+              <Plus className="h-4 w-4" /> Buat Room Pertama
+            </Button>
+          )}
+        </Card>
+      ) : (
+        <ul className="flex flex-col gap-3">
+          {visible.map((r) => {
+            const members = (r.members ?? []).filter((m) => m.is_active);
+            const unread = roomHasUnread(r);
+            const last = r.last_message;
+            const senderName = last?.sender_agent_id
+              ? names.get(last.sender_agent_id)?.display_name
+              : last?.sender_type === "user" ? "Anda" : undefined;
+            return (
+              <li key={r.id}>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/rooms/${r.id}`)}
+                  aria-label={`Buka room ${r.name}${unread ? ", ada pesan belum dibaca" : ""}`}
+                  className="w-full cursor-pointer rounded-lg border border-border bg-surface p-4 text-left shadow-card transition-colors hover:border-brand-700/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                >
+                  <span className="flex items-start gap-3">
+                    <span className="flex shrink-0 -space-x-2" aria-hidden="true">
+                      {members.slice(0, 3).map((mem) => (
+                        <span
+                          key={mem.agent_id}
+                          className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-100 text-[13px] font-bold text-brand-800 ring-2 ring-surface"
+                        >
+                          {(names.get(mem.agent_id)?.display_name ?? "?").slice(0, 1).toUpperCase()}
+                        </span>
+                      ))}
+                      {members.length === 0 && (
+                        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-muted text-text-muted ring-2 ring-surface">
+                          <MessagesSquare className="h-5 w-5" />
+                        </span>
+                      )}
+                      {members.length > 3 && (
+                        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-muted text-[12px] font-bold text-text-muted ring-2 ring-surface">
+                          +{members.length - 3}
+                        </span>
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-2">
+                        <span className={`min-w-0 flex-1 truncate text-[15px] text-text ${unread ? "font-extrabold" : "font-bold"}`}>{r.name}</span>
+                        <span className="shrink-0 text-[12px] tabular-nums text-text-muted">
+                          {clockLabel(last?.created_at ?? r.updated_at)}
+                        </span>
+                      </span>
+                      <span className="mt-0.5 flex items-center gap-2">
+                        <span className={`min-w-0 flex-1 truncate text-[13px] ${unread ? "font-semibold text-text" : "text-text-muted"}`}>
+                          {last ? `${senderName ? `${senderName}: ` : ""}${last.content}` : r.description || "Belum ada pesan"}
+                        </span>
+                        {unread && <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-brand-700" aria-hidden="true" />}
+                      </span>
+                      <span className="mt-1 block text-[12px] text-text-muted">
+                        {r.member_count} agent{r.status === "archived" ? " · diarsipkan" : r.status === "paused" ? " · dijeda" : ""}
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function DesktopRoomsWorkspace() {
   const { workspace } = useSession();
   const navigate = useNavigate();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1723,7 +1886,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
       role="tab"
       aria-selected={active}
       onClick={onClick}
-      className={`cursor-pointer rounded-md px-3 py-1.5 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 ${
+      className={`flex min-h-[44px] cursor-pointer items-center rounded-md px-3 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:py-1.5 ${
         active ? "bg-brand-700 text-white" : "text-text-muted hover:bg-surface-muted hover:text-text"
       }`}
     >
@@ -1898,7 +2061,7 @@ function MessageBubble({
               <button
                 type="button"
                 onClick={() => onRelayRun(c)}
-                className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40"
+                className="flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]"
               >
                 Teruskan hasil
               </button>
@@ -1924,7 +2087,7 @@ function MessageBubble({
               {roleLabel}
             </span>
           )}
-          <span className="text-[11px] tabular-nums text-text-muted">{clockTime(m.created_at)}</span>
+          <span className="text-[12px] tabular-nums text-text-muted md:text-[11px]">{clockTime(m.created_at)}</span>
           {intent && (
             <span className="rounded-sm bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-text-muted">
               Relay · {INTENT_LABEL[intent] ?? intent}
@@ -1990,10 +2153,10 @@ function MessageBubble({
               Mention tak dikenal: {unresolved.map((t) => `@${t}`).join(", ")}
             </span>
           )}
-          <button type="button" onClick={onReply} className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+          <button type="button" onClick={onReply} className="flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
             Balas
           </button>
-          <button type="button" onClick={() => void copyText(m.content)} className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+          <button type="button" onClick={() => void copyText(m.content)} className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
             <Copy className="h-3 w-3" /> {copied ? "Tersalin" : "Salin"}
           </button>
           {onPin && (
@@ -2002,12 +2165,12 @@ function MessageBubble({
             </button>
           )}
           {onRelay && (
-            <button type="button" onClick={onRelay} className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+            <button type="button" onClick={onRelay} className="flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
               Teruskan ke agent
             </button>
           )}
           {taskId && onOrchestration && (
-            <button type="button" onClick={() => onOrchestration(taskId)} className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40">
+            <button type="button" onClick={() => onOrchestration(taskId)} className="flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-brand-800 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-700/40 md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]">
               Orkestrasi
             </button>
           )}
