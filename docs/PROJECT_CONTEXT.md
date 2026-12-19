@@ -38,8 +38,14 @@ fase **M0–M6 pada dasarnya selesai** dan **M7 hardening selesai tanpa RBAC**
 (single-user; lihat baris M7 di tabel). Audit gap pasca-M7 (18 Des 2026 malam,
 metode sama, 2 item RBAC/member dikeluarkan sebagai tidak berlaku) mencatat
 **≈89% (132/148)**; dengan denominator lama 150 angkanya 88%.
-CI GitHub belum terverifikasi karena commit lokal belum di-push, dan TLS/domain
-nyata belum teruji (VM dev tanpa Docker).
+Merge dengan `origin/main` (`c85237c`, 10 commit workflow 11–12 Des) selesai
+lokal 19 Desember 2026 (merge commit `99dd739`): implementasi lokal M6–M8C
+jadi sumber kebenaran, desain workflow remote yang bertentangan tidak
+dipakai dan dicatat di `FINAL_API_SPECIFICATION` §2.11/§4 serta
+`FINAL_DATABASE_DESIGN` §2.9. Hasil merge **belum di-push** — menunggu
+push Juragan dari bundle `muse-lab-merged.bundle` (basis `c85237c`),
+jadi CI GitHub belum terverifikasi, dan TLS/domain nyata belum teruji
+(VM dev tanpa Docker).
 
 | Area | Status nyata |
 |---|---|
@@ -72,7 +78,7 @@ Route nyata baru M6: `/workflows`, `/workflows/:id`, `/analytics`, `/notificatio
 | Lampiran room | Filesystem lokal default atau Cloudflare R2 privat melalui `FILE_STORAGE_BACKEND` |
 | Redis | **Tidak ada**: sudah dikeluarkan dari compose dan `.env.example`, tidak dipakai kode; antrean durable memakai claim lease `task_runs` di PostgreSQL, outbox hanya log audit transaksional |
 | Deploy lokal | Dockerfile API + Dockerfile frontend (nginx) + compose PostgreSQL/API/frontend; produksi: compose.prod.yaml + Caddy TLS (belum teruji di domain nyata) |
-| CI | Workflow `.github/workflows/ci.yml` menjalankan gofmt + `go vet` + `go test` dengan service PostgreSQL (test integrasi DB), frontend `npm ci` + lint + build, dan job e2e Playwright. Status run GitHub Actions **belum terverifikasi** (commit lokal belum ter-push) |
+| CI | Workflow `.github/workflows/ci.yml` menjalankan gofmt + `go vet` + `go test` dengan service PostgreSQL (test integrasi DB), frontend `npm ci` + lint + build, dan job e2e Playwright. Status run GitHub Actions **belum terverifikasi** (merge lokal selesai 19 Des 2026, belum ter-push) |
 
 Arsitektur backend:
 
@@ -247,7 +253,7 @@ Settings workspace, knowledge base, dan gateway terimplementasi (18 Des 2026, St
 - Backend mempunyai 52 berkas test Go dengan 165 fungsi test. Test integrasi DB di-skip bila `TEST_DATABASE_URL` tidak diset; test live Muse di-skip tanpa environment dan akun khusus.
 - Frontend mempunyai 13 spec Playwright: auth, accounts, m1, mcp, rooms, ops-pages, m6, workflow-stitch, workflow-nodes, workflow-builder-n8n, workflow-canvas-data, workflow-edit-modal, gateway-knowledge-settings. Spec M6 menjalankan workflow create/publish/run/inspect, analytics, notifikasi, dan backup export/import; spec workflow-stitch menjalankan layar 07/07b/07c, trigger webhook/schedule, dan metrik jujur di stack terisolasi.
 - CI (`.github/workflows/ci.yml`) menjalankan gofmt, `go vet`, `go test` dengan service PostgreSQL (termasuk test integrasi DB), frontend `npm ci` + lint + build, dan job e2e Playwright dengan PostgreSQL.
-- Status run GitHub Actions belum terverifikasi: commit lokal belum ter-push, jadi jangan mengklaim CI hijau di GitHub.
+- Status run GitHub Actions belum terverifikasi: merge dengan origin/main selesai lokal (19 Des 2026) tetapi belum ter-push, jadi jangan mengklaim CI hijau di GitHub.
 - Tidak ada unit test frontend terpisah di luar e2e.
 - Target performa, load test, dan security release gate belum mempunyai bukti pengujian.
 
@@ -311,7 +317,7 @@ disupersede. Jangan memakai klaim status dari dokumen lama tanpa mencocokkannya 
 1. **Permukaan UI:** skills/tasks/approvals/audit UI, gateway, knowledge, settings, dan canvas workflow builder sudah ada; yang belum lengkap adalah WS streaming di halaman (room memakai polling) dan ekspor/retensi audit.
 2. **Sisa di luar M6:** pengiriman Web Push (pengirim belum diimplementasikan; kunci VAPID saja tidak cukup). Settings dan knowledge base sudah terimplementasi. Workflow selesai penuh (drag-and-drop, branching/QA loop, node MCP/adapter, trigger GitHub, backoff, eskalasi); token usage hanya terisi bila provider Muse melaporkan field token eksplisit — protokol gateway yang teramati tidak mengirimnya, jadi tidak ada angka karangan.
 3. **Hardening M7 selesai tanpa RBAC** (single-user). Sisa jujur: Docker/TLS domain nyata belum teruji, security test bersifat dasar (bukan penetration test penuh), accessibility/visual regression menyeluruh belum.
-4. **CI belum terverifikasi di GitHub:** workflow CI sudah menjalankan test integrasi DB, lint, build, dan e2e, tetapi run GitHub Actions belum terbukti karena commit belum ter-push.
+4. **CI belum terverifikasi di GitHub:** workflow CI sudah menjalankan test integrasi DB, lint, build, dan e2e, tetapi run GitHub Actions belum terbukti karena hasil merge lokal belum ter-push (menunggu push Juragan dari bundle).
 5. **Deploy produksi tersedia sebagai konfigurasi:** `deploy/docker/compose.prod.yaml` (Caddy TLS, hanya 80/443 publik) + `docs/DEPLOY_PRODUCTION.md`; belum dijalankan dengan Docker/domain nyata di VM dev.
 6. **Lisensi:** repo mempunyai `LICENSE` Apache-2.0.
 7. **Integrasi Muse rapuh terhadap perubahan provider:** cookie dan protokol internal dapat berubah; akun CVM tidak dieksekusi melalui jalur ini.
