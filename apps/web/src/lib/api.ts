@@ -15,14 +15,21 @@ export function getWorkspaceId(): string | null {
   return workspaceId;
 }
 
+export interface ApiFieldError {
+  field: string;
+  reason: string;
+}
+
 export class ApiError extends Error {
   code: string;
   status: number;
+  details?: ApiFieldError[];
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details?: ApiFieldError[]) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -84,7 +91,10 @@ async function toApiError(res: Response): Promise<ApiError> {
   const body = await res.json().catch(() => null);
   const code = body?.error?.code ?? "UNKNOWN";
   const message = body?.error?.message ?? res.statusText;
-  return new ApiError(res.status, code, message);
+  const details = Array.isArray(body?.details)
+    ? (body.details.filter((d: unknown) => typeof d === "object" && d !== null) as ApiFieldError[])
+    : undefined;
+  return new ApiError(res.status, code, message, details);
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

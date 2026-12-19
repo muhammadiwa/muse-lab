@@ -513,8 +513,10 @@ func (u *RuntimeUseCase) approvalEffects(ctx context.Context, appr *domain.Appro
 		}
 		return nil
 	default:
-		// workflow_run approvals have no executor until EP-06; the
-		// decision record alone is the durable outcome for now.
+		// workflow_run approvals (approval gates and parked MCP nodes)
+		// are acted on by the workflow reconciler, which reads the
+		// decision record and resumes or fails the parked step; no
+		// synchronous effect is needed here.
 		return nil
 	}
 }

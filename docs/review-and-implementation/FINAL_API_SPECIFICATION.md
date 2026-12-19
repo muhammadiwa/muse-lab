@@ -243,16 +243,53 @@ Error MCP memakai envelope kanonik `{ "error": { "code": "...", "message": "..."
 
 | Method | URL | Permission | Tabel | Idempotency |
 |---|---|---|---|---|
-| GET | `/workflows` | member | workflows | — |
-| POST | `/workflows` | Owner/Admin/Operator | workflows | ✅ |
-| GET | `/workflows/{id}` | member | workflows | — |
-| PATCH | `/workflows/{id}` | Owner/Admin | workflows | — |
-| POST | `/workflows/{id}/validate` | Owner/Admin | workflow_versions | — |
-| POST | `/workflows/{id}/publish` | Owner/Admin | workflow_versions | — |
-| POST | `/workflows/{id}/run` | Operator/Admin | workflow_runs | ✅ |
-| GET | `/workflows/{id}/runs` | member | workflow_runs | ✅ (ditambahkan) |
-| POST | `/workflow-runs/{id}/cancel` | Operator/Admin | workflow_runs | — |
-| GET | `/workflow-runs/{id}` | member | workflow_runs | — |
+| GET | `/workflows` | auth member | workflows | — |
+| POST | `/workflows` | auth member | workflows+workflow_steps | — |
+| POST | `/workflows/from-template` | auth member | workflows+workflow_steps | — |
+| GET | `/workflows/{id}` | auth member | workflows+workflow_steps | — |
+| PATCH | `/workflows/{id}` | auth member | workflows+workflow_steps | — |
+| DELETE | `/workflows/{id}` | auth member | workflows (archive) | — |
+| POST | `/workflows/{id}/validate` | auth member | — | — |
+| POST | `/workflows/{id}/publish` | auth member | workflows (snapshot live) | — |
+| POST | `/workflows/{id}/unpublish` | auth member | workflows | — |
+| POST | `/workflows/{id}/test-run` | auth member | workflow_runs (draft) | — |
+| POST | `/workflows/{id}/partial-run` | auth member | workflow_runs (draft) | — |
+| PUT | `/workflows/{id}/trigger` | auth member | workflows | — |
+| PUT | `/workflows/{id}/positions` | auth member | workflow_steps | — |
+| PUT | `/workflows/{id}/sticky-notes` | auth member | workflow_sticky_notes | — |
+| PUT/DELETE | `/workflows/{id}/pins/{stepKey}` | auth member | workflow_pinned_data | — |
+| GET | `/workflows/{id}/revisions` | auth member | workflow_revisions | — |
+| POST | `/workflows/{id}/runs` | auth member | workflow_runs | ✅ `Idempotency-Key` header / `idempotency_key` body |
+| GET | `/workflows/{id}/runs` | auth member | workflow_runs | — |
+| GET | `/workflow-runs/{id}` | auth member | workflow_runs+workflow_run_steps | — |
+| POST | `/workflow-runs/{id}/cancel` | auth member | workflow_runs | — |
+| POST | `/workflow-runs/{id}/retry` | auth member | workflow_runs | — |
+| GET | `/workflow-runs/{id}/export` | auth member | workflow_runs | — |
+| POST | `/hooks/workflows/{id}` | secret per-workflow | workflow_runs | ✅ delivery id |
+| POST | `/hooks/github/{id}` | GitHub HMAC | workflow_runs | ✅ delivery id |
+
+Catatan implementasi (merge 2026-12-19, menyelaraskan seksi ini dengan kode
+yang berjalan; desain fondasi workflow versi lain di branch remote —
+`workflow_versions`/`workflow_nodes`/`workflow_edges`, `PUT .../definition`,
+`POST .../run`, status `paused`/`waiting_approval`, node
+`start`/`delay`/`transform`/`notify`/`end` — tidak dipakai dan tidak
+dimigrasikan): definisi adalah baris `workflow_steps` (kind
+`agent`/`approval`/`mcp`/`adapter`/`condition`, `depends_on` JSONB untuk
+DAG/fan-out/join); publish mengambil snapshot live immutable
+(`published_steps`) sehingga edit draft tidak mengubah definisi yang
+berjalan sampai publish ulang. Run berstatus
+`queued`/`running`/`succeeded`/`failed`/`cancelled`, langkah run di
+`workflow_run_steps` (`pending`/`running`/`succeeded`/`failed`/`skipped`/
+`cancelled`); reconciler in-process memajukan run mengikuti dependensi,
+langkah agent menjadi task/task_run biasa yang ter-link lewat
+`task_runs.workflow_run_id`, langkah approval memarkir pada baris
+`approvals` nyata (`resource_type=workflow_run`) sampai diputuskan.
+`POST .../validate` selalu membalas 200 `{ "valid": bool, "issues": [...] }`;
+publish yang tidak valid ditolak 422 `VALIDATION_ERROR` dengan pesan berisi
+seluruh issue (bukan kode `workflow_invalid`/`details` per node dari desain
+remote; envelope error tetap mendukung `details` dan client web sudah
+mem-parse-nya). Retry mengulang run gagal sebagai run baru yang ter-link
+`retry_of_id`; run workflow archived ditolak.
 
 ### 2.12 Logs, usage, settings, files, notifications, vault
 
@@ -331,7 +368,7 @@ Vault generik (`/vault/secrets`) tidak tersedia. Secret hanya dikelola per serve
 
 ## 4. Idempotency
 
-- Berlaku untuk: `POST /workspaces`, `POST /tasks`, `POST /tasks/{id}/run`, `POST /tasks/{id}/retry`, `POST /accounts/connect`, `POST /accounts/{id}/reconnect`, `POST /workflows/{id}/run`, `POST /restore`. (Catatan: `POST /mcp/tools/{toolId}/invoke` tidak pernah diimplementasikan; eksekusi tool hanya lewat Policy Gateway dan test sandbox per-tool tidak memakai Idempotency-Key.)
+- Berlaku untuk: `POST /workspaces`, `POST /tasks`, `POST /tasks/{id}/run`, `POST /tasks/{id}/retry`, `POST /accounts/connect`, `POST /accounts/{id}/reconnect`, `POST /workflows/{id}/runs`, `POST /restore`. (Catatan: `POST /mcp/tools/{toolId}/invoke` tidak pernah diimplementasikan; eksekusi tool hanya lewat Policy Gateway dan test sandbox per-tool tidak memakai Idempotency-Key. Untuk workflow, keputusan review remote yang sempat mengecualikan run dari idempotency sudah digantikan implementasi lokal migrasi 0034: `Idempotency-Key`/`idempotency_key` yang sama pada `POST /workflows/{id}/runs` mengembalikan run existing dengan header `Idempotency-Deduped: true`, dan delivery id webhook/GitHub men-dedupe ke satu run.)
 - Implementasi: simpan key + workspace + request hash + response reference + expiry.
 - Key sama + payload sama → kembalikan resource existing (200/201). Key sama + payload beda → `409 IDEMPOTENCY_CONFLICT`.
 

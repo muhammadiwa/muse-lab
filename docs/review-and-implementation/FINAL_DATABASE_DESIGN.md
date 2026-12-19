@@ -447,6 +447,21 @@ Keputusan: **semua data (termasuk secret/cookie) tersimpan di PostgreSQL, tanpa 
 
 ### 2.9 Workflow
 
+> **Catatan implementasi (merge 2026-12-19):** tabel di bawah adalah desain
+> fondasi awal. Skema yang benar-benar dimigrasikan dan berjalan adalah
+> `workflows` (status `draft`/`published`/`archived`, tanpa `paused`;
+> snapshot live `published_steps`/`published_version`/`published_name` dari
+> migrasi 0034), `workflow_steps`, `workflow_runs` (status
+> `queued`/`running`/`succeeded`/`failed`/`cancelled`, tanpa
+> `waiting_approval`/`workflow_version_id`/`trace_id`; ada `input`,
+> `error_code`, `retry_of_id`, `trigger_source`, `idempotency_key`), dan
+> `workflow_run_steps`, ditambah `workflow_revisions`,
+> `workflow_sticky_notes`, `workflow_pinned_data` (migrasi 0025,
+> 0028–0031, 0034). Tabel `workflow_versions`/`workflow_nodes`/
+> `workflow_edges` dari desain ini — yang sempat diimplementasikan di
+> branch remote — tidak dimigrasikan; jangan membuat migrasi baru
+> berdasarkan seksi ini tanpa memeriksa `services/migrations/`.
+
 #### `workflows`
 | Kolom | Tipe | Constraint |
 |---|---|---|
